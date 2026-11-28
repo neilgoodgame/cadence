@@ -161,7 +161,7 @@ public class ThresholdHistoryCalculator {
 		List<Integer> tSeries = records.stream().map(RecordRepository.PowerTimeDistance::getT).toList();
 		List<Double> distanceKmSeries = records.stream().map(RecordRepository.PowerTimeDistance::getDistanceKm).toList();
 
-		return switch (field) {
+		ImpliedValueDetail detail = switch (field) {
 			case FTP -> {
 				// Issue #499/#503 phase 1: excluded if this activity's attached-primary power
 				// source disagrees with the athlete's *current* bikePowerSource preference - same
@@ -202,6 +202,18 @@ public class ThresholdHistoryCalculator {
 				yield bestPace == null ? null : new ImpliedValueDetail("60min", bestPace, Math.round(bestPace));
 			}
 		};
+
+		// Issue #626: a non-positive final value is no candidate, for any of the three fields. A run
+		// whose power channel is all zeros - or all blanks, or all blanks once
+		// RunningPowerSanitizer has nulled its spikes - has a 60-minute best of exactly 0W, since
+		// bestAverage reads a missing sample as zero rather than as "no data," and with no reference
+		// value yet withinSanityBand's "nothing to compare it to" passthrough lets that through: that
+		// is how a 2026-08-28 history rebuild filed 0W as a real athlete's current critical running
+		// power, on staging, where it stayed current for 3.5 months. Gating on the final value rather
+		// than on a particular sample pattern also covers FTP, which has no all-blanks guard of its
+		// own, and any future calculator change. A NaN fails this test too, which is the wanted
+		// answer if one ever appears.
+		return detail != null && detail.value() > 0 ? detail : null;
 	}
 
 	/** The value this one activity's own best effort implies for `field` - raw units (watts for
@@ -336,7 +348,7 @@ public class ThresholdHistoryCalculator {
 				|| latest.getEffectiveFrom().isBefore(windowStart)) {
 			return null;
 		}
-		Double manualValue = rowValue(field, latest);
+		Double manualValue = seedValue(field, latest);
 		return manualValue == null ? null : new Candidate(null, latest.getEffectiveFrom(), manualValue);
 	}
 
@@ -346,6 +358,21 @@ public class ThresholdHistoryCalculator {
 	private static Double rowValue(ThresholdField field, ThresholdHistory row) {
 		return field == ThresholdField.THRESHOLD_PACE ? mmssToSeconds(row.getValuePace())
 				: row.getValueNumeric() == null ? null : row.getValueNumeric().doubleValue();
+	}
+
+	/** {@link #rowValue}'s counterpart for the places that read a stored value back out and let it
+	 * act as a threshold - as a window candidate, or as the replay's moving sanity reference (issue
+	 * #626, the read-side half of the impliedValueDetail guard). A stored 0 is not a threshold: a
+	 * hand-entered thresholdPace of "0:00" parses to 0 and, pace being lower-is-better, would
+	 * otherwise beat every real pace for as long as it stayed in the window, and a 0 in a power
+	 * field is merely meaningless. Returning null reuses the "no candidate" representation every
+	 * caller here already handles. This is not a behaviour change for the sanity reference, where a
+	 * 0 and a null already behave alike via withinSanityBand's passthrough - it puts the invariant
+	 * in one place instead of relying on every reader to know that quirk. Keeps its Python twin
+	 * threshold_history.py's _seed_value in sync. */
+	private static Double seedValue(ThresholdField field, ThresholdHistory row) {
+		Double value = rowValue(field, row);
+		return value != null && value > 0 ? value : null;
 	}
 
 	/** The best qualifying candidate among the athlete's activities in the trailing window ending
@@ -457,7 +484,7 @@ public class ThresholdHistoryCalculator {
 			// currentWindowValue already gets for free from a single as-of snapshot.
 			while (nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(activityDate)) {
 				ThresholdHistory manualRow = manualRows.get(nextManualIdx++);
-				Double manualValue = rowValue(field, manualRow);
+				Double manualValue = seedValue(field, manualRow);
 				if (manualValue != null) {
 					window = window.stream()
 							.filter(c -> !isBetter(field, manualValue, c.impliedValue()))
@@ -475,7 +502,7 @@ public class ThresholdHistoryCalculator {
 			// from reaching a later one.
 			while (nextCorrectionIdx < correctionRows.size() && !correctionRows.get(nextCorrectionIdx).getEffectiveFrom().isAfter(activityDate)) {
 				ThresholdHistory correctionRow = correctionRows.get(nextCorrectionIdx++);
-				Double correctionValue = rowValue(field, correctionRow);
+				Double correctionValue = seedValue(field, correctionRow);
 				if (correctionValue != null
 						&& (sanityReferenceDate == null || !correctionRow.getEffectiveFrom().isBefore(sanityReferenceDate))) {
 					sanityReferenceValue = correctionValue;
@@ -585,7 +612,7 @@ public class ThresholdHistoryCalculator {
 		for (ThresholdHistory row : thresholdHistoryRepository
 				.findByAthleteIdAndFieldAndKindAndEffectiveFromLessThanOrderByEffectiveFromAsc(
 						athlete.getId(), field, ThresholdHistoryKind.MEASURED, scanStart)) {
-			Double value = rowValue(field, row);
+			Double value = seedValue(field, row);
 			if (value != null) {
 				window.add(new Candidate(row.getSourceActivity().getId(), row.getEffectiveFrom(), value));
 			}
@@ -600,7 +627,7 @@ public class ThresholdHistoryCalculator {
 		for (; nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(scanStart);
 				nextManualIdx++) {
 			ThresholdHistory manualRow = manualRows.get(nextManualIdx);
-			Double manualValue = rowValue(field, manualRow);
+			Double manualValue = seedValue(field, manualRow);
 			if (manualValue != null) {
 				window.add(new Candidate(null, manualRow.getEffectiveFrom(), manualValue));
 			}
@@ -625,7 +652,7 @@ public class ThresholdHistoryCalculator {
 		LocalDate firstDate = dateOf(activities.get(0));
 		while (nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(firstDate)) {
 			ThresholdHistory manualRow = manualRows.get(nextManualIdx++);
-			Double manualValue = rowValue(field, manualRow);
+			Double manualValue = seedValue(field, manualRow);
 			if (manualValue != null) {
 				window = window.stream()
 						.filter(c -> !isBetter(field, manualValue, c.impliedValue()))
@@ -652,7 +679,7 @@ public class ThresholdHistoryCalculator {
 		for (; nextCorrectionIdx < correctionRows.size()
 				&& !correctionRows.get(nextCorrectionIdx).getEffectiveFrom().isAfter(firstDate); nextCorrectionIdx++) {
 			ThresholdHistory correctionRow = correctionRows.get(nextCorrectionIdx);
-			Double correctionValue = rowValue(field, correctionRow);
+			Double correctionValue = seedValue(field, correctionRow);
 			if (correctionValue != null) {
 				lastCorrectionValue = correctionValue;
 				lastCorrectionDate = correctionRow.getEffectiveFrom();
@@ -673,8 +700,12 @@ public class ThresholdHistoryCalculator {
 			// "best != null" guard below) can have since gone to null via pure aging with no new
 			// row written for it; lastRealChange's value is exactly what a live replay's sticky
 			// sanity reference would still be holding at this point, aged out of window or not.
-			sanityReferenceValue = lastRealChange == null ? null : rowValue(field, lastRealChange);
-			sanityReferenceDate = lastRealChange == null ? null : lastRealChange.getCurrentFrom();
+			// seedValue, not rowValue: a stored 0 seeds nothing, so the reference and its date
+			// both stay unset instead of carrying a value withinSanityBand would treat as "no
+			// reference" anyway.
+			Double seededReference = lastRealChange == null ? null : seedValue(field, lastRealChange);
+			sanityReferenceValue = seededReference;
+			sanityReferenceDate = seededReference == null ? null : lastRealChange.getCurrentFrom();
 		}
 
 		List<ThresholdHistoryEntry> entries = new ArrayList<>();
@@ -689,7 +720,7 @@ public class ThresholdHistoryCalculator {
 			// already seeded above, so the list starts at the first post-seed row).
 			while (nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(activityDate)) {
 				ThresholdHistory manualRow = manualRows.get(nextManualIdx++);
-				Double manualValue = rowValue(field, manualRow);
+				Double manualValue = seedValue(field, manualRow);
 				if (manualValue != null) {
 					window = window.stream()
 							.filter(c -> !isBetter(field, manualValue, c.impliedValue()))
@@ -704,7 +735,7 @@ public class ThresholdHistoryCalculator {
 			while (nextCorrectionIdx < correctionRows.size()
 					&& !correctionRows.get(nextCorrectionIdx).getEffectiveFrom().isAfter(activityDate)) {
 				ThresholdHistory correctionRow = correctionRows.get(nextCorrectionIdx++);
-				Double correctionValue = rowValue(field, correctionRow);
+				Double correctionValue = seedValue(field, correctionRow);
 				if (correctionValue != null
 						&& (sanityReferenceDate == null || !correctionRow.getEffectiveFrom().isBefore(sanityReferenceDate))) {
 					sanityReferenceValue = correctionValue;
