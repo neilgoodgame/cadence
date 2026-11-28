@@ -1469,6 +1469,64 @@ class ThresholdHistoryAlgorithmTests(TestCase):
         self.assertEqual(len(entries), len(powers))
         self.assertEqual(entries[-1].value, round(0.95 * powers[-1]))
 
+    def test_current_window_value_ignores_a_stored_zero_pace_anchor(self):
+        # Issue #626 on the read side. A stored threshold_pace of "0:00" is as meaningless as a 0 W
+        # power and, pace being lower-is-better, actively harmful: the manual anchor added for
+        # issue #484 is allowed to *suppress* later activities, so an anchor of 0 pins the
+        # athlete's pace at nothing for as long as it stays in the window. This is the one way a
+        # non-positive value can still reach a comparison now that the compute side is guarded -
+        # threshold_pace is a CharField, so unlike the two power fields a 0 is storable.
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="threshold_pace",
+            value_pace="0:00",
+            effective_from=date(2026, 3, 1),
+            current_from=date(2026, 3, 1),
+            kind="manual",
+        )
+        real = self._make_pace_activity(datetime(2026, 6, 10, 7, 0, tzinfo=UTC), 300)  # 5:00/km
+
+        candidate = current_window_value(self.athlete, "threshold_pace", as_of=date(2026, 6, 15))
+
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate.activity_id, real.id)
+
+    def test_replay_never_lets_a_stored_zero_pace_pin_the_current_pace(self):
+        # Same, through the rebuild path: the manual row is merged into the replay window at its
+        # own date, and the 5:00 effort arrives while that window is still open, so without the
+        # read-side guard the replay records nothing at all rather than the real pace.
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="threshold_pace",
+            value_pace="0:00",
+            effective_from=date(2026, 3, 1),
+            current_from=date(2026, 3, 1),
+            kind="manual",
+        )
+        real = self._make_pace_activity(datetime(2026, 6, 10, 7, 0, tzinfo=UTC), 300)
+
+        entries = replay_full_history(self.athlete, "threshold_pace")
+
+        self.assertEqual([e.activity_id for e in entries], [real.id])
+        self.assertEqual(entries[0].value, 300)
+
+    def test_replay_from_ignores_a_stored_zero_pace_anchor(self):
+        # And through the tail rebuild, which is the path that reads the ledger back as seeding
+        # state - it merges the same row in its pre-scan seed and again in the tail loop.
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="threshold_pace",
+            value_pace="0:00",
+            effective_from=date(2026, 3, 1),
+            current_from=date(2026, 3, 1),
+            kind="manual",
+        )
+        real = self._make_pace_activity(datetime(2026, 6, 10, 7, 0, tzinfo=UTC), 300)
+
+        entries = replay_from(self.athlete, "threshold_pace", date(2026, 6, 1))
+
+        self.assertEqual([e.activity_id for e in entries], [real.id])
+
     def test_replay_never_leads_with_a_zero_watt_run(self):
         # Issue #626, same two all-zero activities through the rebuild path rather than the live
         # window - this is how the staging row actually got written (a full history rebuild on

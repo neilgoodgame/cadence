@@ -116,6 +116,18 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 
 	// --- currentWindowValue ---
 
+	private ThresholdHistory newPaceEntry(User owner, String valuePace, LocalDate effectiveFrom,
+			LocalDate currentFrom, ThresholdHistoryKind kind) {
+		ThresholdHistory entry = new ThresholdHistory();
+		entry.setAthlete(owner);
+		entry.setField(ThresholdField.THRESHOLD_PACE);
+		entry.setValuePace(valuePace);
+		entry.setEffectiveFrom(effectiveFrom);
+		entry.setCurrentFrom(currentFrom);
+		entry.setKind(kind);
+		return thresholdHistoryRepository.save(entry);
+	}
+
 	@Test
 	void picksBestQualifyingActivityWithinWindow() {
 		athlete = newAthlete("threshold-history-best@example.cc", 200);
@@ -321,6 +333,25 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		assertThat(statuses).hasSize(1);
 		assertThat(statuses.get(0).status()).isEqualTo(ThresholdHistoryCalculator.CandidateStatus.TOO_SHORT);
 		assertThat(statuses.get(0).impliedValue()).isNull();
+	}
+
+	@Test
+	void currentWindowValueIgnoresAStoredZeroPaceAnchor() {
+		// Issue #626 on the read side. A stored thresholdPace of "0:00" is as meaningless as a 0W
+		// power and, pace being lower-is-better, actively harmful: the manual anchor added for
+		// issue #484 is allowed to *suppress* later activities, so an anchor of 0 pins the
+		// athlete's pace at nothing for as long as it stays in the window. This is the one way a
+		// non-positive value can still reach a comparison now that impliedValueDetail is guarded -
+		// thresholdPace is a String, so unlike the two power fields a 0 is storable.
+		athlete = newAthlete("threshold-history-zero-pace-anchor@example.cc", null);
+		newPaceEntry(athlete, "0:00", LocalDate.of(2026, 3, 1), LocalDate.of(2026, 3, 1), ThresholdHistoryKind.MANUAL);
+		Activity real = newPaceActivity(athlete, Instant.parse("2026-06-10T07:00:00Z"), 300, 3600);
+
+		ThresholdHistoryCalculator.Candidate candidate =
+				calculator.currentWindowValue(athlete, ThresholdField.THRESHOLD_PACE, LocalDate.of(2026, 6, 15));
+
+		assertThat(candidate).isNotNull();
+		assertThat(candidate.activityId()).isEqualTo(real.getId());
 	}
 
 	@Test
@@ -592,6 +623,22 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		assertThat(entries.get(0).value()).isEqualTo(Math.round(0.95 * 250));
 	}
 
+	@Test
+	void replayNeverLetsAStoredZeroPacePinTheCurrentPace() {
+		athlete = newAthlete("threshold-history-replay-zero-pace-anchor@example.cc", null);
+		newPaceEntry(athlete, "0:00", LocalDate.of(2026, 3, 1), LocalDate.of(2026, 3, 1), ThresholdHistoryKind.MANUAL);
+		Activity real = newPaceActivity(athlete, Instant.parse("2026-06-10T07:00:00Z"), 300, 3600);
+
+		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> entries =
+				calculator.replayFullHistory(athlete, ThresholdField.THRESHOLD_PACE);
+
+		// Without the seedValue guard the anchor above is merged into the window at the same
+		// pass as the real effort, stays its front (nothing beats 0 when lower is better), and
+		// carries no activityId - so the replay records nothing at all.
+		assertThat(entries).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
+				.containsExactly(real.getId());
+	}
+
 	// --- replayFullHistory: correction-only row as sanity reference (issue #494) ---
 
 	@Test
@@ -682,6 +729,21 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 	private static List<ThresholdHistoryCalculator.ThresholdHistoryEntry> tailFrom(
 			List<ThresholdHistoryCalculator.ThresholdHistoryEntry> entries, LocalDate fromDate) {
 		return entries.stream().filter(e -> !e.currentFrom().isBefore(fromDate)).toList();
+	}
+
+	@Test
+	void replayFromIgnoresAStoredZeroPaceAnchor() {
+		// The tail rebuild is the path that reads the ledger back as seeding state, so it gets
+		// the same rule: a stored 0 seeds neither the window nor the sanity reference.
+		athlete = newAthlete("threshold-history-replay-from-zero-pace-anchor@example.cc", null);
+		newPaceEntry(athlete, "0:00", LocalDate.of(2026, 3, 1), LocalDate.of(2026, 3, 1), ThresholdHistoryKind.MANUAL);
+		Activity real = newPaceActivity(athlete, Instant.parse("2026-06-10T07:00:00Z"), 300, 3600);
+
+		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> entries =
+				calculator.replayFrom(athlete, ThresholdField.THRESHOLD_PACE, LocalDate.of(2026, 6, 1));
+
+		assertThat(entries).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
+				.containsExactly(real.getId());
 	}
 
 	@Test

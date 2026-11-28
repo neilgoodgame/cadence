@@ -302,6 +302,23 @@ def _row_value(field: str, row: ThresholdHistory) -> float | None:
     return _mmss_to_seconds(row.value_pace) if field == "threshold_pace" else row.value_numeric
 
 
+def _seed_value(field: str, row: ThresholdHistory) -> float | None:
+    """`_row_value` for the places that read a stored value back out and let it act as a
+    threshold - as a window candidate, or as the replay's moving sanity reference. Issue #626's
+    rule, applied on the read side this time: a stored 0 is not a threshold, so it seeds nothing.
+    The case that prompted this is a hand-entered threshold_pace of "0:00", which parses to 0 and,
+    pace being lower-is-better, would otherwise beat every real pace for as long as it stayed in
+    the window; a 0 in a power field is merely meaningless. It also covers a measured 0 row
+    written before the compute-side guard landed.
+
+    Not a behaviour change for the sanity reference, where 0 and None already mean the same thing
+    via _within_sanity_band's passthrough - the point is the invariant living in one place instead
+    of every reader having to know that quirk. Everything calling this treats None as "no
+    candidate", which is exactly the wanted reading."""
+    value = _row_value(field, row)
+    return value if value is not None and value > 0 else None
+
+
 def _manual_anchor_candidate(athlete: User, field: str, window_start: date) -> Candidate | None:
     """A manual value lasts until it's beaten by a later qualifying activity or ages out of the
     window, same as any other ledger entry (issue #484) - current_window_value's activity-only
@@ -311,7 +328,7 @@ def _manual_anchor_candidate(athlete: User, field: str, window_start: date) -> C
     latest = _latest_entry(athlete, field)
     if latest is None or latest.kind != "manual" or latest.effective_from < window_start:
         return None
-    manual_value = _row_value(field, latest)
+    manual_value = _seed_value(field, latest)
     if manual_value is None:
         return None
     return Candidate(activity_id=None, date=latest.effective_from, implied_value=manual_value)
@@ -425,7 +442,7 @@ def _replay_full_history_into(
         while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= activity_date:
             manual_row = manual_rows[next_manual_idx]
             next_manual_idx += 1
-            manual_value = _row_value(field, manual_row)
+            manual_value = _seed_value(field, manual_row)
             if manual_value is not None:
                 window = [c for c in window if not _is_better(field, manual_value, c.implied_value)]
                 # activity_id None, same as _manual_anchor_candidate - this candidate's ledger
@@ -442,7 +459,7 @@ def _replay_full_history_into(
         ):
             correction_row = correction_rows[next_correction_idx]
             next_correction_idx += 1
-            correction_value = _row_value(field, correction_row)
+            correction_value = _seed_value(field, correction_row)
             if correction_value is not None and (
                 sanity_reference_date is None or correction_row.effective_from >= sanity_reference_date
             ):
@@ -563,7 +580,7 @@ def _replay_from_into(
     for row in ThresholdHistory.objects.filter(
         athlete=athlete, field=field, kind="measured", effective_from__lt=scan_start
     ).order_by("effective_from"):
-        value = _row_value(field, row)
+        value = _seed_value(field, row)
         if value is not None:
             window.append(Candidate(activity_id=row.source_activity_id, date=row.effective_from, implied_value=value))
 
@@ -582,7 +599,7 @@ def _replay_from_into(
     while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= scan_start:
         manual_row = manual_rows[next_manual_idx]
         next_manual_idx += 1
-        manual_value = _row_value(field, manual_row)
+        manual_value = _seed_value(field, manual_row)
         if manual_value is not None:
             window.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
 
@@ -603,7 +620,7 @@ def _replay_from_into(
     while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= first_date:
         manual_row = manual_rows[next_manual_idx]
         next_manual_idx += 1
-        manual_value = _row_value(field, manual_row)
+        manual_value = _seed_value(field, manual_row)
         if manual_value is not None:
             window = [c for c in window if not _is_better(field, manual_value, c.implied_value)]
             window.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
@@ -634,7 +651,7 @@ def _replay_from_into(
     ):
         correction_row = correction_rows[next_correction_idx]
         next_correction_idx += 1
-        correction_value = _row_value(field, correction_row)
+        correction_value = _seed_value(field, correction_row)
         if correction_value is not None:
             last_correction_value, last_correction_date = correction_value, correction_row.effective_from
     # Strictly later, not >=: on a same-day tie the live loop below would apply the correction
@@ -651,8 +668,9 @@ def _replay_from_into(
         # "best is not None" guard below) can have since gone to None via pure aging with no new
         # row written for it; last_real_change's value is exactly what a live replay's sticky
         # sanity_reference would still be holding at this point, aged out of window or not.
-        sanity_reference_value = _row_value(field, last_real_change) if last_real_change else None
-        sanity_reference_date = last_real_change.current_from if last_real_change else None
+        seeded_reference = _seed_value(field, last_real_change) if last_real_change else None
+        sanity_reference_value = seeded_reference
+        sanity_reference_date = last_real_change.current_from if seeded_reference is not None else None
 
     for i, activity in enumerate(activities):
         activity_date = activity.start_date.date()
@@ -663,7 +681,7 @@ def _replay_from_into(
         while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= activity_date:
             manual_row = manual_rows[next_manual_idx]
             next_manual_idx += 1
-            manual_value = _row_value(field, manual_row)
+            manual_value = _seed_value(field, manual_row)
             if manual_value is not None:
                 window = [c for c in window if not _is_better(field, manual_value, c.implied_value)]
                 window.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
@@ -677,7 +695,7 @@ def _replay_from_into(
         ):
             correction_row = correction_rows[next_correction_idx]
             next_correction_idx += 1
-            correction_value = _row_value(field, correction_row)
+            correction_value = _seed_value(field, correction_row)
             if correction_value is not None and (
                 sanity_reference_date is None or correction_row.effective_from >= sanity_reference_date
             ):
