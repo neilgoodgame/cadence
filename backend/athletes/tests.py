@@ -21,6 +21,7 @@ from .models import (
     ZoneSet,
 )
 from .threshold_history import (
+    candidate_statuses,
     current_window_value,
     is_stale,
     rebuild_history_stream,
@@ -1854,6 +1855,20 @@ class ThresholdHistoryAlgorithmTests(TestCase):
         candidate = current_window_value(self.athlete, "critical_run_power", as_of=date(2026, 2, 15))
 
         self.assertIsNone(candidate)
+
+    def test_candidate_statuses_labels_a_zero_power_run_as_too_short(self):
+        # The one visible side effect of the guard, pinned down: such a run now reports as
+        # "too_short" ("no qualifying effort computed either way") instead of as a computed
+        # candidate worth 0W, so list_threshold_candidates stops showing a 0W "implies" line. The
+        # athlete has no critical_run_power - that field's own reference value - so before the
+        # guard this came out as "qualified" with an implied value of 0.
+        self._make_power_activity("run", datetime(2026, 2, 1, 7, 0, tzinfo=UTC), power=0, duration_seconds=3600)
+
+        statuses = candidate_statuses(self.athlete, "critical_run_power", date(2026, 2, 1), date(2026, 2, 15))
+
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].status, "too_short")
+        self.assertIsNone(statuses[0].implied_value)
 
     def test_ftp_ignores_a_ride_whose_power_samples_are_all_zero(self):
         # Same for a bike ride - and ftp has no all-blank guard of its own at all, which is why

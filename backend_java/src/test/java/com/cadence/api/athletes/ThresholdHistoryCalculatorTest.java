@@ -320,6 +320,23 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 	}
 
 	@Test
+	void ftpIgnoresARideWhosePowerSamplesAreAllZeroUnderSixtyMinDirect() {
+		// The other ftp branch computes its own best average, so it needs the same guard - a
+		// 60-minute-direct athlete would otherwise get a 0W ftp from a turbo ride that recorded 0
+		// throughout, once the ride is long enough to fill the 60-minute window. ftp is null for
+		// the same reason as in the test above.
+		athlete = newAthlete("threshold-history-all-zero-power-ride-sixty-min@example.cc", null);
+		athlete.setFtpCalculationMethod(FtpCalculationMethod.SIXTY_MIN_DIRECT);
+		athlete = userRepository.save(athlete);
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-05-15T07:00:00Z"), 0, 3600);
+
+		ThresholdHistoryCalculator.Candidate candidate =
+				calculator.currentWindowValue(athlete, ThresholdField.FTP, LocalDate.of(2026, 6, 1));
+
+		assertThat(candidate).isNull();
+	}
+
+	@Test
 	void candidateStatusesReportsAZeroPowerRunAsTooShort() {
 		// The one visible side effect of the guard, pinned down: such an activity now classifies
 		// as TOO_SHORT ("no qualifying effort computed either way") rather than as a computed

@@ -126,7 +126,7 @@ def _positive_detail(window: str, raw_value: float, value: float) -> ImpliedValu
     filed 0W as a real athlete's current critical running power on staging, where it stayed
     current for 3.5 months. Gating on the final value here, rather than on a particular sample
     pattern, also covers ftp (which has no all-blanks guard of its own) and any future calculator
-    change. A NaN fails the test too, which is the wanted answer if one ever appears."""
+    change."""
     return ImpliedValueDetail(window, raw_value, value) if value > 0 else None
 
 
