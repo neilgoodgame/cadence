@@ -117,6 +117,21 @@ public final class ThresholdDecay {
 		return deviation <= sanityPct / 100.0;
 	}
 
+	/** Issue #631: a corroboration tracker already fed every candidate dated before {@code
+	 * before} - the lookback the callers gather (windowDays before the replay start) but the day
+	 * loop itself never visits - so an early in-loop outlier can be corroborated by them, as in
+	 * {@code ThresholdHistoryCalculator}'s own replays. */
+	private static SanityCorroboration seededCorroboration(
+			DecaySettings settings, Map<LocalDate, List<DecayCandidate>> candidatesByDay, LocalDate before) {
+		SanityCorroboration corroboration = new SanityCorroboration(settings.windowDays(), settings.sanityPct());
+		candidatesByDay.keySet().stream().filter(d -> d.isBefore(before)).sorted().forEach(d -> {
+			for (DecayCandidate candidate : candidatesByDay.get(d)) {
+				corroboration.add(d, candidate.impliedValue());
+			}
+		});
+		return corroboration;
+	}
+
 	/** {@code asOf}'s above-Z2 load vs the load at the anchor's own measurement date, clamped to
 	 * [0, 1] - 1.0 with no baseline load at the anchor (issue #485's open question 3). The same
 	 * ratio {@link #simulateEnabled}'s own day loop computes inline (which keeps its own copy
@@ -253,6 +268,7 @@ public final class ThresholdDecay {
 		Double lastEmittedNative = vEffort != null ? roundNative(fromEffort(field, vEffort)) : null;
 		List<Step> steps = new ArrayList<>();
 
+		SanityCorroboration corroboration = seededCorroboration(settings, candidatesByDay, start);
 		for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
 			String eventKind = null;
 			String eventActivityId = null;
@@ -287,8 +303,12 @@ public final class ThresholdDecay {
 			Double refNative = sanityOverride != null ? sanityOverride
 					: vEffort != null ? Double.valueOf(roundNative(fromEffort(field, vEffort))) : null;
 			for (DecayCandidate candidate : candidatesByDay.getOrDefault(d, List.of())) {
+				// Issue #631: recorded before the verdict, rejected or not, so it can corroborate later ones.
+				boolean corroborated = corroboration.corroboratesUpward(
+						d, candidate.impliedValue(), refNative, field == PACE_FIELD);
+				corroboration.add(d, candidate.impliedValue());
 				if (!candidate.accepted() && refNative != null
-						&& !withinSanityBand(candidate.impliedValue(), refNative, settings.sanityPct())) {
+						&& !withinSanityBand(candidate.impliedValue(), refNative, settings.sanityPct()) && !corroborated) {
 					continue;
 				}
 				double candidateEffort = toEffort(field, candidate.impliedValue());
@@ -373,6 +393,7 @@ public final class ThresholdDecay {
 		List<Step> steps = new ArrayList<>();
 
 		LocalDate loopStart = seedAnchorDate != null && seedAnchorDate.isBefore(start) ? seedAnchorDate : start;
+		SanityCorroboration corroboration = seededCorroboration(settings, candidatesByDay, loopStart);
 		for (LocalDate d = loopStart; !d.isAfter(end); d = d.plusDays(1)) {
 			ManualEntry manual = manualByDay.get(d);
 			if (manual != null) {
@@ -383,8 +404,12 @@ public final class ThresholdDecay {
 
 			Double refNative = window.isEmpty() ? null : roundNative(fromEffort(field, window.get(0).effort()));
 			for (DecayCandidate candidate : candidatesByDay.getOrDefault(d, List.of())) {
+				// Issue #631: recorded before the verdict, rejected or not, so it can corroborate later ones.
+				boolean corroborated = corroboration.corroboratesUpward(
+						d, candidate.impliedValue(), refNative, field == PACE_FIELD);
+				corroboration.add(d, candidate.impliedValue());
 				if (!candidate.accepted() && refNative != null
-						&& !withinSanityBand(candidate.impliedValue(), refNative, settings.sanityPct())) {
+						&& !withinSanityBand(candidate.impliedValue(), refNative, settings.sanityPct()) && !corroborated) {
 					continue;
 				}
 				double candidateEffort = toEffort(field, candidate.impliedValue());

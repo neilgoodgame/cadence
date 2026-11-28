@@ -22,7 +22,7 @@ from activities.models import Activity, Record
 from races.models import Race
 
 from .models import AcceptedThresholdCandidate, ExcludedThresholdCandidate, ThresholdHistory
-from .threshold_decay import DecaySettings, Step, decay_load_ratio, decay_target
+from .threshold_decay import DecaySettings, SanityCorroboration, Step, decay_load_ratio, decay_target
 
 FIELD_SPORT = {
     "ftp": "bike",
@@ -264,6 +264,32 @@ def _within_sanity_band(field: str, candidate_value: float, reference_value: flo
     return deviation <= sanity_pct / 100
 
 
+def _new_corroboration(athlete: User) -> SanityCorroboration:
+    return SanityCorroboration(athlete.threshold_window_days, athlete.threshold_sanity_pct)
+
+
+def _passes_sanity(
+    athlete: User,
+    field: str,
+    activity: Activity,
+    implied: float,
+    reference_value: float | None,
+    accepted_ids: set[str],
+    corroboration: SanityCorroboration,
+) -> bool:
+    """The full candidacy rule every scan shares: explicitly accepted, or within the sanity band of
+    `reference_value`, or an upward outlier enough recent efforts agree with (issue #631). Records
+    `implied` in `corroboration` afterwards, whatever the verdict. Java twin: passesSanity."""
+    on = activity.start_date.date()
+    passes = (
+        activity.id in accepted_ids
+        or _within_sanity_band(field, implied, reference_value, athlete.threshold_sanity_pct)
+        or corroboration.corroborates_upward(on, implied, reference_value, field in LOWER_IS_BETTER)
+    )
+    corroboration.add(on, implied)
+    return passes
+
+
 @dataclass(frozen=True)
 class Candidate:
     activity_id: str | None
@@ -372,6 +398,9 @@ def current_window_value(athlete: User, field: str, as_of: date | None = None) -
     )
 
     best: Candidate | None = _manual_anchor_candidate(athlete, field, window_start)
+    # Issue #631: corroborators come from this scan's own window only (no extra lookback query on
+    # the ingest path), so an effort early in the window has fewer chances than in a full replay.
+    corroboration = _new_corroboration(athlete)
     for chunk in _chunked(activities):
         batched_records = _batched_records_for(chunk)
         for activity in chunk:
@@ -379,9 +408,7 @@ def current_window_value(athlete: User, field: str, as_of: date | None = None) -
             implied = detail.value if detail is not None else None
             if implied is None:
                 continue
-            if activity.id not in accepted_ids and not _within_sanity_band(
-                field, implied, reference_value, athlete.threshold_sanity_pct
-            ):
+            if not _passes_sanity(athlete, field, activity, implied, reference_value, accepted_ids, corroboration):
                 continue
             if best is None or _is_better(field, implied, best.implied_value):
                 best = Candidate(activity_id=activity.id, date=activity.start_date.date(), implied_value=implied)
@@ -443,6 +470,7 @@ def _replay_full_history_into(
     current_value: float | None = None
     sanity_reference_value: float | None = None
     sanity_reference_date: date | None = None
+    corroboration = _new_corroboration(athlete)
 
     for i, activity in enumerate(activities):
         activity_date = activity.start_date.date()
@@ -482,9 +510,8 @@ def _replay_full_history_into(
         window = [c for c in window if c.date > cutoff]
 
         implied = _implied_value(activity, field)
-        qualifies = implied is not None and (
-            activity.id in accepted_ids
-            or _within_sanity_band(field, implied, sanity_reference_value, athlete.threshold_sanity_pct)
+        qualifies = implied is not None and _passes_sanity(
+            athlete, field, activity, implied, sanity_reference_value, accepted_ids, corroboration
         )
         if qualifies:
             candidate = Candidate(activity_id=activity.id, date=activity_date, implied_value=implied)
@@ -627,6 +654,26 @@ def _replay_from_into(
     if not activities:
         return
 
+    # Issue #631: an activity scanned from scan_start can be corroborated by efforts up to
+    # window_days before it, so feed the tracker the window before scan_start too (implied values
+    # only - these never become candidates here), to match _replay_full_history_into.
+    corroboration = _new_corroboration(athlete)
+    prior_activities = (
+        Activity.objects.filter(
+            athlete=athlete,
+            sport=FIELD_SPORT[field],
+            primary_activity__isnull=True,
+            start_date__date__gte=scan_start - timedelta(days=window_days),
+            start_date__date__lt=scan_start,
+        )
+        .exclude(id__in=_excluded_activity_ids(athlete, field))
+        .order_by("start_date")
+    )
+    for prior in prior_activities:
+        prior_implied = _implied_value(prior, field)
+        if prior_implied is not None:
+            corroboration.add(prior.start_date.date(), prior_implied)
+
     # The moving sanity reference as of the first scanned activity: apply that date's own manual
     # merge and aging pass to the seeded window first (a manual row dated between the scan start
     # and the first activity could be the better reference), then take its best.
@@ -720,9 +767,8 @@ def _replay_from_into(
         window = [c for c in window if c.date > cutoff]
 
         implied = _implied_value(activity, field)
-        qualifies = implied is not None and (
-            activity.id in accepted_ids
-            or _within_sanity_band(field, implied, sanity_reference_value, athlete.threshold_sanity_pct)
+        qualifies = implied is not None and _passes_sanity(
+            athlete, field, activity, implied, sanity_reference_value, accepted_ids, corroboration
         )
         if qualifies:
             candidate = Candidate(activity_id=activity.id, date=activity_date, implied_value=implied)
@@ -1386,11 +1432,12 @@ def rejected_candidates(athlete: User, field: str, as_of: date | None = None) ->
     )
 
     candidates: list[RejectedCandidate] = []
+    # Issue #631: an upward outlier current_window_value would accept through corroboration isn't a
+    # pending suggestion any more. Fed exactly as there (accepted activities included).
+    corroboration = _new_corroboration(athlete)
     for chunk in _chunked(activities):
         batched_records = _batched_records_for(chunk)
         for activity in chunk:
-            if activity.id in accepted_ids:
-                continue
             try:
                 detail = _implied_value_detail(activity, field, batched_records.get(activity.id, []))
             except Exception:
@@ -1399,6 +1446,13 @@ def rejected_candidates(athlete: User, field: str, as_of: date | None = None) ->
                 # without a reproduced trigger for it).
                 continue
             if detail is None:
+                continue
+            activity_date = activity.start_date.date()
+            corroborated = corroboration.corroborates_upward(
+                activity_date, detail.value, reference_value, field in LOWER_IS_BETTER
+            )
+            corroboration.add(activity_date, detail.value)
+            if activity.id in accepted_ids or corroborated:
                 continue
             if _within_sanity_band(field, detail.value, reference_value, athlete.threshold_sanity_pct):
                 continue
@@ -1466,6 +1520,7 @@ def candidate_statuses(
     activities = list(qs.order_by("start_date"))
 
     statuses: list[CandidateStatus] = []
+    corroboration = _new_corroboration(athlete)
     for chunk in _chunked(activities):
         batched_records = _batched_records_for(chunk)
         for activity in chunk:
@@ -1492,9 +1547,19 @@ def candidate_statuses(
             if detail is None:
                 statuses.append(CandidateStatus(activity.id, activity_date, "too_short", None, None, None))
                 continue
+            # Issue #631: an upward outlier enough other efforts in [from_date, to_date] agree with
+            # qualifies, as in current_window_value. A duplicate copy (only present with
+            # include_duplicates) never corroborates, since every real scan skips it.
+            corroborated = corroboration.corroborates_upward(
+                activity_date, detail.value, reference_value, field in LOWER_IS_BETTER
+            )
+            if activity.primary_activity_id is None:
+                corroboration.add(activity_date, detail.value)
             if activity.id in accepted_ids:
                 status = "accepted"
-            elif _within_sanity_band(field, detail.value, reference_value, athlete.threshold_sanity_pct):
+            elif corroborated or _within_sanity_band(
+                field, detail.value, reference_value, athlete.threshold_sanity_pct
+            ):
                 status = "qualified"
             else:
                 status = "rejected_sanity"

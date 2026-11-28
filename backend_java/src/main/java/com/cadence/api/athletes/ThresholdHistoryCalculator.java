@@ -265,6 +265,24 @@ public class ThresholdHistoryCalculator {
 		return LOWER_IS_BETTER.contains(field) ? a < b : a > b;
 	}
 
+	static SanityCorroboration newCorroboration(User athlete) {
+		return new SanityCorroboration(athlete.getThresholdWindowDays(), athlete.getThresholdSanityPct());
+	}
+
+	/** The full candidacy rule every scan shares: explicitly accepted, or within the sanity band
+	 * of {@code referenceValue}, or an upward outlier enough recent efforts agree with (issue
+	 * #631, see {@link SanityCorroboration}). Records {@code implied} in {@code corroboration}
+	 * afterwards, whatever the verdict, so it can corroborate later activities. */
+	private static boolean passesSanity(User athlete, ThresholdField field, Activity activity, double implied,
+			Double referenceValue, Set<String> acceptedIds, SanityCorroboration corroboration) {
+		LocalDate date = dateOf(activity);
+		boolean passes = acceptedIds.contains(activity.getId())
+				|| withinSanityBand(implied, referenceValue, athlete.getThresholdSanityPct())
+				|| corroboration.corroboratesUpward(date, implied, referenceValue, LOWER_IS_BETTER.contains(field));
+		corroboration.add(date, implied);
+		return passes;
+	}
+
 	/** False if candidateValue is an implausible outlier relative to referenceValue (e.g. corrupt
 	 * power-meter data) - always true when there's no reference yet, since a first-ever value has
 	 * nothing to sanity-check against. */
@@ -396,14 +414,18 @@ public class ThresholdHistoryCalculator {
 				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), start, end), athlete, field);
 
 		Candidate best = manualAnchorCandidate(athlete, field, windowStart);
+		// Issue #631: corroborators come from this scan's own window only (no extra lookback query
+		// on the ingest path), so an effort early in the window has fewer chances to be
+		// corroborated than it would in a full replay.
+		SanityCorroboration corroboration = newCorroboration(athlete);
 		for (List<Activity> chunk : chunked(activities)) {
 			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = batchedRecordsFor(chunk);
 			for (Activity activity : chunk) {
 				ImpliedValueDetail detail = impliedValueDetail(
 						activity, athlete, field, batchedRecords.getOrDefault(activity.getId(), List.of()));
 				Double implied = detail == null ? null : detail.value();
-				boolean qualifies = implied != null && (acceptedIds.contains(activity.getId())
-						|| withinSanityBand(implied, referenceValue, athlete.getThresholdSanityPct()));
+				boolean qualifies = implied != null
+						&& passesSanity(athlete, field, activity, implied, referenceValue, acceptedIds, corroboration);
 				if (qualifies && (best == null || isBetter(field, implied, best.impliedValue()))) {
 					best = new Candidate(activity.getId(), dateOf(activity), implied);
 				}
@@ -472,6 +494,7 @@ public class ThresholdHistoryCalculator {
 		Double currentValue = null;
 		Double sanityReferenceValue = null;
 		LocalDate sanityReferenceDate = null;
+		SanityCorroboration corroboration = newCorroboration(athlete);
 		int total = activities.size();
 		int current = 0;
 
@@ -514,8 +537,8 @@ public class ThresholdHistoryCalculator {
 			window = window.stream().filter(c -> c.date().isAfter(cutoff)).collect(Collectors.toCollection(ArrayList::new));
 
 			Double implied = impliedValue(activity, athlete, field);
-			boolean qualifies = implied != null && (acceptedIds.contains(activity.getId())
-					|| withinSanityBand(implied, sanityReferenceValue, athlete.getThresholdSanityPct()));
+			boolean qualifies = implied != null
+					&& passesSanity(athlete, field, activity, implied, sanityReferenceValue, acceptedIds, corroboration);
 			if (qualifies) {
 				Candidate candidate = new Candidate(activity.getId(), activityDate, implied);
 				window = window.stream()
@@ -646,6 +669,21 @@ public class ThresholdHistoryCalculator {
 			return List.of();
 		}
 
+		// Issue #631: an activity scanned from scanStart can be corroborated by efforts up to
+		// windowDays before it, so feed the corroboration tracker the window before scanStart too
+		// (implied values only - these never become candidates here), to match replayFullHistory.
+		SanityCorroboration corroboration = newCorroboration(athlete);
+		Instant corroborationStart = scanStart.minusDays(windowDays).atStartOfDay(ZoneOffset.UTC).toInstant();
+		for (Activity prior : withoutExcluded(
+				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), corroborationStart, start),
+				athlete, field)) {
+			Double priorImplied = impliedValue(prior, athlete, field);
+			if (priorImplied != null) {
+				corroboration.add(dateOf(prior), priorImplied);
+			}
+			entityManager.clear();
+		}
+
 		// The moving sanity reference as of the first scanned activity: apply that date's own
 		// manual merge and aging pass to the seeded window first (a manual row dated between the
 		// scan start and the first activity could be the better reference), then take its best.
@@ -747,8 +785,8 @@ public class ThresholdHistoryCalculator {
 			window = window.stream().filter(c -> c.date().isAfter(cutoff)).collect(Collectors.toCollection(ArrayList::new));
 
 			Double implied = impliedValue(activity, athlete, field);
-			boolean qualifies = implied != null && (acceptedIds.contains(activity.getId())
-					|| withinSanityBand(implied, sanityReferenceValue, athlete.getThresholdSanityPct()));
+			boolean qualifies = implied != null
+					&& passesSanity(athlete, field, activity, implied, sanityReferenceValue, acceptedIds, corroboration);
 			if (qualifies) {
 				Candidate candidate = new Candidate(activity.getId(), activityDate, implied);
 				window = window.stream()
@@ -807,34 +845,43 @@ public class ThresholdHistoryCalculator {
 				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), start, end), athlete, field);
 
 		List<RejectedCandidate> candidates = new ArrayList<>();
+		// Issue #631: an upward outlier that currentWindowValue would accept through
+		// corroboration isn't a pending suggestion any more. The tracker is fed exactly the same
+		// way as there (accepted activities included), so both scans agree on which ones those are.
+		SanityCorroboration corroboration = newCorroboration(athlete);
+		boolean lowerIsBetter = LOWER_IS_BETTER.contains(field);
 		for (List<Activity> chunk : chunked(activities)) {
 			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = batchedRecordsFor(chunk);
 			for (Activity activity : chunk) {
-				if (!acceptedIds.contains(activity.getId())) {
-					ImpliedValueDetail detail;
-					try {
-						detail = impliedValueDetail(
-								activity, athlete, field, batchedRecords.getOrDefault(activity.getId(), List.of()));
-					}
-					catch (Exception e) {
-						// One bad activity's stream shouldn't take down the whole suggestions scan
-						// - skip it and keep going (issue #500's class of bug, applied defensively
-						// here too even without a reproduced trigger for it).
-						detail = null;
-					}
-					if (detail != null && !withinSanityBand(detail.value(), referenceValue, athlete.getThresholdSanityPct())
+				ImpliedValueDetail detail;
+				try {
+					detail = impliedValueDetail(
+							activity, athlete, field, batchedRecords.getOrDefault(activity.getId(), List.of()));
+				}
+				catch (Exception e) {
+					// One bad activity's stream shouldn't take down the whole suggestions scan
+					// - skip it and keep going (issue #500's class of bug, applied defensively
+					// here too even without a reproduced trigger for it).
+					detail = null;
+				}
+				if (detail != null) {
+					LocalDate activityDate = dateOf(activity);
+					boolean corroborated = corroboration.corroboratesUpward(
+							activityDate, detail.value(), referenceValue, lowerIsBetter);
+					corroboration.add(activityDate, detail.value());
+					if (!acceptedIds.contains(activity.getId()) && !corroborated
+							&& !withinSanityBand(detail.value(), referenceValue, athlete.getThresholdSanityPct())
 							// Reaching here already proves referenceValue is a real, non-zero
 							// number - the sanity band above only ever fails when it is (see
 							// withinSanityBand's own null/0 passthrough).
 							&& isBetter(field, detail.value(), referenceValue)) {
 						candidates.add(new RejectedCandidate(
-								activity.getId(), dateOf(activity), detail.value(), detail.window(), detail.rawValue()));
+								activity.getId(), activityDate, detail.value(), detail.window(), detail.rawValue()));
 					}
 				}
 				entityManager.clear();
 			}
 		}
-		boolean lowerIsBetter = LOWER_IS_BETTER.contains(field);
 		candidates.sort(lowerIsBetter
 				? java.util.Comparator.comparingDouble(RejectedCandidate::impliedValue)
 				: java.util.Comparator.comparingDouble(RejectedCandidate::impliedValue).reversed());
@@ -847,6 +894,9 @@ public class ThresholdHistoryCalculator {
 	 * (within the sanity band), {@code REJECTED_SANITY} (outside it), {@code ACCEPTED}
 	 * (explicitly accepted despite failing the band - see {@code AcceptedThresholdCandidate}), or
 	 * {@code TOO_SHORT} (no qualifying effort at all, e.g. too short for the field's window).
+	 * An upward outlier corroborated by other efforts in [from, to] reads as {@code QUALIFIED}
+	 * (issue #631, see {@link SanityCorroboration}); only efforts inside the requested range count
+	 * as corroborators, so a narrow range can under-report that.
 	 * Unlike {@link #rejectedCandidates}, returns every activity in range, not just the
 	 * rejected-and-better subset - built for the Threshold suggestions calibration tooling
 	 * (list_threshold_candidates), to see what a model would have had to predict between ledger
@@ -873,6 +923,7 @@ public class ThresholdHistoryCalculator {
 				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), start, end, includeDuplicates);
 
 		List<CandidateStatusEntry> statuses = new ArrayList<>();
+		SanityCorroboration corroboration = newCorroboration(athlete);
 		for (List<Activity> chunk : chunked(activities)) {
 			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = batchedRecordsFor(chunk);
 			for (Activity activity : chunk) {
@@ -898,8 +949,17 @@ public class ThresholdHistoryCalculator {
 					statuses.add(new CandidateStatusEntry(activity.getId(), activityDate, CandidateStatus.TOO_SHORT, null, null, null));
 				}
 				else {
+					// Issue #631: an upward outlier enough other efforts in the scanned range agree
+					// with qualifies, as in currentWindowValue. A duplicate copy (only present with
+					// includeDuplicates) never corroborates, since every real scan skips it.
+					boolean corroborated = corroboration.corroboratesUpward(
+							activityDate, detail.value(), referenceValue, LOWER_IS_BETTER.contains(field));
+					if (activity.getPrimaryActivity() == null) {
+						corroboration.add(activityDate, detail.value());
+					}
 					CandidateStatus status = acceptedIds.contains(activity.getId()) ? CandidateStatus.ACCEPTED
-							: withinSanityBand(detail.value(), referenceValue, athlete.getThresholdSanityPct()) ? CandidateStatus.QUALIFIED
+							: withinSanityBand(detail.value(), referenceValue, athlete.getThresholdSanityPct()) || corroborated
+									? CandidateStatus.QUALIFIED
 							: CandidateStatus.REJECTED_SANITY;
 					statuses.add(new CandidateStatusEntry(
 							activity.getId(), activityDate, status, detail.value(), detail.rawValue(), detail.window()));
