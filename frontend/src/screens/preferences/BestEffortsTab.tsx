@@ -285,6 +285,13 @@ export function BestEffortsTab() {
   // so it can't keep blocking Save for an unrelated field (window/sanity) after the user backs
   // out of enabling decay without fixing the numbers first.
   const decayMinMaxInvalid = decayEnabled && decayMinPct > decayMaxPct;
+  const thresholdSettingsDirty = !!user && (
+    windowDays !== user.threshold_window_days
+    || sanityPct !== user.threshold_sanity_pct
+    || decayEnabled !== user.threshold_decay_enabled
+    || decayTauDays !== user.threshold_decay_tau_days
+    || decayMinPct !== user.threshold_decay_min_pct
+    || decayMaxPct !== user.threshold_decay_max_pct);
 
   const startFieldRecompute = useCallback(async (field: ThresholdFieldName) => {
     setFieldRecompute(s => ({ ...s, [field]: { running: true, current: 0, total: 0, result: null, error: false } }));
@@ -644,23 +651,6 @@ export function BestEffortsTab() {
               style={inputStyle}
             />
           </label>
-          <button
-            onClick={() => thresholdSettingsMutation.mutate()}
-            disabled={
-              thresholdSettingsMutation.isPending
-              || decayMinMaxInvalid
-              || (windowDays === user.threshold_window_days
-                && sanityPct === user.threshold_sanity_pct
-                && decayEnabled === user.threshold_decay_enabled
-                && decayTauDays === user.threshold_decay_tau_days
-                && decayMinPct === user.threshold_decay_min_pct
-                && decayMaxPct === user.threshold_decay_max_pct)
-            }
-            style={btnStyle}
-          >
-            {thresholdSettingsMutation.isPending ? "Saving…" : "Save"}
-          </button>
-          {thresholdSettingsMutation.isSuccess && <span style={{ fontSize: 13, color: "var(--ink3)" }}>Saved</span>}
         </div>
         <p style={{ fontSize: 12, color: "var(--ink3)", margin: 0 }}>
           Changing these doesn't retroactively update your history - rebuild a field below to
@@ -718,6 +708,27 @@ export function BestEffortsTab() {
             <p style={{ fontSize: 12, color: "var(--ink3)", margin: 0 }}>
               Rebuild each field below to apply decay to past history.
             </p>
+          )}
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <button
+            onClick={() => thresholdSettingsMutation.mutate()}
+            disabled={thresholdSettingsMutation.isPending || decayMinMaxInvalid || !thresholdSettingsDirty}
+            style={btnStyle}
+          >
+            {thresholdSettingsMutation.isPending ? "Saving…" : "Save threshold settings"}
+          </button>
+          {thresholdSettingsDirty && !thresholdSettingsMutation.isPending && (
+            <span style={{ fontSize: 13, color: "var(--ember)" }}>Unsaved changes</span>
+          )}
+          {thresholdSettingsMutation.isSuccess && !thresholdSettingsDirty && (
+            <span style={{ fontSize: 13, color: "var(--ink3)" }}>Saved</span>
+          )}
+          {thresholdSettingsMutation.isError && (
+            <span style={{ fontSize: 13, color: "var(--danger,#e04040)" }}>
+              Save failed: {thresholdSettingsMutation.error instanceof Error ? thresholdSettingsMutation.error.message : "try again"}
+            </span>
           )}
         </div>
 
