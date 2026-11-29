@@ -6,7 +6,15 @@ from pathlib import Path
 from django.test import SimpleTestCase
 
 from .fixtures.decay.scenarios import build_scenarios
-from .threshold_decay import DecayCandidate, DecaySettings, ManualEntry, decay_load_ratio, decay_target, simulate
+from .threshold_decay import (
+    DecayCandidate,
+    DecaySettings,
+    ManualEntry,
+    SanityCorroboration,
+    decay_load_ratio,
+    decay_target,
+    simulate,
+)
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "decay"
 JAVA_FIXTURES = (
@@ -529,3 +537,82 @@ class DecayPrimitiveTests(SimpleTestCase):
                         steps[-1].value,
                         round(decay_target("threshold_pace", 240.0, successor, ratio, DEFAULT_SETTINGS)),
                     )
+
+
+class SanityCorroborationTests(SimpleTestCase):
+    """Issue #631. Mirrors the Java SanityCorroborationTest, plus ThresholdDecayTest's two #631 cases."""
+
+    D = date(2026, 1, 1)
+
+    def test_needs_two_other_agreeing_efforts_in_the_window(self):
+        c = SanityCorroboration(112, 30)
+        c.add(self.D, 190)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 209, 59.0, False))
+        c.add(self.D + timedelta(days=1), 200)
+        self.assertTrue(c.corroborates_upward(self.D + timedelta(days=2), 209, 59.0, False))
+
+    def test_ignores_efforts_outside_the_band_of_the_candidate(self):
+        c = SanityCorroboration(112, 30)
+        c.add(self.D, 59)
+        c.add(self.D, 100)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 209, 59.0, False))
+
+    def test_agreement_is_measured_against_the_lower_value(self):
+        # 80 W is 23.5% of 340 W but 31% of 260 W - outside a 30% band, whichever is the candidate.
+        c = SanityCorroboration(112, 30)
+        c.add(self.D, 260)
+        c.add(self.D, 260)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 340, 200.0, False))
+        c = SanityCorroboration(112, 30)
+        c.add(self.D, 340)
+        c.add(self.D, 340)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 260, 200.0, False))
+
+    def test_forgets_efforts_that_have_left_the_window(self):
+        c = SanityCorroboration(10, 30)
+        c.add(self.D, 200)
+        c.add(self.D + timedelta(days=1), 200)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=10), 209, 59.0, False))
+
+    def test_never_corroborates_downward(self):
+        c = SanityCorroboration(112, 30)
+        c.add(self.D, 100)
+        c.add(self.D, 100)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 100, 250.0, False))
+
+    def test_upward_means_faster_for_pace(self):
+        c = SanityCorroboration(112, 30)
+        c.add(self.D, 270)
+        c.add(self.D, 275)
+        self.assertTrue(c.corroborates_upward(self.D + timedelta(days=1), 272, 420.0, True))
+        c.add(self.D, 600)
+        c.add(self.D, 610)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 605, 420.0, True))
+
+    def test_no_reference_means_nothing_to_corroborate(self):
+        c = SanityCorroboration(112, 30)
+        c.add(self.D, 200)
+        c.add(self.D, 200)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 200, None, False))
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 200, 0, False))
+
+    def _simulate(self, start):
+        settings = DecaySettings(window_days=112, sanity_pct=30, tau_days=25, min_pct=3, max_pct=12, enabled=True)
+        end = self.D + timedelta(days=20)
+        candidates = [
+            DecayCandidate(date=self.D + timedelta(days=10), implied_value=190.0, activity_id="r1", accepted=False),
+            DecayCandidate(date=self.D + timedelta(days=12), implied_value=200.0, activity_id="r2", accepted=False),
+            DecayCandidate(date=self.D + timedelta(days=14), implied_value=209.0, activity_id="r3", accepted=False),
+        ]
+        load = {self.D + timedelta(days=i): 100.0 for i in range(-5, 30)}
+        return simulate("ftp", settings, 59.0, self.D, "measured", candidates, [], load, start, end)
+
+    def test_decay_corroborated_upward_outliers_escape_a_junk_low_anchor(self):
+        steps = self._simulate(self.D + timedelta(days=1))
+        self.assertEqual([s.activity_id for s in steps], ["r3"])
+        self.assertEqual(steps[0].value, 209.0)
+        self.assertEqual(steps[0].kind, "measured")
+
+    def test_decay_corroboration_sees_candidates_from_before_the_replay_start(self):
+        steps = self._simulate(self.D + timedelta(days=13))
+        self.assertEqual([s.activity_id for s in steps], ["r3"])

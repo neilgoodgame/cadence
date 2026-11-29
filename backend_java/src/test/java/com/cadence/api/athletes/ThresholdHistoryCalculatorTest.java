@@ -898,4 +898,128 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		assertThat(from.get(0).activityId()).isEqualTo(probe.getId());
 		assertThat(from.get(0).value()).isEqualTo(350);
 	}
+
+	// --- Issue #631: corroborated upward outliers escape a junk-low sanity reference ---
+
+	@Test
+	void replayEscapesAJunkLowSeedOnceEffortsCorroborate() {
+		// The staging case: an easy spin seeds FTP at 59 W, and every real ride after it was
+		// more than 30% higher, so the band rejected them all forever.
+		athlete = newAthlete("threshold-history-631-escape@example.cc", null);
+		Activity junk = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-01T07:00:00Z"), 62, 1200); // 59
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-03-01T07:00:00Z"), 200, 1200); // 190, nothing agrees yet
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-03-10T07:00:00Z"), 210, 1200); // 200, one agrees
+		Activity third = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-03-20T07:00:00Z"), 220, 1200); // 209, two agree
+		Activity test = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-04-01T07:00:00Z"), 260, 1200); // 247, in band of 209
+
+		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> entries =
+				calculator.replayFullHistory(athlete, ThresholdField.FTP);
+
+		assertThat(entries).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
+				.containsExactly(junk.getId(), third.getId(), test.getId());
+		assertThat(entries.get(1).value()).isEqualTo(209);
+		assertThat(entries.get(2).value()).isEqualTo(247);
+	}
+
+	@Test
+	void replayStillRejectsASpikeOnlyOneOtherEffortAgreesWith() {
+		// Default 112-day window, so nothing here depends on an earlier spike ageing out.
+		athlete = newAthlete("threshold-history-631-spike@example.cc", null);
+		Activity real = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-01T07:00:00Z"), 210, 1200); // 200
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 420, 1200); // 399
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-07T07:00:00Z"), 420, 1200); // one agrees
+
+		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> entries =
+				calculator.replayFullHistory(athlete, ThresholdField.FTP);
+
+		assertThat(entries).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
+				.containsExactly(real.getId());
+	}
+
+	@Test
+	void aSelfCorroboratedSpikeIsReportedAsCorroborated() {
+		// The known limit of corroboration: three readings from one faulty meter agree with each
+		// other just as well as three real efforts. It can't be told apart here, so it must stay
+		// visible: CORROBORATED, not QUALIFIED, and so reviewable and excludable.
+		athlete = newAthlete("threshold-history-631-self@example.cc", 200);
+		Activity first = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 420, 1200); // 399
+		Activity second = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-07T07:00:00Z"), 420, 1200);
+		Activity third = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-09T07:00:00Z"), 420, 1200);
+
+		List<ThresholdHistoryCalculator.CandidateStatusEntry> statuses = calculator.candidateStatuses(
+				athlete, ThresholdField.FTP, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 31));
+
+		assertThat(statuses).extracting(
+				ThresholdHistoryCalculator.CandidateStatusEntry::activityId,
+				ThresholdHistoryCalculator.CandidateStatusEntry::status)
+				.containsExactly(
+						org.assertj.core.groups.Tuple.tuple(first.getId(), ThresholdHistoryCalculator.CandidateStatus.REJECTED_SANITY),
+						org.assertj.core.groups.Tuple.tuple(second.getId(), ThresholdHistoryCalculator.CandidateStatus.REJECTED_SANITY),
+						org.assertj.core.groups.Tuple.tuple(third.getId(), ThresholdHistoryCalculator.CandidateStatus.CORROBORATED));
+		// It already counts, so it isn't also offered as a "rejected" suggestion to accept.
+		assertThat(calculator.rejectedCandidates(athlete, ThresholdField.FTP, LocalDate.of(2026, 1, 31)))
+				.extracting(ThresholdHistoryCalculator.RejectedCandidate::activityId)
+				.containsExactlyInAnyOrder(first.getId(), second.getId());
+	}
+
+	@Test
+	void replayNeverCorroboratesAgreeingLowsBelowAStaleReference() {
+		// The running case from #631: a year of no-Stryd runs with agreeing junk-low "power"
+		// after the window emptied. The stale reference rejecting them is the wanted outcome.
+		athlete = newAthlete("threshold-history-631-lows@example.cc", null);
+		athlete.setThresholdWindowDays(10);
+		Activity real = newPowerActivity(athlete, Sport.RUN, Instant.parse("2026-01-01T07:00:00Z"), 250, 3600);
+		newPowerActivity(athlete, Sport.RUN, Instant.parse("2026-01-20T07:00:00Z"), 100, 3600);
+		newPowerActivity(athlete, Sport.RUN, Instant.parse("2026-01-21T07:00:00Z"), 100, 3600);
+		newPowerActivity(athlete, Sport.RUN, Instant.parse("2026-01-22T07:00:00Z"), 100, 3600);
+
+		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> entries =
+				calculator.replayFullHistory(athlete, ThresholdField.CRITICAL_RUN_POWER);
+
+		assertThat(entries).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
+				.containsExactly(real.getId());
+	}
+
+	@Test
+	void replayFromCountsCorroboratorsFromBeforeTheScanStart() {
+		// r1 is dated before replayFrom's scan start, so it only reaches the tail through r3's
+		// acceptance inside the scan: without the lookback r3 is rejected, the reference stays at
+		// the junk 59, and t (one corroborator in its own window) is rejected too.
+		athlete = newAthlete("threshold-history-631-from@example.cc", null);
+		athlete.setThresholdWindowDays(10);
+		Activity junk = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2025-12-20T07:00:00Z"), 62, 1200); // 59
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 200, 1200); // r1 190
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-09T07:00:00Z"), 210, 1200); // r2 200
+		Activity r3 = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-14T07:00:00Z"), 220, 1200); // 209
+		Activity t = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-20T07:00:00Z"), 253, 1200); // 240
+
+		LocalDate fromDate = LocalDate.of(2026, 1, 18);
+		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> full = calculator.replayFullHistory(athlete, ThresholdField.FTP);
+		assertThat(full).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
+				.containsExactly(junk.getId(), r3.getId(), t.getId());
+
+		persistRow(athlete, ThresholdField.FTP, junk, 59, LocalDate.of(2025, 12, 20), LocalDate.of(2025, 12, 20));
+		persistRow(athlete, ThresholdField.FTP, r3, 209, LocalDate.of(2026, 1, 14), LocalDate.of(2026, 1, 14));
+
+		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> from =
+				calculator.replayFrom(athlete, ThresholdField.FTP, fromDate);
+
+		assertThat(from).isEqualTo(tailFrom(full, fromDate));
+		assertThat(from).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId).containsExactly(t.getId());
+	}
+
+	@Test
+	void currentWindowValueAcceptsACorroboratedUpwardOutlier() {
+		athlete = newAthlete("threshold-history-631-window@example.cc", 74);
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-05-01T07:00:00Z"), 200, 1200); // 190
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-05-10T07:00:00Z"), 210, 1200); // 200
+		Activity third = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-05-20T07:00:00Z"), 220, 1200); // 209
+
+		ThresholdHistoryCalculator.Candidate candidate =
+				calculator.currentWindowValue(athlete, ThresholdField.FTP, LocalDate.of(2026, 6, 1));
+
+		assertThat(candidate).isNotNull();
+		assertThat(candidate.activityId()).isEqualTo(third.getId());
+		assertThat(candidate.impliedValue()).isEqualTo(209);
+	}
 }
