@@ -406,7 +406,16 @@ public class ThresholdHistoryCalculator {
 	 * for an explicitly accepted candidate (see acceptedActivityIds), which always qualifies.
 	 * Also considers the latest manual entry, if still within the window, as a candidate in its
 	 * own right (see manualAnchorCandidate) - otherwise it's invisible here and gets replaced by
-	 * the first later activity regardless of value, however low (issue #484). */
+	 * the first later activity regardless of value, however low (issue #484).
+	 *
+	 * <p>Issue #631 corroboration only sees efforts inside this scan's window, while the replays
+	 * seed a further windowDays before it. An effort dated d needs corroborators from
+	 * (d - windowDays, d], so an effort near asOf gets the same verdict as in a replay; only one
+	 * early in the window can lose corroborators dated before windowStart. An athlete locked to a
+	 * stale or junk reference is therefore lifted here by the next agreeing effort, not by the
+	 * ones that came before the window. If no further effort arrives, the rebuild tool
+	 * (replayFullHistory) is what lifts it. Seeding here would double the stream reads on the
+	 * ingest path. */
 	public Candidate currentWindowValue(User athlete, ThresholdField field, LocalDate asOf) {
 		LocalDate effectiveAsOf = asOf != null ? asOf : LocalDate.now();
 		LocalDate windowStart = effectiveAsOf.minusDays(athlete.getThresholdWindowDays());
@@ -419,9 +428,7 @@ public class ThresholdHistoryCalculator {
 				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), start, end), athlete, field);
 
 		Candidate best = manualAnchorCandidate(athlete, field, windowStart);
-		// Issue #631: corroborators come from this scan's own window only (no extra lookback query
-		// on the ingest path), so an effort early in the window has fewer chances to be
-		// corroborated than it would in a full replay.
+		// Issue #631: corroborators come from this scan's own window only - see the Javadoc.
 		SanityCorroboration corroboration = newCorroboration(athlete);
 		for (List<Activity> chunk : chunked(activities)) {
 			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = batchedRecordsFor(chunk);

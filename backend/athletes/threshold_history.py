@@ -379,7 +379,16 @@ def current_window_value(athlete: User, field: str, as_of: date | None = None) -
     for an explicitly accepted candidate (see _accepted_activity_ids), which always qualifies.
     Also considers the latest manual entry, if still within the window, as a candidate in its own
     right (see _manual_anchor_candidate) - otherwise it's invisible here and gets replaced by the
-    first later activity regardless of value, however low (issue #484)."""
+    first later activity regardless of value, however low (issue #484).
+
+    Issue #631 corroboration only sees efforts inside this scan's window, while the replays seed
+    a further window_days before it. An effort dated d needs corroborators from (d - window_days,
+    d], so an effort near `as_of` gets the same verdict as in a replay; only one early in the
+    window can lose corroborators dated before window_start. An athlete locked to a stale or
+    junk reference is therefore lifted here by the next agreeing effort, not by the ones that
+    came before the window. If no further effort arrives, the rebuild tool
+    (rebuild_history_stream / replay_full_history) is what lifts it. Seeding here would double
+    the stream reads on the ingest path."""
     as_of = as_of or date.today()
     window_start = as_of - timedelta(days=athlete.threshold_window_days)
     reference_value = _athlete_reference_value(athlete, field)
@@ -398,8 +407,7 @@ def current_window_value(athlete: User, field: str, as_of: date | None = None) -
     )
 
     best: Candidate | None = _manual_anchor_candidate(athlete, field, window_start)
-    # Issue #631: corroborators come from this scan's own window only (no extra lookback query on
-    # the ingest path), so an effort early in the window has fewer chances than in a full replay.
+    # Issue #631: corroborators come from this scan's own window only - see the docstring.
     corroboration = _new_corroboration(athlete)
     for chunk in _chunked(activities):
         batched_records = _batched_records_for(chunk)
@@ -1243,7 +1251,10 @@ def _rerate_activities_from(
 def refresh_field(athlete: User, field: str) -> bool:
     """Manual on-demand recompute (the dashboard's "this value is stale - refresh now" action) -
     the same cheap current-window computation as the ingest hook, just athlete-triggered rather
-    than tied to a specific new activity. Returns whether the value actually changed.
+    than tied to a specific new activity. Returns whether the value actually changed. Like the
+    ingest hook, it doesn't look back before the window for #631 corroborators (see
+    current_window_value), so it can't lift an athlete stuck on a stale or junk sanity reference
+    unless a recent effort is corroborated inside the window. Rebuilding the history does that.
 
     Decay-enabled: append-only re-simulation from today (design doc 4.2's "refresh button" row) -
     see threshold_decay_recompute.resimulate_suffix."""
