@@ -132,8 +132,11 @@ class SanityCorroboration:
     Without this, the band is checked against a reference that only moves when a candidate passes
     the band. A low first value (an easy 5 km spin seeding FTP at 58 W) then rejects every real
     effort more than sanity_pct above it, for the rest of the athlete's history. A single corrupt
-    spike still fails, because nothing else agrees with it. Several independent efforts at a
-    similar level are taken as evidence of a real change instead.
+    spike still fails, because nothing else agrees with it. Several efforts at a similar level
+    are taken as evidence of a real change instead. The tracker can't tell independent efforts
+    from one faulty sensor read repeatedly (an undetected duplicate, a stuck or miscalibrated
+    meter), so a corroborated jump is never silent: candidate_statuses reports it as
+    "corroborated", where it can be reviewed and excluded (ExcludedThresholdCandidate).
 
     Upward only: a run of low values is far more often dropouts or a missing power source than
     real detraining, and a real drop is what decay and manual entries are for.
@@ -154,12 +157,14 @@ class SanityCorroboration:
 
     def count(self, on: date, value: float) -> int:
         """How many efforts already added, dated within the trailing window ending `on`, lie
-        within sanity_pct of `value` (measured relative to `value`)."""
+        within sanity_pct of `value`. The spread is measured relative to the lower of the two
+        values, so agreement is symmetric and a high candidate can't widen its own band (at 30%,
+        340 W and 260 W don't agree: 80 W is 31% of 260 W)."""
         cutoff = on - timedelta(days=self.window_days)
         while self._recent and self._recent[0][0] <= cutoff:
             self._recent.popleft()
         limit = self.sanity_pct / 100
-        return sum(1 for _, other in self._recent if abs(other - value) / value <= limit)
+        return sum(1 for _, other in self._recent if abs(other - value) / min(other, value) <= limit)
 
     def corroborates_upward(self, on: date, value: float, reference_value: float | None, lower_is_better: bool) -> bool:
         """Whether `value` is an upward outlier relative to `reference_value` that enough recent

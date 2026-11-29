@@ -55,7 +55,12 @@ public class ThresholdHistoryCalculator {
 	}
 
 	public enum CandidateStatus {
-		QUALIFIED, REJECTED_SANITY, ACCEPTED,
+		QUALIFIED,
+		// Outside the sanity band, but an upward outlier at least two other efforts agree with,
+		// so it counts as a candidate (issue #631). Listed apart from QUALIFIED so a large jump
+		// stays reviewable - the corroboration can't tell a real change from one faulty sensor.
+		CORROBORATED,
+		REJECTED_SANITY, ACCEPTED,
 		// Excluded from threshold detection for this field (issue #616) - never a candidate, but
 		// its implied value is still reported.
 		EXCLUDED,
@@ -846,8 +851,10 @@ public class ThresholdHistoryCalculator {
 
 		List<RejectedCandidate> candidates = new ArrayList<>();
 		// Issue #631: an upward outlier that currentWindowValue would accept through
-		// corroboration isn't a pending suggestion any more. The tracker is fed exactly the same
-		// way as there (accepted activities included), so both scans agree on which ones those are.
+		// corroboration isn't a pending suggestion any more (it already counts, so accepting it
+		// would mean nothing). candidateStatuses reports it as CORROBORATED instead, where it can be
+		// reviewed and excluded. The tracker is fed exactly the same way as currentWindowValue's
+		// (accepted activities included), so both scans agree on which ones those are.
 		SanityCorroboration corroboration = newCorroboration(athlete);
 		boolean lowerIsBetter = LOWER_IS_BETTER.contains(field);
 		for (List<Activity> chunk : chunked(activities)) {
@@ -894,9 +901,10 @@ public class ThresholdHistoryCalculator {
 	 * (within the sanity band), {@code REJECTED_SANITY} (outside it), {@code ACCEPTED}
 	 * (explicitly accepted despite failing the band - see {@code AcceptedThresholdCandidate}), or
 	 * {@code TOO_SHORT} (no qualifying effort at all, e.g. too short for the field's window).
-	 * An upward outlier corroborated by other efforts in [from, to] reads as {@code QUALIFIED}
-	 * (issue #631, see {@link SanityCorroboration}); only efforts inside the requested range count
-	 * as corroborators, so a narrow range can under-report that.
+	 * An upward outlier corroborated by other efforts in [from, to] reads as {@code CORROBORATED}
+	 * (issue #631, see {@link SanityCorroboration}): it counts as a candidate, but is listed apart so
+	 * a large jump stays reviewable. Only efforts inside the requested range count as
+	 * corroborators, so a narrow range can under-report that.
 	 * Unlike {@link #rejectedCandidates}, returns every activity in range, not just the
 	 * rejected-and-better subset - built for the Threshold suggestions calibration tooling
 	 * (list_threshold_candidates), to see what a model would have had to predict between ledger
@@ -958,8 +966,9 @@ public class ThresholdHistoryCalculator {
 						corroboration.add(activityDate, detail.value());
 					}
 					CandidateStatus status = acceptedIds.contains(activity.getId()) ? CandidateStatus.ACCEPTED
-							: withinSanityBand(detail.value(), referenceValue, athlete.getThresholdSanityPct()) || corroborated
+							: withinSanityBand(detail.value(), referenceValue, athlete.getThresholdSanityPct())
 									? CandidateStatus.QUALIFIED
+							: corroborated ? CandidateStatus.CORROBORATED
 							: CandidateStatus.REJECTED_SANITY;
 					statuses.add(new CandidateStatusEntry(
 							activity.getId(), activityDate, status, detail.value(), detail.rawValue(), detail.window()));

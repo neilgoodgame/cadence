@@ -923,18 +923,43 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 
 	@Test
 	void replayStillRejectsASpikeOnlyOneOtherEffortAgreesWith() {
+		// Default 112-day window, so nothing here depends on an earlier spike ageing out.
 		athlete = newAthlete("threshold-history-631-spike@example.cc", null);
-		athlete.setThresholdWindowDays(10);
 		Activity real = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-01T07:00:00Z"), 210, 1200); // 200
 		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 420, 1200); // 399
 		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-07T07:00:00Z"), 420, 1200); // one agrees
-		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-02-01T07:00:00Z"), 420, 1200); // the others aged out
 
 		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> entries =
 				calculator.replayFullHistory(athlete, ThresholdField.FTP);
 
 		assertThat(entries).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
 				.containsExactly(real.getId());
+	}
+
+	@Test
+	void aSelfCorroboratedSpikeIsReportedAsCorroborated() {
+		// The known limit of corroboration: three readings from one faulty meter agree with each
+		// other just as well as three real efforts. It can't be told apart here, so it must stay
+		// visible: CORROBORATED, not QUALIFIED, and so reviewable and excludable.
+		athlete = newAthlete("threshold-history-631-self@example.cc", 200);
+		Activity first = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 420, 1200); // 399
+		Activity second = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-07T07:00:00Z"), 420, 1200);
+		Activity third = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-09T07:00:00Z"), 420, 1200);
+
+		List<ThresholdHistoryCalculator.CandidateStatusEntry> statuses = calculator.candidateStatuses(
+				athlete, ThresholdField.FTP, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 31));
+
+		assertThat(statuses).extracting(
+				ThresholdHistoryCalculator.CandidateStatusEntry::activityId,
+				ThresholdHistoryCalculator.CandidateStatusEntry::status)
+				.containsExactly(
+						org.assertj.core.groups.Tuple.tuple(first.getId(), ThresholdHistoryCalculator.CandidateStatus.REJECTED_SANITY),
+						org.assertj.core.groups.Tuple.tuple(second.getId(), ThresholdHistoryCalculator.CandidateStatus.REJECTED_SANITY),
+						org.assertj.core.groups.Tuple.tuple(third.getId(), ThresholdHistoryCalculator.CandidateStatus.CORROBORATED));
+		// It already counts, so it isn't also offered as a "rejected" suggestion to accept.
+		assertThat(calculator.rejectedCandidates(athlete, ThresholdField.FTP, LocalDate.of(2026, 1, 31)))
+				.extracting(ThresholdHistoryCalculator.RejectedCandidate::activityId)
+				.containsExactlyInAnyOrder(first.getId(), second.getId());
 	}
 
 	@Test

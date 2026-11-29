@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.LocalDate;
 import org.junit.jupiter.api.Test;
 
-/** Issue #631. Mirrors the Python backend's athletes/tests.py SanityCorroborationTests. */
+/** Issue #631. Mirrors the Python backend's athletes/test_threshold_decay.py SanityCorroborationTests. */
 class SanityCorroborationTest {
 
 	private static final LocalDate D = LocalDate.of(2026, 1, 1);
@@ -25,6 +25,19 @@ class SanityCorroborationTest {
 		c.add(D, 59);
 		c.add(D, 100);
 		assertThat(c.corroboratesUpward(D.plusDays(1), 209, 59.0, false)).isFalse();
+	}
+
+	@Test
+	void agreementIsMeasuredAgainstTheLowerValue() {
+		// 80 W is 23.5% of 340 W but 31% of 260 W - outside a 30% band, whichever is the candidate.
+		SanityCorroboration c = new SanityCorroboration(112, 30);
+		c.add(D, 260);
+		c.add(D, 260);
+		assertThat(c.corroboratesUpward(D.plusDays(1), 340, 200.0, false)).isFalse();
+		c = new SanityCorroboration(112, 30);
+		c.add(D, 340);
+		c.add(D, 340);
+		assertThat(c.corroboratesUpward(D.plusDays(1), 260, 200.0, false)).isFalse();
 	}
 
 	@Test

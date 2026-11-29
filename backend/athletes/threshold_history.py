@@ -1433,7 +1433,9 @@ def rejected_candidates(athlete: User, field: str, as_of: date | None = None) ->
 
     candidates: list[RejectedCandidate] = []
     # Issue #631: an upward outlier current_window_value would accept through corroboration isn't a
-    # pending suggestion any more. Fed exactly as there (accepted activities included).
+    # pending suggestion any more (it already counts, so accepting it would mean nothing). It is
+    # reported as "corroborated" by candidate_statuses instead, where it can be reviewed and
+    # excluded. Fed exactly as current_window_value's tracker (accepted activities included).
     corroboration = _new_corroboration(athlete)
     for chunk in _chunked(activities):
         batched_records = _batched_records_for(chunk)
@@ -1479,7 +1481,7 @@ def rejected_candidates(athlete: User, field: str, as_of: date | None = None) ->
 class CandidateStatus:
     activity_id: str
     date: date
-    status: str  # "qualified" | "rejected_sanity" | "accepted" | "excluded" | "too_short" | "error"
+    status: str  # "qualified" | "corroborated" | "rejected_sanity" | "accepted" | "excluded" | "too_short" | "error"
     implied_value: float | None
     raw_value: float | None
     window: str | None
@@ -1494,7 +1496,9 @@ def candidate_statuses(
     """Every one of the athlete's activities of `field`'s sport in [from_date, to_date],
     classified against the athlete's *current* profile value - a single snapshot, not a moving
     reference (see current_window_value's own docstring for that distinction): 'qualified'
-    (within the sanity band), 'rejected_sanity' (outside it), 'accepted' (explicitly accepted
+    (within the sanity band), 'corroborated' (outside it, but an upward outlier at least two other
+    efforts in the range agree with, so it counts as a candidate - issue #631; listed separately
+    so a large jump stays reviewable), 'rejected_sanity' (outside it), 'accepted' (explicitly accepted
     despite failing the band - see AcceptedThresholdCandidate), 'excluded' (excluded from
     threshold detection - see ExcludedThresholdCandidate, issue #616), or 'too_short' (no qualifying
     effort at all, e.g. too short for the field's window). Unlike rejected_candidates, returns
@@ -1557,10 +1561,10 @@ def candidate_statuses(
                 corroboration.add(activity_date, detail.value)
             if activity.id in accepted_ids:
                 status = "accepted"
-            elif corroborated or _within_sanity_band(
-                field, detail.value, reference_value, athlete.threshold_sanity_pct
-            ):
+            elif _within_sanity_band(field, detail.value, reference_value, athlete.threshold_sanity_pct):
                 status = "qualified"
+            elif corroborated:
+                status = "corroborated"
             else:
                 status = "rejected_sanity"
             statuses.append(

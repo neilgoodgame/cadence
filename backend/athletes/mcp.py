@@ -412,8 +412,9 @@ class AthleteMCPTools(ScopedMCPToolset):
         """For every one of the athlete's activities of `field`'s sport between from_date and
         to_date, return the implied value it would contribute to the rolling-window algorithm
         (e.g. 0.95 x best 20-minute power for ftp), the raw pre-transform value, the window
-        label, and its status: 'qualified' (within the sanity band, or an upward outlier at least
-        two other efforts in the range agree with), 'rejected_sanity' (outside it), 'accepted' (explicitly accepted despite failing the band), 'excluded' (excluded from
+        label, and its status: 'qualified' (within the sanity band), 'corroborated' (outside it,
+        but an upward outlier at least two other efforts in the range agree with, so it counts;
+        worth checking for a faulty sensor, and excluding if so), 'rejected_sanity' (outside it), 'accepted' (explicitly accepted despite failing the band), 'excluded' (excluded from
         threshold detection for this field, so never a candidate - its implied value is still
         shown), or 'too_short' (no qualifying effort at all, e.g. too short for the field's
         window). Classified against the

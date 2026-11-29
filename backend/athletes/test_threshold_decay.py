@@ -557,6 +557,17 @@ class SanityCorroborationTests(SimpleTestCase):
         c.add(self.D, 100)
         self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 209, 59.0, False))
 
+    def test_agreement_is_measured_against_the_lower_value(self):
+        # 80 W is 23.5% of 340 W but 31% of 260 W - outside a 30% band, whichever is the candidate.
+        c = SanityCorroboration(112, 30)
+        c.add(self.D, 260)
+        c.add(self.D, 260)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 340, 200.0, False))
+        c = SanityCorroboration(112, 30)
+        c.add(self.D, 340)
+        c.add(self.D, 340)
+        self.assertFalse(c.corroborates_upward(self.D + timedelta(days=1), 260, 200.0, False))
+
     def test_forgets_efforts_that_have_left_the_window(self):
         c = SanityCorroboration(10, 30)
         c.add(self.D, 200)

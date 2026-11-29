@@ -12,8 +12,11 @@ import java.util.Deque;
  * passes the band. A low first value (an easy 5 km spin seeding FTP at 58 W) then rejects every
  * real effort that is more than sanityPct above it, for the rest of the athlete's history. A
  * single corrupt spike (an uncalibrated Concept2 ride) still fails here, because nothing else
- * agrees with it. Several independent efforts at a similar level are taken as evidence of a real
- * change instead.
+ * agrees with it. Several efforts at a similar level are taken as evidence of a real change
+ * instead. The tracker can't tell independent efforts from one faulty sensor read repeatedly (an
+ * undetected duplicate, a stuck or miscalibrated meter), so a corroborated jump is never silent:
+ * candidateStatuses reports it as CORROBORATED, where it can be reviewed and excluded
+ * (ExcludedThresholdCandidate).
  *
  * <p>Upward only (the caller checks the direction with the field's own "better" rule). A run of
  * low values is far more often dropouts or a missing power source than real detraining, and a
@@ -22,7 +25,7 @@ import java.util.Deque;
  * <p>Feed it every activity with an implied value, in date order. Rejected ones count too, since
  * they're exactly the evidence that matters here. For each activity, call {@link #count} before
  * {@link #add}, so an activity never corroborates itself. Python twin:
- * threshold_history.SanityCorroboration.
+ * threshold_decay.SanityCorroboration.
  */
 final class SanityCorroboration {
 
@@ -46,7 +49,9 @@ final class SanityCorroboration {
 	}
 
 	/** How many efforts already added, dated within the trailing window ending {@code date}, lie
-	 * within sanityPct of {@code value} (measured relative to {@code value}). */
+	 * within sanityPct of {@code value}. The spread is measured relative to the lower of the two
+	 * values, so agreement is symmetric and a high candidate can't widen its own band (at 30%,
+	 * 340 W and 260 W don't agree: 80 W is 31% of 260 W). */
 	int count(LocalDate date, double value) {
 		LocalDate cutoff = date.minusDays(windowDays);
 		while (!recent.isEmpty() && !recent.peekFirst().date().isAfter(cutoff)) {
@@ -55,7 +60,7 @@ final class SanityCorroboration {
 		double limit = sanityPct / 100.0;
 		int agreeing = 0;
 		for (Effort effort : recent) {
-			if (Math.abs(effort.value() - value) / value <= limit) {
+			if (Math.abs(effort.value() - value) / Math.min(effort.value(), value) <= limit) {
 				agreeing++;
 			}
 		}
