@@ -9,11 +9,28 @@ import type { StreamFlags, StreamPatchResult } from "../../api/types";
 
 vi.mock("../../api/activities");
 
+const PARAMS = {
+  tolerance_bpm: 5,
+  lock_min_duration_s: 60,
+  tau_s: 45,
+  residual_bpm: 15,
+  model_min_duration_s: 30,
+  window_s: 21,
+  n_sigma: 3,
+  max_rate_bpm_per_s: 4.5,
+  lock_max_gap_s: 10,
+  model_max_gap_s: 10,
+  spike_adjacent_s: 10,
+};
+
 function flags(overrides: Partial<StreamFlags> = {}): StreamFlags {
   return {
     field: "heartrate",
     kind: "contact_loss",
-    segments: [{ start_t: 100, end_t: 105, reference_confirmed: true }],
+    segments: [{ start_t: 100, end_t: 105, reference_confirmed: true, kinds: ["contact_loss"], multiplier: null }],
+    params: PARAMS,
+    model: null,
+    skipped: [],
     ...overrides,
   };
 }
@@ -61,7 +78,10 @@ describe("StreamFlagsCard", () => {
   it("marks an unconfirmed cadence-lock segment as such", async () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(
-      flags({ kind: "cadence_lock", segments: [{ start_t: 10, end_t: 69, reference_confirmed: false }] }),
+      flags({
+        kind: "cadence_lock",
+        segments: [{ start_t: 10, end_t: 69, reference_confirmed: false, kinds: ["cadence_lock"], multiplier: 2 }],
+      }),
     );
     renderWithProviders(
       <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
@@ -71,6 +91,75 @@ describe("StreamFlagsCard", () => {
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
 
     expect(await screen.findByText("unconfirmed - no reference corroboration")).toBeInTheDocument();
+    expect(screen.getByText("HR ≈ cadence × 2")).toBeInTheDocument();
+  });
+
+  it("without a reference, defaults to all checks, lists each segment's kinds and offers no patch", async () => {
+    const user = userEvent.setup();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags({
+        kind: "all",
+        segments: [
+          { start_t: 30, end_t: 899, reference_confirmed: false, kinds: ["cadence_lock", "spike"], multiplier: 2 },
+        ],
+        model: {
+          a: 62,
+          b: 0.24,
+          c: 0.1,
+          tau_s: 45,
+          r2: 0.4,
+          rmse_bpm: 3.2,
+          n_samples: 3000,
+          fit_source: "activity",
+        },
+      }),
+    );
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+
+    expect(screen.queryByRole("button", { name: "Contact loss" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    expect(await screen.findByText("t=30–899 (870s)")).toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledWith("act_1", "heartrate", "all", undefined);
+    expect(screen.getByText("Cadence lock", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByText("Spikes", { selector: "span" })).toBeInTheDocument();
+    expect(screen.getByText(/fitted on this activity/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Patch from/ })).not.toBeInTheDocument();
+  });
+
+  it("says when the HR vs power check was skipped", async () => {
+    const user = userEvent.setup();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags({ kind: "all", segments: [], skipped: ["hr_model"] }));
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    expect(await screen.findByText(/HR vs power check skipped/)).toBeInTheDocument();
+  });
+
+  it("passes threshold overrides through to detection", async () => {
+    const user = userEvent.setup();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags({ kind: "cadence_lock", segments: [] }));
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+
+    await user.click(screen.getByRole("button", { name: "Cadence lock" }));
+    await user.click(screen.getByRole("button", { name: "Thresholds" }));
+    await user.type(screen.getByLabelText("Lock min length (s)"), "30");
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    await waitFor(() =>
+      expect(detectStreamFlags).toHaveBeenCalledWith("act_1", "heartrate", "cadence_lock", undefined, {
+        lock_min_duration_s: 30,
+      }),
+    );
+  });
+
+  it("offers only spike and contact-loss checks for power", () => {
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="power" />);
+
+    expect(screen.getByRole("button", { name: "Spikes" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Cadence lock" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "HR vs power" })).not.toBeInTheDocument();
   });
 
   it("previews then applies a patch, replacing the button with Patched + Undo", async () => {

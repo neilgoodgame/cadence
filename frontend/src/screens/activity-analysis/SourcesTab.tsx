@@ -209,6 +209,19 @@ function FieldSourcesCard({
   );
 }
 
+/** Issue #636 (part 1): reference-free data-quality checks on the activity's own heart rate and
+ * power - shown whether or not any alternate source exists, since single-source (watch-only)
+ * activities are exactly the ones with nothing to compare against. Detection only; patching
+ * from a second source stays in each field's comparison panel below. */
+function DataQualityCard({ activityId }: { activityId: string }) {
+  return (
+    <div style={{ background: "var(--card)", border: "1px solid var(--line)", borderRadius: 14, padding: "6px 22px 20px" }}>
+      <StreamFlagsCard activityId={activityId} field="heartrate" title="HEART RATE QUALITY" />
+      <StreamFlagsCard activityId={activityId} field="power" title="POWER QUALITY" />
+    </div>
+  );
+}
+
 /** Issue #503 (phase 4): per-field source selector (phases 1-3 built list/set-primary, but never
  * a frontend consumer for them) plus, once a non-primary source is picked, its agreement
  * comparison against the activity's current primary. */
@@ -224,15 +237,19 @@ export function SourcesTab({ activity }: { activity: Activity }) {
   const sources = sourcesQuery.data ?? [];
   if (sources.length === 0) {
     return (
-      <div style={{ color: "var(--ink3)", fontSize: 13 }}>
-        No alternate sensor streams stored for this activity - nothing has been attached onto it from another
-        activity, and no second power candidate was found at parse time.
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <DataQualityCard activityId={activity.id} />
+        <div style={{ color: "var(--ink3)", fontSize: 13 }}>
+          No alternate sensor streams stored for this activity - nothing has been attached onto it from another
+          activity, and no second power candidate was found at parse time.
+        </div>
       </div>
     );
   }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <DataQualityCard activityId={activity.id} />
       {FIELDS.map((f) => (
         <FieldSourcesCard
           key={f.key}

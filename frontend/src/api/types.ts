@@ -939,19 +939,52 @@ export interface StreamComparison {
   dropout_runs_b: DropoutRun[];
 }
 
-/** Issue #540 (phase 6). "contact_loss" (field="power"/"heartrate"/"cadence") is a frozen/
- * garbage sensor value or physiologically-impossible jump; "cadence_lock" (field="heartrate"
- * only) is a wrist HR stream correlating with cadence instead of a true pulse signal. */
-export type StreamFlagKind = "contact_loss" | "cadence_lock";
+/** Issues #540/#636. "contact_loss" (power/heartrate/cadence): frozen/garbage value or
+ * physiologically-impossible jump, needs a reference. "cadence_lock" (heartrate): HR sitting at
+ * step rate. "hr_model" (heartrate, needs power): HR far from a power-driven prediction.
+ * "spike" (heartrate/power): short glitches. "all": every kind that applies, merged. */
+export type StreamFlagKind = "contact_loss" | "cadence_lock" | "hr_model" | "spike" | "all";
+
+/** The detectors a merged segment can list - every kind except "all". */
+export type StreamFlagDetector = Exclude<StreamFlagKind, "all">;
 
 /** One flagged [start_t, end_t] inclusive span. reference_confirmed is always true for
- * contact_loss; for cadence_lock, false means this segment was flagged on the cadence
- * correlation alone, with no reference stream to confirm it - weaker evidence, don't present it
- * the same as a confirmed segment. */
+ * contact_loss; for the other kinds, false means no reference stream confirmed it - weaker
+ * evidence, don't present it the same as a confirmed segment. */
 export interface StreamFlagSegment {
   start_t: number;
   end_t: number;
   reference_confirmed: boolean;
+  kinds: StreamFlagDetector[];
+  /** Cadence lock only: the step-rate multiplier HR was locked to (cadence x 2 or x 1). */
+  multiplier: 1 | 2 | null;
+}
+
+/** Detector thresholds - every one optional on a request, all echoed back on the response. */
+export interface StreamFlagParams {
+  tolerance_bpm: number;
+  lock_min_duration_s: number;
+  tau_s: number;
+  residual_bpm: number;
+  model_min_duration_s: number;
+  window_s: number;
+  n_sigma: number;
+  max_rate_bpm_per_s: number;
+  lock_max_gap_s: number;
+  model_max_gap_s: number;
+  spike_adjacent_s: number;
+}
+
+/** The HR = a + b x smoothed power + c x minutes fit hr_model used. */
+export interface HrPowerModelFit {
+  a: number;
+  b: number;
+  c: number;
+  tau_s: number;
+  r2: number;
+  rmse_bpm: number;
+  n_samples: number;
+  fit_source: "activity" | "recent";
 }
 
 /** GET /v1/activities/{id}/streams/flags - read-only, never persisted; recomputed fresh on
@@ -960,6 +993,10 @@ export interface StreamFlags {
   field: StreamComparisonField;
   kind: StreamFlagKind;
   segments: StreamFlagSegment[];
+  params: StreamFlagParams;
+  model: HrPowerModelFit | null;
+  /** Kinds that couldn't run, e.g. hr_model with no power or no good-enough fit. */
+  skipped: string[];
 }
 
 /** Same shape as MergeFieldCount, for the one field a patch touches - kept_original/

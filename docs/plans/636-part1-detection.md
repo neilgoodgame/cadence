@@ -46,11 +46,14 @@ runs = consecutive True runs of locked_k, length >= min_duration_s
 
 | Param | Default | Notes |
 |---|---|---|
-| `toleranceBpm` | 3 | |
+| `toleranceBpm` | 5 | was 3, see below |
 | `minDurationS` | 60 | also the rolling window |
+| `lockMaxGapS` | 10 | off-lock or missing-HR seconds bridged inside one lock; 0 = the strict rolling rule |
 
-- Rolling windows are time-indexed over seconds present. A gap longer than 5 s breaks a run.
-- With a `reference` HR, `referenceConfirmed = true` when the median of `|primary - reference|` over the run is above `toleranceBpm × 3`, and the reference does not itself track steps.
+- Implemented as within-tolerance runs with gaps of up to `lockMaxGapS` bridged **before** the `minDurationS` test.
+  - With `lockMaxGapS=0` this is exactly the rolling-max rule above.
+  - *Changed after testing on real data:* a lock that dropped a few HR samples was cut into pieces under 60 s, and each piece was then discarded.
+- The reference rule is shared by A, B and C and lives in the flag service: when the reference covers at least half the segment, a median `|primary - reference|` above `toleranceBpm × 3` (heartrate) or 25% of the reference median (power) confirms it, and a smaller difference **drops** the segment (the reference agrees, so it wasn't an artefact). With less coverage, the segment is kept unconfirmed.
 - Response adds `multiplier` (1 or 2) per run.
 
 ### B. Power-to-HR model residual (`kind=hr_model`, `field=heartrate`)
@@ -61,9 +64,11 @@ New files `hr_model_detection.py` / `HrPowerModel.java`. This is the general che
 - **Trusted samples:**
   1. Use the same activity, excluding seconds flagged by A or C. Also exclude the first 120 s, which is HR onset lag.
   2. Fit, drop seconds with `|residual| > 2 × residualBpm`, then refit once.
-  3. If fewer than 600 trusted seconds remain, or R² < 0.3, refit on the athlete's same-sport activities with power from the last 30 days. Pool the fit across them, with a per-activity intercept `a` and shared `b` and `c`.
+  3. The fit is trusted when it has at least 600 trusted seconds **and RMSE ≤ 0.5 × residualBpm**. Otherwise, refit on the athlete's same-sport activities from the last 30 days that have power (at most 10). Pool the fit across them, with a per-activity intercept `a` and shared `b` and `c` (the fixed-effects "within" estimator). If neither fit is trusted, `hr_model` goes in `skipped`.
+     - *Changed during implementation:* the plan originally said R² < 0.3. R² is the wrong test, because a steady run has little HR variance to explain, so its R² is low even when the model predicts every second within a few bpm. That is exactly the situation a lock hides in. RMSE measures what detection depends on.
 - Flag stretches where `|HR - HR̂| > residualBpm` for at least `minDurationS`.
-- The response includes `model: {a, b, c, tauS, r2, nSamples, fitSource: "activity" | "recent"}`. Part 2 reuses it.
+  - Gaps of up to `modelMaxGapS` (default 10, unflagged or missing-HR seconds) are bridged before the length test, so a short tail after an HR dropout still runs to the end of the artefact.
+- The response includes `model: {a, b, c, tau_s, r2, rmse_bpm, n_samples, fit_source: "activity" | "recent"}`. Part 2 reuses it.
 - No power stream → `400 ValidationException("hr_model needs a power stream")`.
 
 | Param | Default |
@@ -71,14 +76,17 @@ New files `hr_model_detection.py` / `HrPowerModel.java`. This is the general che
 | `tauS` | 45 |
 | `residualBpm` | 15 |
 | `minDurationS` | 30 |
+| `modelMaxGapS` | 10 |
 
 ### C. Spikes (`kind=spike`, `field=heartrate|power`)
 New files `spike_detection.py` / `SpikeDetector.java` (as #636 §1, using this algorithm).
 
 - **Hampel filter:** over a centred `windowS` window, flag `|x - median| > nSigma × 1.4826 × MAD`. Near t = 0 and the end, the window is one-sided (truncated) rather than skipped.
-- **Rate limit (HR):** flag when `|ΔHR| > maxRateBpmPerS` per second, *except* within 60 s after a power step up. A step up is a rise of more than 30% in the 10 s power mean.
-- **Power** uses the #636 thresholds as the level gate: more than 1.75 × FTP and more than 3 × the 60 s rolling median.
-- Merge flagged seconds that are no more than 2 s apart into runs. Runs longer than 30 s are left to A or B.
+- A floor on robust sigma (3 bpm, 15 W) stops a flat stretch (MAD 0) from making every 1 bpm wobble an outlier.
+- **Rate limit (HR):** a jump faster than `maxRateBpmPerS` that jumps back within 30 s flags the seconds in between. If the stream's first jump is a drop within 30 s of the start, the stream started inside a spike and the seconds before the drop are flagged (the t = 0 case). An upward jump within 60 s after a power step up (a rise of more than 30% and more than 30 W in the 10 s power mean) is the start of an effort and is ignored.
+- **Power:** the level gate is more than 3 × the 60 s rolling median and, when set, more than 1.75 × FTP (critical run power for runs). A spike is a consecutive *elevated* run of at most **5 s** that contains a Hampel candidate.
+  - *Changed during implementation:* run length is measured on the whole elevated run, because on a real 10-12 s sprint Hampel only flags the edges, and those edges would otherwise look like short spikes.
+- Merge flagged seconds that are no more than 2 s apart into runs. Runs longer than 30 s (heartrate) or 5 s (power) are left to A or B.
 
 | Param | Default |
 |---|---|
@@ -91,6 +99,7 @@ New files `spike_detection.py` / `SpikeDetector.java` (as #636 §1, using this a
 - Returns the union of segments. Overlapping segments merge, with `kinds: [...]` listing every detector that hit.
 - `referenceConfirmed` is true only if every merged part was confirmed.
 - Dedupe rule from #636: when a run matches both `contact_loss` and `spike`, `contact_loss` is listed first.
+- A spike that overlaps a `cadence_lock` / `hr_model` segment, or lies within `spikeAdjacentS` (default 10) of one, is folded into the nearest such segment (widening it, with no `spike` kind added) rather than listed separately. These spikes are the lock engaging or releasing. `kind=spike` on its own is unchanged.
 
 ## Surfaces
 
@@ -106,29 +115,49 @@ New files `spike_detection.py` / `SpikeDetector.java` (as #636 §1, using this a
 - `openapi.yaml` (`/v1/activities/{id}/streams/flags` at ~line 1323 and the schema at ~6688): update the enum, params and response fields. Note that `referenceConfirmed` can be false.
 - Frontend:
   - `frontend/src/api/types.ts` and `activities.ts`.
-  - `screens/activity-analysis/StreamFlagsCard.tsx`: a kind selector (Level lock / HR model / Spikes / All), a collapsible thresholds panel, and an "unconfirmed" chip. Segments also show on the HR chart as shaded bands.
+  - `screens/activity-analysis/StreamFlagsCard.tsx`: a kind selector (All checks / Cadence lock / HR vs power / Spikes, plus Contact loss when a reference exists), a collapsible thresholds panel, kind chips, the lock multiplier, the model fit summary, and an "unconfirmed" chip. `referenceSourceId` is now optional; without it, the card only detects.
+  - `SourcesTab.tsx`: a new always-shown "Data quality" card (heart rate and power, no reference). Before this, the flags card lived only inside the two-source comparison panel, so a watch-only activity could never reach it.
+  - *Deferred:* shading flagged segments on the main HR chart.
 
 ## Tests
-Shared array fixtures as JSON under `backend/activities/tests/fixtures/stream_flags/*.json` (`{hr, cadence, power, params, expected}`), loaded by pytest and copied verbatim to `backend_java/src/test/resources/stream_flags/`. This is the parity guard.
+Shared array fixtures as JSON under `backend/activities/tests/fixtures/stream_flags/*.json`, built by `generate.py` in the same directory with hand-written expectations. They are copied verbatim to `backend_java/src/test/resources/stream-flag-fixtures/`, and `StreamFlagFixturesTest` also asserts that the two copies are byte-identical. This is the parity guard.
 
 | Fixture | Expect |
 |---|---|
-| steady lock, HR = 2 × cadence ± 2, 600 s, then a 40 bpm drop | A: one run, multiplier 2 |
-| same with HR = cadence | A: multiplier 1 |
-| 59 s lock | A: none (at default 60) |
-| steady hard run at HR ≈ 2 × cadence for the whole activity | A flags it: documented known limitation; B does not flag it |
-| synthetic `a + b·P̃` HR with a +40 bpm 120 s block injected | B: one run ≈ the block |
-| clean synthetic run | A, B and C: none |
-| single 178 in a 155 stream | C: one 1 s run |
-| t = 0 spike (first 5 s at 200) | C: run starting at 0 |
-| genuine hard start (HR +6 bpm/s just after a power step) | C: none |
-| excerpt of `act_8qqwz4grl6kdfa` (anonymised arrays) | all: lock ≈ [30, 900], spike ≈ 870 |
+| `cadence_lock_steady_x2`: HR = 2 × cadence ± 2 for 600 s, then a drop to 115 | A: one run [30, 629], multiplier 2 |
+| `cadence_lock_steady_x1`: HR = cadence (steps/min device) | A: [120, 479], multiplier 1 |
+| `cadence_lock_59s` | A: none (at default 60) |
+| `cadence_lock_with_glitch`: one 178 inside a 600 s lock | A: one unsplit run |
+| `hr_model_block`: synthetic `a + b·P̃` HR with a +40 bpm 120 s block | B: exactly the block |
+| `hr_model_clean` | B: none |
+| `spike_hr_single`: one 178 in a 155 stream | C: one 1 s run |
+| `spike_hr_t0`: first 5 s at 200 | C: [0, 4] |
+| `spike_hr_hard_start`: HR +6 bpm/s just after a power step | C: none |
+| `spike_power_glitch`: 4 s at 1200 W (FTP 250) | C: [300, 303] |
+| `spike_power_sprint`: 12 s at ~750 W (FTP 250) | C: none |
+
+*Not done:* an excerpt of `act_8qqwz4grl6kdfa`. MCP only exposes a 15 s summary, so per-second arrays would need a FIT export.
 
 Also add integration tests per backend for the flags endpoint and MCP tool: new kinds, params echo, `hr_model` with no power → 400, `all` merge and `kinds[]`. Use unique fixture prefixes (see the Java CLAUDE.md gotcha).
 
+## Real-data check (Chicago Marathon 2025, `act_inll0uvbuvljov`, local DB)
+Wrist HR locked to 2 × cadence (170-178) from about 0:37 to 8:21, then dropped to about 133 at unchanged power. HR vs power fit: RMSE 3.5 bpm over about 12,150 s.
+
+| | First version (3 bpm, no bridging) | Now |
+|---|---|---|
+| cadence_lock | 3 pieces in 0:41-8:07 | [41, 501] |
+| hr_model | [37, 487] | [37, 501] |
+| `all` | lock + model + separate spike at 8:19 | [37, 502] `cadence_lock, hr_model` |
+| still flagged | spike [0, 1] (steep HR rise at the start) | same |
+| new | | cadence_lock [10803, 10903]: walking after the finish, HR 117-121 at 122 spm. Real HR that happens to sit at the step rate; `hr_model` does not agree, so `kinds` shows only `cadence_lock`. |
+
+`act_8qqwz4grl6kdfa` (2026-11-27) is not in the local DB. Testing it needs its FIT file (Garmin token expired at the time).
+
 ## Known limitations
 - A level lock cannot tell a real HR that happens to sit at the step rate from a lock. The `kinds[]` list shows whether B agrees, and the user decides.
-- The model assumes roughly steady conditions. Heat drift beyond linear, or long descents, can give false positives. R² and `fitSource` are shown so the fit can be judged.
+- The model assumes roughly steady conditions. Heat drift beyond linear, or long descents, can give false positives. RMSE, R² and `fit_source` are shown so the fit can be judged.
+- Level lock uses a single multiplier per activity (whichever explains more seconds). A device that switched between ×1 and ×2 mid-activity would only have one of them flagged.
+- Thresholds are educated guesses, tuned only against synthetic fixtures so far. Expect a tuning pass against real data.
 
 ## Verification
 - `cd backend_java && ./gradlew unitTest && ./gradlew integrationTest`, `pytest backend/activities`, `cd frontend && npm test`.
