@@ -101,7 +101,7 @@ function mockAuth(user: Athlete, setUser = vi.fn()) {
 // the "Threshold history" section's own heading to find the right one.
 function saveButton() {
   const section = screen.getByRole("heading", { name: "Threshold history" }).closest("section")!;
-  return within(section).getByRole("button", { name: "Save" });
+  return within(section).getByRole("button", { name: "Save threshold settings" });
 }
 
 function sectionNamed(heading: string) {
