@@ -237,15 +237,31 @@ public class ActivityController {
 		return activitySourceService.compareStreams(id, field, a, b, zoneBreakdown, excludeDropouts);
 	}
 
-	/** Issue #540 (phase 6): detects contact-loss or cadence-lock runs on one of {@code id}'s
-	 * streams, read-only, never persisted. See {@link ActivityStreamFlagService#detectStreamFlags}. */
+	/** Issue #540 (phase 6) / #636: detects contact-loss, cadence-lock, HR-model or spike runs on
+	 * one of {@code id}'s streams, read-only, never persisted. Optional threshold overrides are
+	 * named after {@link ActivityStreamFlagService.FlagParams}' (snake_case) fields. See {@link
+	 * ActivityStreamFlagService#detectStreamFlags}. */
 	@GetMapping("/v1/activities/{id}/streams/flags")
 	public ActivityStreamFlagService.StreamFlagsResult detectStreamFlags(@PathVariable String id,
 			@RequestParam String field, @RequestParam Kind kind,
-			@RequestParam(required = false) String reference) {
+			@RequestParam(required = false) String reference,
+			@RequestParam(name = "tolerance_bpm", required = false) Double toleranceBpm,
+			@RequestParam(name = "lock_min_duration_s", required = false) Integer lockMinDurationS,
+			@RequestParam(name = "tau_s", required = false) Integer tauS,
+			@RequestParam(name = "residual_bpm", required = false) Double residualBpm,
+			@RequestParam(name = "model_min_duration_s", required = false) Integer modelMinDurationS,
+			@RequestParam(name = "window_s", required = false) Integer windowS,
+			@RequestParam(name = "n_sigma", required = false) Double nSigma,
+			@RequestParam(name = "max_rate_bpm_per_s", required = false) Double maxRateBpmPerS,
+			@RequestParam(name = "lock_max_gap_s", required = false) Integer lockMaxGapS,
+			@RequestParam(name = "model_max_gap_s", required = false) Integer modelMaxGapS,
+			@RequestParam(name = "spike_adjacent_s", required = false) Integer spikeAdjacentS) {
 		Activity activity = activityService.getActivity(id);
 		accessGuard.requireRead(activity.getAthlete().getId());
-		return activityStreamFlagService.detectStreamFlags(id, field, kind, reference);
+		ActivityStreamFlagService.FlagParams params = ActivityStreamFlagService.FlagParams.of(toleranceBpm,
+				lockMinDurationS, tauS, residualBpm, modelMinDurationS, windowS, nSigma, maxRateBpmPerS, lockMaxGapS,
+				modelMaxGapS, spikeAdjacentS);
+		return activityStreamFlagService.detectStreamFlags(id, field, kind, reference, params);
 	}
 
 	/** Issue #540 (phase 6): applies (or previews) a {@link StreamPatch}. See {@link

@@ -160,13 +160,9 @@ class StreamPatchServiceTests(TestCase):
         athlete = self._athlete("patch-cadence-lock-cap@example.cc")
         target = self._activity(athlete, "Epix", name="Target")
         source = self._activity(athlete, "Tickr", name="Source")
-        self._add_records_with(
-            target,
-            60,
-            heartrate=lambda t: 152 if t % 2 == 0 else 148,
-            cadence=lambda t: 90 if t % 2 == 0 else 70,
-        )
-        self._add_constant(source, 60, "heartrate", 150)
+        # A level lock (HR = 2 x cadence) that the strap reference disagrees with.
+        self._add_records_with(target, 60, heartrate=lambda t: 160, cadence=lambda t: 80)
+        self._add_constant(source, 60, "heartrate", 120)
         attach = activity_source_service.attach_stream(
             target.id, source.id, "heartrate", offset_seconds=0, preview=False, source_kind="strap"
         )

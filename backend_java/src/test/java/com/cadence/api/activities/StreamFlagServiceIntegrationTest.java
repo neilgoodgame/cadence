@@ -85,7 +85,7 @@ class StreamFlagServiceIntegrationTest extends IntegrationTest {
 
 		assertThat(result.field()).isEqualTo("power");
 		assertThat(result.kind()).isEqualTo(Kind.CONTACT_LOSS);
-		assertThat(result.segments()).containsExactly(new FlagSegment(4, 5, true));
+		assertThat(result.segments()).containsExactly(new FlagSegment(4, 5, true, List.of("contact_loss"), null));
 	}
 
 	@Test
@@ -101,7 +101,7 @@ class StreamFlagServiceIntegrationTest extends IntegrationTest {
 		StreamFlagsResult result = streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.CONTACT_LOSS,
 				attach.sourceId());
 
-		assertThat(result.segments()).containsExactly(new FlagSegment(4, 5, true));
+		assertThat(result.segments()).containsExactly(new FlagSegment(4, 5, true, List.of("contact_loss"), null));
 	}
 
 	@Test
@@ -120,18 +120,170 @@ class StreamFlagServiceIntegrationTest extends IntegrationTest {
 		User athlete = newAthlete("java-flags-cadence-lock@example.cc");
 		Activity target = newActivity(athlete, "Target", "Epix");
 		Activity source = newActivity(athlete, "Source", "Tickr");
-		addRecordsWith(target, 60, (record, t) -> {
-			record.setHeartrate(t % 2 == 0 ? 152 : 148);
-			record.setCadence(t % 2 == 0 ? 90 : 70);
-		});
-		addConstant(source, 60, "heartrate", 150);
+		addLock(target, 60);
+		addConstant(source, 60, "heartrate", 120);
 		ActivitySourceService.AttachResult attach = sourceService.attachStream(target.getId(), source.getId(),
 				"heartrate", 0, false, "strap");
 
 		StreamFlagsResult result = streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.CADENCE_LOCK,
 				attach.sourceId());
 
-		assertThat(result.segments()).containsExactly(new FlagSegment(0, 59, true));
+		assertThat(result.segments()).containsExactly(new FlagSegment(0, 59, true, List.of("cadence_lock"), 2));
+	}
+
+	/** HR = 2 x cadence (160 on 80) for count seconds. */
+	private void addLock(Activity activity, int count) {
+		addRecordsWith(activity, count, (record, t) -> {
+			record.setHeartrate(160);
+			record.setCadence(80);
+		});
+	}
+
+	@Test
+	void cadenceLockWithoutAReferenceIsFlaggedUnconfirmed() {
+		User athlete = newAthlete("java-flags-cadence-lock-noref@example.cc");
+		Activity target = newActivity(athlete, "Target", "Epix");
+		addLock(target, 60);
+
+		StreamFlagsResult result = streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.CADENCE_LOCK,
+				null);
+
+		assertThat(result.segments()).containsExactly(new FlagSegment(0, 59, false, List.of("cadence_lock"), 2));
+	}
+
+	/** HR genuinely at step rate (the strap reads the same): not a lock. */
+	@Test
+	void aReferenceThatAgreesWithThePrimaryDropsTheSegment() {
+		User athlete = newAthlete("java-flags-cadence-lock-agree@example.cc");
+		Activity target = newActivity(athlete, "Target", "Epix");
+		Activity source = newActivity(athlete, "Source", "Tickr");
+		addLock(target, 60);
+		addConstant(source, 60, "heartrate", 161);
+		ActivitySourceService.AttachResult attach = sourceService.attachStream(target.getId(), source.getId(),
+				"heartrate", 0, false, "strap");
+
+		assertThat(streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.CADENCE_LOCK,
+				attach.sourceId()).segments()).isEmpty();
+	}
+
+	@Test
+	void hrModelNeedsPower() {
+		User athlete = newAthlete("java-flags-hr-model-no-power@example.cc");
+		Activity target = newActivity(athlete, "Target", "Epix");
+		addConstant(target, 60, "heartrate", 150);
+
+		assertThatThrownBy(() -> streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.HR_MODEL, null))
+				.isInstanceOf(ValidationException.class);
+	}
+
+	/** HR = 60 + 0.4 x power smoothed over 45 s, power alternating 160/260 W every 300 s, +40 bpm
+	 * in block. */
+	private void addModelFollowingRecords(Activity activity, int count, int blockStart, int blockEnd) {
+		double alpha = 1 - Math.exp(-1.0 / 45);
+		double[] smoothed = { 0.0 };
+		addRecordsWith(activity, count, (record, t) -> {
+			int power = (t / 300) % 2 == 0 ? 160 : 260;
+			smoothed[0] += alpha * (power - smoothed[0]);
+			// Python's round() is banker's rounding; Math.rint matches it.
+			int hr = (int) Math.rint(60 + 0.4 * smoothed[0]) + (t >= blockStart && t < blockEnd ? 40 : 0);
+			record.setPower(power);
+			record.setHeartrate(hr);
+		});
+	}
+
+	private Activity newActivityAt(User athlete, String name, Instant start) {
+		Activity activity = newActivity(athlete, name, "Edge 530");
+		activity.setStartDate(start);
+		return activityRepository.save(activity);
+	}
+
+	@Test
+	void hrModelFlagsABlockAndReturnsItsFit() {
+		User athlete = newAthlete("java-flags-hr-model-block@example.cc");
+		Activity target = newActivity(athlete, "Target", "Edge 530");
+		addModelFollowingRecords(target, 1500, 900, 1000);
+
+		StreamFlagsResult result = streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.HR_MODEL, null);
+
+		assertThat(result.segments()).containsExactly(new FlagSegment(900, 999, false, List.of("hr_model"), null));
+		assertThat(result.model().fitSource()).isEqualTo("activity");
+		assertThat(result.model().b()).isCloseTo(0.4, org.assertj.core.data.Offset.offset(0.05));
+	}
+
+	@Test
+	void hrModelFallsBackToRecentActivitiesForAShortOne() {
+		User athlete = newAthlete("java-flags-hr-model-recent@example.cc");
+		for (int daysBefore : new int[] { 3, 6 }) {
+			Activity earlier = newActivityAt(athlete, "Earlier", START.minus(java.time.Duration.ofDays(daysBefore)));
+			addModelFollowingRecords(earlier, 1500, 0, 0);
+		}
+		Activity target = newActivity(athlete, "Target", "Edge 530");
+		addModelFollowingRecords(target, 400, 250, 320);
+
+		StreamFlagsResult result = streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.HR_MODEL, null);
+
+		assertThat(result.model().fitSource()).isEqualTo("recent");
+		assertThat(result.segments()).containsExactly(new FlagSegment(250, 319, false, List.of("hr_model"), null));
+	}
+
+	@Test
+	void hrModelWithTooLittleDataAnywhereIsSkipped() {
+		User athlete = newAthlete("java-flags-hr-model-skip@example.cc");
+		Activity target = newActivity(athlete, "Target", "Edge 530");
+		addModelFollowingRecords(target, 300, 0, 0);
+
+		StreamFlagsResult result = streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.HR_MODEL, null);
+
+		assertThat(result.segments()).isEmpty();
+		assertThat(result.model()).isNull();
+		assertThat(result.skipped()).containsExactly("hr_model");
+	}
+
+	@Test
+	void spikeFlagsASingleHeartrateGlitch() {
+		User athlete = newAthlete("java-flags-spike-hr@example.cc");
+		Activity target = newActivity(athlete, "Target", "Epix");
+		addRecordsWith(target, 120, (record, t) -> record.setHeartrate(t == 60 ? 178 : 155));
+
+		assertThat(streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.SPIKE, null).segments())
+				.containsExactly(new FlagSegment(60, 60, false, List.of("spike"), null));
+	}
+
+	@Test
+	void spikeRejectsCadence() {
+		User athlete = newAthlete("java-flags-spike-cadence@example.cc");
+		Activity target = newActivity(athlete, "Target", "Epix");
+		addConstant(target, 60, "cadence", 80);
+
+		assertThatThrownBy(() -> streamFlagService.detectStreamFlags(target.getId(), "cadence", Kind.SPIKE, null))
+				.isInstanceOf(ValidationException.class);
+	}
+
+	/** A lock with a glitch inside it, no power: one segment - the glitch is folded into the lock
+	 * (spikeAdjacentS) rather than listed as a spike - and hr_model reported as skipped rather than
+	 * failing the whole request. */
+	@Test
+	void allMergesOverlappingKindsAndReportsSkipped() {
+		User athlete = newAthlete("java-flags-all@example.cc");
+		Activity target = newActivity(athlete, "Target", "Epix");
+		addRecordsWith(target, 300, (record, t) -> {
+			record.setHeartrate(t == 100 ? 178 : (t < 200 ? 160 : 120));
+			record.setCadence(80);
+		});
+
+		StreamFlagsResult result = streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.ALL, null);
+
+		assertThat(result.segments())
+				.containsExactly(new FlagSegment(0, 199, false, List.of("cadence_lock"), 2));
+		assertThat(result.skipped()).containsExactly("hr_model");
+	}
+
+	@Test
+	void paramsAreValidatedAndAnEvenWindowIsRoundedUpToOdd() {
+		assertThatThrownBy(() -> ActivityStreamFlagService.FlagParams.of(null, null, null, null, null, 1000, null, null, null, null, null))
+				.isInstanceOf(ValidationException.class);
+		assertThat(ActivityStreamFlagService.FlagParams.of(null, null, null, null, null, 20, null, null, null, null, null).windowS())
+				.isEqualTo(21);
 	}
 
 	@Test

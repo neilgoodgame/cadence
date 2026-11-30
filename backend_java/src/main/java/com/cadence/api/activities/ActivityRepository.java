@@ -98,6 +98,11 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	// dropping them would understate the athlete's own data.
 	List<Activity> findByAthleteIdOrderByStartDate(String athleteId);
 
+	/** Issue #636: the athlete's same-sport activities in [start, end), most recent first - the
+	 * pooled-fit fallback for ActivityStreamFlagService's HR model. */
+	List<Activity> findTop10ByAthleteIdAndSportAndStartDateGreaterThanEqualAndStartDateLessThanOrderByStartDateDesc(
+			String athleteId, com.cadence.api.common.domain.Sport sport, Instant start, Instant end);
+
 	// Export's sport filter - a multisport parent's own sport is MULTISPORT, not e.g. BIKE, so
 	// this naturally excludes multisport parents while still including individual matching legs.
 	// See ExportWriter.writeActivities.

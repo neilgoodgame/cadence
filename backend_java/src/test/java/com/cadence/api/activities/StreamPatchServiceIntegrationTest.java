@@ -216,19 +216,19 @@ class StreamPatchServiceIntegrationTest extends IntegrationTest {
 	 * that a detector's own run-length cap already bounds it - true for contact_loss's two
 	 * detectors, but CadenceLockDetector's merged runs have no length cap of their own, so a
 	 * long-running lock episode could otherwise patch an unbounded span. The cap is now applied
-	 * to the resolved segments regardless of path; a real 3700s cadence-lock run (continuously
-	 * correlated, so it merges into one run spanning the whole fixture) is long enough to exceed
-	 * the 3600s cap without needing to shrink the constant for the test. */
+	 * to the resolved segments regardless of path; a real 3700s level lock (HR = 2 x cadence
+	 * throughout, which the strap reference disagrees with) is long enough to exceed the 3600s cap
+	 * without needing to shrink the constant for the test. */
 	@Test
 	void flaggedCadenceLockSegmentsAreStillCapped() {
 		User athlete = newAthlete("java-patch-cadence-lock-cap@example.cc");
 		Activity target = newActivity(athlete, "Target", "Epix");
 		Activity source = newActivity(athlete, "Source", "Tickr");
 		addRecordsWith(target, 3700, (record, t) -> {
-			record.setHeartrate(t % 2 == 0 ? 152 : 148);
-			record.setCadence(t % 2 == 0 ? 90 : 70);
+			record.setHeartrate(160);
+			record.setCadence(80);
 		});
-		addConstant(source, 3700, "heartrate", 150);
+		addConstant(source, 3700, "heartrate", 120);
 		ActivitySourceService.AttachResult attach = sourceService.attachStream(target.getId(), source.getId(),
 				"heartrate", 0, false, "strap");
 
