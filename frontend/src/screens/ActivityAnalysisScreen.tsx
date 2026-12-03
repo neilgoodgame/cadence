@@ -81,7 +81,7 @@ export function ActivityAnalysisScreen() {
           {activity.sport === "multisport" ? (
             <MultisportStreamChart activity={activity} />
           ) : (
-            <StreamChart activity={activity} />
+            <StreamChart activity={activity} athlete={user} />
           )}
         </div>
         <ActivityRouteMap activity={activity} />
