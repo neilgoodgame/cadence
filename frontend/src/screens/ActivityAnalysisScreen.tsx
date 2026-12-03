@@ -99,6 +99,7 @@ export function ActivityAnalysisScreen() {
           ) : (
             <StreamChart
               activity={activity}
+              athlete={user}
               flagged={tab === "sources" && flagged.id === id ? flagged.segments : undefined}
               proposed={tab === "sources" && proposed.id === id ? proposed.segments : undefined}
             />
