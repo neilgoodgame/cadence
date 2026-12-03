@@ -228,8 +228,16 @@ public class WorkoutWriteTools {
 
 
 	private static TargetStyle parseTargetStyle(String value) {
-		return value == null || value.isBlank() ? null
-				: parseEnum(TargetStyle.class, value, "target_style", "ramp or range");
+		// Exact wire values only, unlike parseEnum: Django's MCP tools and both REST APIs reject
+		// "Ramp" or " range ".
+		if (value == null) {
+			return null;
+		}
+		try {
+			return TargetStyle.fromWireValue(value);
+		} catch (IllegalArgumentException e) {
+			throw new ValidationException("target_style must be one of: ramp, range.", "target_style");
+		}
 	}
 
 	private static String noteOrEmpty(String note) {

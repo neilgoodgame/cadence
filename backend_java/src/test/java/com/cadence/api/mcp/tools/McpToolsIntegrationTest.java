@@ -247,6 +247,20 @@ class McpToolsIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void createWorkoutRejectsATargetStyleThatIsNotAnExactWireValue() {
+		User athlete = saveAthlete("mcp-create-workout-style-case@example.cc");
+		authAs(athlete.getId(), "workouts:write");
+
+		for (String style : List.of("Ramp", "RAMP", " range ", "  ")) {
+			List<McpWorkoutStepInput> steps = List.of(
+					new McpWorkoutStepInput("block", "time", 60, null, "power", 90.0, 100.0, null, null, null, style));
+
+			assertThatThrownBy(() -> workoutWriteTools.createWorkout("Bad style", "bike", steps, null))
+					.isInstanceOf(ValidationException.class);
+		}
+	}
+
+	@Test
 	void createWorkoutRejectsADistanceWithNoUnit() {
 		User athlete = saveAthlete("mcp-create-workout-distance-nounit@example.cc");
 		authAs(athlete.getId(), "workouts:write");
