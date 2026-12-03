@@ -255,6 +255,10 @@ class WorkoutStep(models.Model):
                 ),
                 name="repeat_step_has_no_leaf_fields",
             ),
+            models.CheckConstraint(
+                condition=models.Q(target_style__isnull=True) | models.Q(target_style__in=["ramp", "range"]),
+                name="workout_step_target_style_valid",
+            ),
         ]
 
     def __str__(self) -> str:

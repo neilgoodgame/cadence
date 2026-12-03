@@ -30,4 +30,11 @@ class Migration(migrations.Migration):
             ),
         ),
         migrations.RunPython(backfill, migrations.RunPython.noop),
+        migrations.AddConstraint(
+            model_name="workoutstep",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("target_style__isnull", True), ("target_style__in", ["ramp", "range"]), _connector="OR"),
+                name="workout_step_target_style_valid",
+            ),
+        ),
     ]

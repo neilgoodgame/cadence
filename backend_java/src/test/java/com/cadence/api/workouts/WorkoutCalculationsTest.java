@@ -1,6 +1,7 @@
 package com.cadence.api.workouts;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.workouts.dto.WorkoutStepDto;
@@ -53,6 +54,12 @@ class WorkoutCalculationsTest {
 		assertThat(TargetStyle.resolve(StepKind.WARMUP, 40.0, 65.0, TargetStyle.RANGE)).isEqualTo(TargetStyle.RANGE);
 		assertThat(TargetStyle.resolve(StepKind.COOL, 50.0, 60.0, null)).isEqualTo(TargetStyle.RAMP);
 		assertThat(TargetStyle.resolve(StepKind.BLOCK, 60.0, 50.0, TargetStyle.RANGE)).isEqualTo(TargetStyle.RAMP);
+	}
+
+	@Test
+	void targetStyleWireValuesAreCaseSensitive() {
+		assertThat(TargetStyle.fromWireValue("range")).isEqualTo(TargetStyle.RANGE);
+		assertThatThrownBy(() -> TargetStyle.fromWireValue("Range")).isInstanceOf(IllegalArgumentException.class);
 	}
 
 	@Test

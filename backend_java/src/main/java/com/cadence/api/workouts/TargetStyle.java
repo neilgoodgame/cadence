@@ -15,7 +15,12 @@ public enum TargetStyle {
 
 	@JsonCreator
 	public static TargetStyle fromWireValue(String value) {
-		return TargetStyle.valueOf(value.toUpperCase());
+		for (TargetStyle style : values()) {
+			if (style.wireValue().equals(value)) {
+				return style;
+			}
+		}
+		throw new IllegalArgumentException("target_style must be one of ramp, range.");
 	}
 
 	/** The style to store. Null when there's nothing to distinguish; a descending pair can only

@@ -1,4 +1,4 @@
-import type { LeafStep, PowerUnit, RepeatGroup, StepKind, Target2Type, TargetType, WorkoutStep, WorkoutSport } from "../../api/types";
+import type { LeafStep, PowerUnit, RepeatGroup, StepKind, Target2Type, TargetType, WorkoutStep, WorkoutSport, TargetStyle } from "../../api/types";
 import type { StructureActions } from "./WorkoutStructureList";
 
 // Read-only rendering (see WorkoutStructureList's readOnly prop) - none of these are ever
@@ -345,12 +345,21 @@ export function stepDetail(step: LeafStep, powerReferenceWatts: number | null = 
   return dur + " · " + t.primary + (t.secondary ? " · " + t.secondary : "");
 }
 
+/** How a leaf's targets read: null when there is a single value, otherwise the stored style,
+ * falling back to the same derivation the backends apply to a write without one. */
+export function effectiveTargetStyle(leaf: Pick<LeafStep, "kind" | "target_low" | "target_high" | "target_style">): TargetStyle | null {
+  const { target_low: lo, target_high: hi } = leaf;
+  if (lo == null || hi == null || lo === hi) return null;
+  if (lo > hi) return "ramp";
+  return leaf.target_style ?? (leaf.kind === "warmup" || leaf.kind === "cool" ? "ramp" : "range");
+}
+
 // ---------- defaults ----------
-const LEAF_PRESETS: Record<string, { duration: number; target_low: number; target_high: number }> = {
-  warmup: { duration: 600, target_low: 50, target_high: 70 },
+const LEAF_PRESETS: Record<string, { duration: number; target_low: number; target_high: number; target_style?: TargetStyle }> = {
+  warmup: { duration: 600, target_low: 50, target_high: 70, target_style: "ramp" },
   block: { duration: 300, target_low: 100, target_high: 100 },
-  rec: { duration: 120, target_low: 50, target_high: 55 },
-  cool: { duration: 300, target_low: 55, target_high: 40 },
+  rec: { duration: 120, target_low: 50, target_high: 55, target_style: "range" },
+  cool: { duration: 300, target_low: 55, target_high: 40, target_style: "ramp" },
 };
 
 export function defaultLeaf(kind: "warmup" | "block" | "rec" | "cool", sport: WorkoutSport = "bike"): Leaf {
@@ -364,6 +373,7 @@ export function defaultLeaf(kind: "warmup" | "block" | "rec" | "cool", sport: Wo
     target_type: sport === "bike" ? "power" : "pace",
     target_low: p.target_low,
     target_high: p.target_high,
+    target_style: p.target_style ?? null,
     power_unit: "pct_ftp" as PowerUnit,
     target2_type: "none" as Target2Type,
     target2_low: 85,
@@ -403,6 +413,7 @@ export function defaultGroup(sport: WorkoutSport = "bike"): Group {
         target_type: (sport === "bike" ? "power" : "pace") as TargetType,
         target_low: 50,
         target_high: 55,
+        target_style: "range",
         power_unit: "pct_ftp" as PowerUnit,
         target2_type: "none" as Target2Type,
         target2_low: 85,
@@ -504,6 +515,6 @@ export function templatesFor(sport: WorkoutSport): WorkoutTemplate[] {
     { name: "Easy run 45min", desc: "45min @68% threshold pace, cadence 170–180", build: () => [leafTpl("block", 2700, "pace", 68, 68, "cadence", 170, 180)] },
     { name: "Tempo run 25min", desc: "Steady @92% threshold pace", build: () => [leafTpl("block", 1500, "pace", 92, 92)] },
     { name: "6×3min intervals", desc: "6×3min @112% pace, 2min jog recovery", build: () => [intervalGroup("run", 6, 180, 112, 112, 120, 60, 60)] },
-    { name: "Long run progressive", desc: "60min pace build 70%→85%", build: () => [leafTpl("block", 3600, "pace", 70, 85)] },
+    { name: "Long run progressive", desc: "60min pace build 70%→85%", build: () => [{ ...leafTpl("block", 3600, "pace", 70, 85), target_style: "ramp" }] },
   ];
 }

@@ -221,6 +221,9 @@ def _create_steps(workout: Workout, steps: list[dict[str, Any]], parent: Workout
     # already-exported data (from this backend or Java's), not unclean user input, so it's
     # created directly rather than round-tripped through clean_step_tree's validation.
     for index, step in enumerate(steps):
+        # resolve_target_style drops or overrides the value for some pairs, so check it first.
+        if step.get("target_style") not in (None, *dict(WorkoutStep.TARGET_STYLE_CHOICES)):
+            raise ValueError(f"Unknown target_style: {step['target_style']!r}")
         row = WorkoutStep.objects.create(
             workout=workout,
             parent=parent,
