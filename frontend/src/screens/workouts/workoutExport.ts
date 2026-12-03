@@ -219,8 +219,8 @@ export function buildZwo(
   };
   const emit = (list: Step[]) => {
     for (const s of list) {
-      if (!isGroup(s) && s.kind === "warmup" && effectiveTargetStyle(s) !== "range") lines.push(seg("Warmup", s));
-      else if (!isGroup(s) && s.kind === "cool" && effectiveTargetStyle(s) !== "range") lines.push(seg("Cooldown", s));
+      if (!isGroup(s) && s.kind === "warmup") lines.push(seg("Warmup", s));
+      else if (!isGroup(s) && s.kind === "cool") lines.push(seg("Cooldown", s));
       else if (isGroup(s)) {
         const flat = (s.children as Step[]).every((c) => !isGroup(c));
         // IntervalsT holds one power per half, so a ramp inside a repeat has to be expanded.

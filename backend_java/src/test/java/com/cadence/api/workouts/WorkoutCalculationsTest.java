@@ -59,6 +59,7 @@ class WorkoutCalculationsTest {
 	@Test
 	void targetStyleWireValuesAreCaseSensitive() {
 		assertThat(TargetStyle.fromWireValue("range")).isEqualTo(TargetStyle.RANGE);
+		assertThat(TargetStyle.fromWireValue("")).isNull();
 		assertThatThrownBy(() -> TargetStyle.fromWireValue("Range")).isInstanceOf(IllegalArgumentException.class);
 	}
 

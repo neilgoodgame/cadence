@@ -300,23 +300,25 @@ export function targetInfo(step: LeafStep, powerReferenceWatts: number | null = 
   const lo = step.target_low ?? 0;
   const hi = step.target_high ?? lo;
   const avg = (lo + hi) / 2;
+  // An arrow reads start-to-end, a dash reads anywhere-between.
+  const sep = effectiveTargetStyle(step) === "range" ? "–" : "→";
   let primary: string;
   let color: string;
   if (step.target_type === "power" && step.power_unit === "watts") {
     const ref = powerReferenceWatts ?? FTP;
-    primary = lo === hi ? `${lo}W · ${Math.round((lo / ref) * 100)}% FTP` : `${lo}→${hi}W`;
+    primary = lo === hi ? `${lo}W · ${Math.round((lo / ref) * 100)}% FTP` : `${lo}${sep}${hi}W`;
     color = zoneColor((avg / ref) * 100);
   } else if (step.target_type === "power") {
     const w = (p: number) => Math.round(((powerReferenceWatts ?? FTP) * p) / 100);
-    primary = lo === hi ? `${lo}% FTP · ${w(lo)}W` : `${lo}→${hi}% FTP`;
+    primary = lo === hi ? `${lo}% FTP · ${w(lo)}W` : `${lo}${sep}${hi}% FTP`;
     color = zoneColor(avg);
   } else if (step.target_type === "hr") {
     const b = (p: number) => Math.round((MAXHR * p) / 100);
-    primary = lo === hi ? `${lo}% max HR · ${b(lo)}bpm` : `${lo}→${hi}% max HR`;
+    primary = lo === hi ? `${lo}% max HR · ${b(lo)}bpm` : `${lo}${sep}${hi}% max HR`;
     color = zoneColor(avg);
   } else if (step.target_type === "pace") {
     const pc = (p: number) => `${fmtPace(THRESH_PACE / (p / 100))}/km`;
-    primary = lo === hi ? `${lo}% pace · ${pc(lo)}` : `${lo}→${hi}% pace`;
+    primary = lo === hi ? `${lo}% pace · ${pc(lo)}` : `${lo}${sep}${hi}% pace`;
     color = zoneColor(avg);
   } else {
     primary = `${lo === hi ? lo : `${lo}–${hi}`} rpm`;

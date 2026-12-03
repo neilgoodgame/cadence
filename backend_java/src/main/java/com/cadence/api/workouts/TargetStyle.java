@@ -15,6 +15,10 @@ public enum TargetStyle {
 
 	@JsonCreator
 	public static TargetStyle fromWireValue(String value) {
+		// An empty string means "not given", as it does in Django.
+		if (value.isEmpty()) {
+			return null;
+		}
 		for (TargetStyle style : values()) {
 			if (style.wireValue().equals(value)) {
 				return style;

@@ -44,6 +44,7 @@ from typing import Any
 import ijson
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
+from django.db import transaction
 from django.utils.dateparse import parse_date, parse_datetime, parse_duration
 
 from accounts.models import User
@@ -222,7 +223,7 @@ def _create_steps(workout: Workout, steps: list[dict[str, Any]], parent: Workout
     # created directly rather than round-tripped through clean_step_tree's validation.
     for index, step in enumerate(steps):
         # resolve_target_style drops or overrides the value for some pairs, so check it first.
-        if step.get("target_style") not in (None, *dict(WorkoutStep.TARGET_STYLE_CHOICES)):
+        if step.get("target_style") not in (None, "", *dict(WorkoutStep.TARGET_STYLE_CHOICES)):
             raise ValueError(f"Unknown target_style: {step['target_style']!r}")
         row = WorkoutStep.objects.create(
             workout=workout,
@@ -265,30 +266,33 @@ def _import_workouts(
     with _stream(stored_path) as gz:
         for workout in ijson.items(gz, "workouts.item", use_float=True):
             try:
-                steps = workout.get("steps") or []
-                created = Workout.objects.create(
-                    created_by_id=athlete_id,
-                    name=workout["name"],
-                    sport=workout["sport"],
-                    # folder_id is deliberately dropped - folders aren't part of the export
-                    # scope, and any incoming id wouldn't resolve to a folder this athlete
-                    # owns anyway. Matches the Java backend's ImportReader exactly.
-                    folder=None,
-                )
-                for tag_name in workout.get("tags") or []:
-                    tag, _created_tag = Tag.objects.get_or_create(
-                        athlete_id=athlete_id, name=tag_name, defaults={"origin": "manual"}
+                # All or nothing per workout, so a bad step can't leave a half-built one
+                # behind - matches Java, which rolls the whole workout back.
+                with transaction.atomic():
+                    steps = workout.get("steps") or []
+                    created = Workout.objects.create(
+                        created_by_id=athlete_id,
+                        name=workout["name"],
+                        sport=workout["sport"],
+                        # folder_id is deliberately dropped - folders aren't part of the export
+                        # scope, and any incoming id wouldn't resolve to a folder this athlete
+                        # owns anyway. Matches the Java backend's ImportReader exactly.
+                        folder=None,
                     )
-                    WorkoutTag.objects.get_or_create(workout=created, tag=tag)
-                _create_steps(created, steps)
-                zone_type = "bike_power" if workout["sport"] == "bike" else "run_power"
-                normalized = normalize_power_units(steps, reference_for(athlete, zone_type))
-                pace_reference = reference_for(athlete, "pace")
-                duration, tss = compute_duration_and_tss(normalized, workout["sport"], pace_reference)
-                created.duration = duration
-                created.tss = tss
-                created.chart_preview = compute_chart_preview(normalized, workout["sport"], pace_reference)
-                created.save(update_fields=["duration", "tss", "chart_preview"])
+                    for tag_name in workout.get("tags") or []:
+                        tag, _created_tag = Tag.objects.get_or_create(
+                            athlete_id=athlete_id, name=tag_name, defaults={"origin": "manual"}
+                        )
+                        WorkoutTag.objects.get_or_create(workout=created, tag=tag)
+                    _create_steps(created, steps)
+                    zone_type = "bike_power" if workout["sport"] == "bike" else "run_power"
+                    normalized = normalize_power_units(steps, reference_for(athlete, zone_type))
+                    pace_reference = reference_for(athlete, "pace")
+                    duration, tss = compute_duration_and_tss(normalized, workout["sport"], pace_reference)
+                    created.duration = duration
+                    created.tss = tss
+                    created.chart_preview = compute_chart_preview(normalized, workout["sport"], pace_reference)
+                    created.save(update_fields=["duration", "tss", "chart_preview"])
                 workouts_by_old_id[workout["id"]] = created.id
                 counts["workouts_imported"] += 1
             except Exception:

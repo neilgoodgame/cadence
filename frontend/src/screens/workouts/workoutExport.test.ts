@@ -132,9 +132,9 @@ describe("buildZwo target_style", () => {
     expect(xml).toContain('<Ramp Duration="300" PowerLow="0.90" PowerHigh="1.00"/>');
   });
 
-  it("writes a range as its midpoint, including a warmup range", () => {
+  it("writes a range as its midpoint, keeping a warmup range as a warmup", () => {
     const xml = buildZwo("R", "bike", [leaf({ ...spread, target_style: "range" }), leaf({ ...spread, kind: "warmup", target_style: "range" })], emptyThresholds);
-    expect(xml.match(/<SteadyState Duration="300" PowerLow="0.95" PowerHigh="0.95"\/>/g)).toHaveLength(2);
-    expect(xml).not.toContain("<Warmup");
+    expect(xml).toContain('<SteadyState Duration="300" PowerLow="0.95" PowerHigh="0.95"/>');
+    expect(xml).toContain('<Warmup Duration="300" PowerLow="0.95" PowerHigh="0.95"/>');
   });
 });
