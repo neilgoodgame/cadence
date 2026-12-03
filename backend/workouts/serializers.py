@@ -2,6 +2,7 @@ from typing import Any
 
 from rest_framework import serializers
 
+from .calculations import resolve_target_style
 from .models import Workout, WorkoutFolder, WorkoutMatchScan, WorkoutStep
 
 LEAF_KINDS = {"warmup", "block", "rec", "cool"}
@@ -28,6 +29,10 @@ def _clean_leaf(step: dict[str, Any]) -> dict[str, Any]:
     if power_unit not in dict(WorkoutStep.POWER_UNIT_CHOICES):
         raise serializers.ValidationError({"power_unit": "power_unit must be one of pct_ftp, watts."})
 
+    target_style = step.get("target_style")
+    if target_style and target_style not in dict(WorkoutStep.TARGET_STYLE_CHOICES):
+        raise serializers.ValidationError({"target_style": "target_style must be one of ramp, range."})
+
     return {
         "kind": step["kind"],
         "end_type": end_type,
@@ -36,6 +41,9 @@ def _clean_leaf(step: dict[str, Any]) -> dict[str, Any]:
         "target_type": target_type,
         "target_low": step.get("target_low"),
         "target_high": step.get("target_high"),
+        "target_style": resolve_target_style(
+            step["kind"], step.get("target_low"), step.get("target_high"), target_style
+        ),
         "power_unit": power_unit,
         "target2_type": target2_type,
         "target2_low": step.get("target2_low"),
@@ -58,6 +66,7 @@ def _clean_group(step: dict[str, Any]) -> dict[str, Any]:
         "target_type": "",
         "target_low": None,
         "target_high": None,
+        "target_style": None,
         "power_unit": "pct_ftp",
         "target2_type": "none",
         "target2_low": None,
@@ -104,6 +113,7 @@ def build_step_tree(workout: Workout) -> list[dict[str, Any]]:
                 "target_type": s.target_type,
                 "target_low": s.target_low,
                 "target_high": s.target_high,
+                "target_style": s.target_style,
                 "power_unit": s.power_unit,
                 "target2_type": s.target2_type,
                 "target2_low": s.target2_low,
@@ -132,6 +142,7 @@ class WorkoutStepSerializer(serializers.Serializer):
     target_type = serializers.CharField(allow_null=True)
     target_low = serializers.FloatField(allow_null=True)
     target_high = serializers.FloatField(allow_null=True)
+    target_style = serializers.CharField(allow_null=True)
     power_unit = serializers.CharField()
     target2_type = serializers.CharField()
     target2_low = serializers.FloatField(allow_null=True)

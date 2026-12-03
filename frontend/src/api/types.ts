@@ -836,6 +836,7 @@ export interface Lap {
   step_target_type: TargetType | null;
   step_target_low: number | null;
   step_target_high: number | null;
+  step_target_style?: TargetStyle | null;
   step_power_unit: PowerUnit | null;
   /** The step's own planned duration/distance (not this lap's recorded duration/distance_km) -
    * lets two laps with an identical target be told apart when they're genuinely different steps
@@ -1309,6 +1310,8 @@ export type Target2Type = "cadence" | "none";
  * percentage of FTP/critical_run_power or absolute watts. */
 export type PowerUnit = "pct_ftp" | "watts";
 
+export type TargetStyle = "ramp" | "range";
+
 export interface LeafStep {
   kind: StepKind;
   end_type: StepEndType;
@@ -1317,6 +1320,9 @@ export interface LeafStep {
   target_type: TargetType;
   target_low: number | null;
   target_high: number | null;
+  /** How to read differing target_low/target_high. Null/omitted when they're equal; the backend
+   * derives it when a write leaves it out. */
+  target_style?: TargetStyle | null;
   power_unit: PowerUnit;
   target2_type: Target2Type;
   target2_low: number | null;

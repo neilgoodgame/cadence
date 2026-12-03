@@ -2,6 +2,7 @@ package com.cadence.api.activities.dto;
 
 import com.cadence.api.workouts.PowerUnit;
 import com.cadence.api.workouts.StepKind;
+import com.cadence.api.workouts.TargetStyle;
 import com.cadence.api.workouts.TargetType;
 
 /** step* fields are flattened directly onto the lap (rather than a nested workoutStep object)
@@ -16,5 +17,5 @@ public record LapResponse(
 		int index, int duration, double distanceKm, Integer avgHr, Integer avgPower,
 		Long workoutStepId, Integer repeatIndex,
 		StepKind stepKind, TargetType stepTargetType, Double stepTargetLow, Double stepTargetHigh,
-		PowerUnit stepPowerUnit, Integer stepDuration, Integer stepDistance) {
+		PowerUnit stepPowerUnit, Integer stepDuration, Integer stepDistance, TargetStyle stepTargetStyle) {
 }

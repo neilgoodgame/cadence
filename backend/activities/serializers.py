@@ -255,6 +255,7 @@ class LapSerializer(serializers.ModelSerializer):
     step_target_type = serializers.SerializerMethodField()
     step_target_low = serializers.SerializerMethodField()
     step_target_high = serializers.SerializerMethodField()
+    step_target_style = serializers.SerializerMethodField()
     step_power_unit = serializers.SerializerMethodField()
     # The step's own planned duration/distance - distinct from this lap's `duration`/
     # `distance_km`, which are what was actually recorded. Lets the frontend tell two laps with
@@ -277,6 +278,7 @@ class LapSerializer(serializers.ModelSerializer):
             "step_target_type",
             "step_target_low",
             "step_target_high",
+            "step_target_style",
             "step_power_unit",
             "step_duration",
             "step_distance",
@@ -293,6 +295,9 @@ class LapSerializer(serializers.ModelSerializer):
 
     def get_step_target_high(self, obj: Lap) -> float | None:
         return obj.workout_step.target_high if obj.workout_step_id else None
+
+    def get_step_target_style(self, obj: Lap) -> str | None:
+        return obj.workout_step.target_style if obj.workout_step_id else None
 
     def get_step_power_unit(self, obj: Lap) -> str | None:
         return obj.workout_step.power_unit if obj.workout_step_id else None

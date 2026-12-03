@@ -22,5 +22,8 @@ public record McpWorkoutLeafStep(
 				+ "e.g. 65 for 65% of threshold, NOT 0.65") Double targetLow,
 		@McpToolParam(required = false, description = "%-of-threshold high bound, on a 0-100 scale - "
 				+ "e.g. 65 for 65% of threshold, NOT 0.65") Double targetHigh,
-		@McpToolParam(required = false, description = "free-text note") String note) {
+		@McpToolParam(required = false, description = "free-text note") String note,
+		@McpToolParam(required = false, description = "ramp or range, only when target_low and target_high "
+				+ "differ - ramp starts at low and finishes at high, range holds anywhere between. Omitted, "
+				+ "it is ramp for warmup/cool or descending values, otherwise range") String targetStyle) {
 }

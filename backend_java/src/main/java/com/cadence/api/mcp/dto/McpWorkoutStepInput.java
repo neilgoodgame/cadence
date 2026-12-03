@@ -33,5 +33,8 @@ public record McpWorkoutStepInput(
 				+ "e.g. 65 for 65% of threshold, NOT 0.65 - leaf steps only") Double targetHigh,
 		@McpToolParam(required = false, description = "repeat count - repeat groups only, default 1") Integer repeat,
 		@McpToolParam(required = false, description = "free-text note") String note,
-		@McpToolParam(required = false, description = "nested leaf steps - repeat groups only") List<McpWorkoutLeafStep> children) {
+		@McpToolParam(required = false, description = "nested leaf steps - repeat groups only") List<McpWorkoutLeafStep> children,
+		@McpToolParam(required = false, description = "ramp or range, only when target_low and target_high "
+				+ "differ - ramp starts at low and finishes at high, range holds anywhere between. Omitted, "
+				+ "it is ramp for warmup/cool or descending values, otherwise range") String targetStyle) {
 }

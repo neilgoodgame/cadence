@@ -74,6 +74,7 @@ def _create_steps(workout: Workout, steps_data: list[dict[str, Any]], parent: Wo
             target_type=step.get("target_type"),
             target_low=step.get("target_low"),
             target_high=step.get("target_high"),
+            target_style=step.get("target_style"),
             power_unit=step.get("power_unit") or "pct_ftp",
             target2_type=step.get("target2_type") or "none",
             target2_low=step.get("target2_low"),

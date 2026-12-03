@@ -419,8 +419,8 @@ export function stripIds(steps: Step[]): WorkoutStep[] {
     if (isGroup(s)) {
       return { kind: "repeat", repeat: s.repeat, note: s.note, children: stripIds(s.children as Step[]) };
     }
-    const { kind, end_type, duration, distance, target_type, target_low, target_high, power_unit, target2_type, target2_low, target2_high, note } = s;
-    return { kind, end_type, duration, distance, target_type, target_low, target_high, power_unit, target2_type, target2_low, target2_high, note };
+    const { kind, end_type, duration, distance, target_type, target_low, target_high, target_style, power_unit, target2_type, target2_low, target2_high, note } = s;
+    return { kind, end_type, duration, distance, target_type, target_low, target_high, target_style, power_unit, target2_type, target2_low, target2_high, note };
   });
 }
 

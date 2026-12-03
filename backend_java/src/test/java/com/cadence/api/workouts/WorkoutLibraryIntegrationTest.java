@@ -37,7 +37,7 @@ class WorkoutLibraryIntegrationTest extends IntegrationTest {
 	private static WorkoutStepDto leaf(StepKind kind, StepEndType endType, Integer duration, TargetType targetType,
 			Double low, Double high) {
 		return new WorkoutStepDto(kind, endType, duration, null, targetType, low, high, PowerUnit.PCT_FTP,
-				Target2Type.NONE, null, null, 1, "", List.of());
+				Target2Type.NONE, null, null, 1, "", List.of(), null);
 	}
 
 	private User saveAthlete(String email) {

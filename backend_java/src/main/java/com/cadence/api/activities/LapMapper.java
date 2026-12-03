@@ -12,6 +12,7 @@ public interface LapMapper {
 	@Mapping(target = "stepTargetType", source = "workoutStep.targetType")
 	@Mapping(target = "stepTargetLow", source = "workoutStep.targetLow")
 	@Mapping(target = "stepTargetHigh", source = "workoutStep.targetHigh")
+	@Mapping(target = "stepTargetStyle", source = "workoutStep.targetStyle")
 	@Mapping(target = "stepPowerUnit", source = "workoutStep.powerUnit")
 	@Mapping(target = "stepDuration", source = "workoutStep.duration")
 	@Mapping(target = "stepDistance", source = "workoutStep.distance")

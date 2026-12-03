@@ -212,12 +212,12 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		authAs(athlete.getId(), "workouts:write");
 
 		List<McpWorkoutLeafStep> repeatChildren = List.of(
-				new McpWorkoutLeafStep("block", "time", 180, null, "power", 105.0, 105.0, null),
-				new McpWorkoutLeafStep("rec", "time", 120, null, "power", 55.0, 55.0, null));
+				new McpWorkoutLeafStep("block", "time", 180, null, "power", 105.0, 105.0, null, null),
+				new McpWorkoutLeafStep("rec", "time", 120, null, "power", 55.0, 55.0, null, null));
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 50.0, 50.0, null, null, null),
-				new McpWorkoutStepInput("repeat", null, null, null, null, null, null, 3, null, repeatChildren),
-				new McpWorkoutStepInput("cool", "time", 300, null, "power", 45.0, 45.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 50.0, 50.0, null, null, null, null),
+				new McpWorkoutStepInput("repeat", null, null, null, null, null, null, 3, null, repeatChildren, null),
+				new McpWorkoutStepInput("cool", "time", 300, null, "power", 45.0, 45.0, null, null, null, null));
 
 		WorkoutResponse response = workoutWriteTools.createWorkout("MCP Test", "bike", steps, null);
 
@@ -234,9 +234,9 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		authAs(athlete.getId(), "workouts:write", "activities:read");
 
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("block", "distance", null, "400m", "pace", 100.0, 100.0, null, null, null),
-				new McpWorkoutStepInput("block", "distance", null, "5km", "pace", 100.0, 100.0, null, null, null),
-				new McpWorkoutStepInput("block", "distance", null, "3.1mi", "pace", 100.0, 100.0, null, null, null));
+				new McpWorkoutStepInput("block", "distance", null, "400m", "pace", 100.0, 100.0, null, null, null, null),
+				new McpWorkoutStepInput("block", "distance", null, "5km", "pace", 100.0, 100.0, null, null, null, null),
+				new McpWorkoutStepInput("block", "distance", null, "3.1mi", "pace", 100.0, 100.0, null, null, null, null));
 
 		WorkoutResponse response = workoutWriteTools.createWorkout("Distance units", "run", steps, null);
 
@@ -252,7 +252,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		authAs(athlete.getId(), "workouts:write");
 
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("block", "distance", null, "400", "pace", 100.0, 100.0, null, null, null));
+				new McpWorkoutStepInput("block", "distance", null, "400", "pace", 100.0, 100.0, null, null, null, null));
 
 		assertThatThrownBy(() -> workoutWriteTools.createWorkout("Bad", "run", steps, null))
 				.isInstanceOf(ValidationException.class);
@@ -264,7 +264,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		authAs(athlete.getId(), "workouts:write");
 
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 600, null, "nonsense", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 600, null, "nonsense", 50.0, 50.0, null, null, null, null));
 
 		assertThatThrownBy(() -> workoutWriteTools.createWorkout("Bad", "bike", steps, null))
 				.isInstanceOf(ValidationException.class);
@@ -277,7 +277,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 
 		// The exact mistake seen live: 0.65 instead of 65 for 65% of threshold.
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 0.65, 0.75, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 0.65, 0.75, null, null, null, null));
 
 		assertThatThrownBy(() -> workoutWriteTools.createWorkout("Bad", "bike", steps, null))
 				.isInstanceOf(ValidationException.class);
@@ -289,7 +289,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		authAs(athlete.getId()); // no scopes granted at all
 
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 50.0, 50.0, null, null, null, null));
 
 		assertThatThrownBy(() -> workoutWriteTools.createWorkout("Should Not Persist", "bike", steps, null))
 				.isInstanceOf(ForbiddenException.class);
@@ -301,7 +301,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		authAs(athlete.getId(), "workouts:write", "activities:read");
 
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Original Name", "bike", steps, List.of("a"));
 
 		WorkoutResponse updated = workoutWriteTools.updateWorkout(created.id(), "Renamed", null, null);
@@ -317,12 +317,12 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		authAs(athlete.getId(), "workouts:write");
 
 		List<McpWorkoutStepInput> originalSteps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("To Edit", "bike", originalSteps, null);
 
 		List<McpWorkoutStepInput> newSteps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 50.0, 50.0, null, null, null),
-				new McpWorkoutStepInput("cool", "time", 300, null, "power", 45.0, 45.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 50.0, 50.0, null, null, null, null),
+				new McpWorkoutStepInput("cool", "time", 300, null, "power", 45.0, 45.0, null, null, null, null));
 		WorkoutResponse updated = workoutWriteTools.updateWorkout(created.id(), null, newSteps, null);
 
 		assertThat(updated.duration()).isEqualTo(900);
@@ -334,11 +334,11 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		authAs(athlete.getId(), "workouts:write");
 
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("To Edit", "bike", steps, null);
 
 		List<McpWorkoutStepInput> badSteps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 0.65, 0.75, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 600, null, "power", 0.65, 0.75, null, null, null, null));
 
 		assertThatThrownBy(() -> workoutWriteTools.updateWorkout(created.id(), null, badSteps, null))
 				.isInstanceOf(ValidationException.class);
@@ -349,7 +349,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-update-workout-noscope@example.cc");
 		authAs(athlete.getId(), "workouts:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("To Edit", "bike", steps, null);
 
 		authAs(athlete.getId()); // no scopes granted at all
@@ -362,7 +362,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User owner = saveAthlete("mcp-update-workout-owner@example.cc");
 		authAs(owner.getId(), "workouts:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Owner's workout", "bike", steps, null);
 
 		User outsider = saveAthlete("mcp-update-workout-outsider@example.cc");
@@ -376,7 +376,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-delete-workout@example.cc");
 		authAs(athlete.getId(), "workouts:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Doomed", "bike", steps, null);
 
 		workoutWriteTools.deleteWorkout(created.id());
@@ -389,7 +389,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-delete-workout-noscope@example.cc");
 		authAs(athlete.getId(), "workouts:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Should Survive", "bike", steps, null);
 
 		authAs(athlete.getId()); // no scopes granted at all
@@ -402,7 +402,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-tag-workout@example.cc");
 		authAs(athlete.getId(), "workouts:write", "activities:read");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Long Run", "run", steps, null);
 
 		WorkoutTagAttachResponse result = workoutWriteTools.tagWorkout(created.id(), "Key session");
@@ -422,7 +422,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		existing.setOrigin(TagOrigin.MANUAL);
 		existing = tagRepository.save(existing);
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Long Run", "run", steps, null);
 
 		WorkoutTagAttachResponse result = workoutWriteTools.tagWorkout(created.id(), "Key session");
@@ -435,7 +435,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User owner = saveAthlete("mcp-tag-workout-owner@example.cc");
 		authAs(owner.getId(), "workouts:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Owner's workout", "bike", steps, null);
 
 		User outsider = saveAthlete("mcp-tag-workout-outsider@example.cc");
@@ -449,7 +449,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-untag-workout@example.cc");
 		authAs(athlete.getId(), "workouts:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Long Run", "run", steps, null);
 		WorkoutTagAttachResponse tagged = workoutWriteTools.tagWorkout(created.id(), "Key session");
 
@@ -463,7 +463,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-untag-workout-auto@example.cc");
 		authAs(athlete.getId(), "workouts:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Long Run", "run", steps, null);
 		Tag newTag = new Tag();
 		newTag.setAthlete(athlete);
@@ -484,7 +484,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User owner = saveAthlete("mcp-delete-workout-owner@example.cc");
 		authAs(owner.getId(), "workouts:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse created = workoutWriteTools.createWorkout("Owner's workout", "bike", steps, null);
 
 		User outsider = saveAthlete("mcp-delete-workout-outsider@example.cc");
@@ -499,7 +499,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		authAs(athlete.getId(), "workouts:write", "calendar:write");
 
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse workout = workoutWriteTools.createWorkout("To Schedule", "bike", steps, null);
 
 		ScheduledWorkoutResponse scheduled = scheduledWorkoutWriteTools.scheduleWorkout(
@@ -519,7 +519,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-move@example.cc");
 		authAs(athlete.getId(), "workouts:write", "calendar:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse workout = workoutWriteTools.createWorkout("To Move", "bike", steps, null);
 		ScheduledWorkoutResponse scheduled = scheduledWorkoutWriteTools.scheduleWorkout(
 				workout.id(), LocalDate.of(2026, 9, 6), "am", null);
@@ -539,7 +539,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-move-notes@example.cc");
 		authAs(athlete.getId(), "workouts:write", "calendar:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse workout = workoutWriteTools.createWorkout("To Annotate", "bike", steps, null);
 		ScheduledWorkoutResponse scheduled = scheduledWorkoutWriteTools.scheduleWorkout(
 				workout.id(), LocalDate.of(2026, 9, 6), "am", null);
@@ -556,7 +556,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-unschedule@example.cc");
 		authAs(athlete.getId(), "workouts:write", "calendar:write");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse workout = workoutWriteTools.createWorkout("To Unschedule", "bike", steps, null);
 		ScheduledWorkoutResponse scheduled = scheduledWorkoutWriteTools.scheduleWorkout(
 				workout.id(), LocalDate.of(2026, 9, 6), "am", null);
@@ -573,7 +573,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User owner = saveAthlete("mcp-workout-owner@example.cc");
 		authAs(owner.getId(), "workouts:write", "activities:read");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse workout = workoutWriteTools.createWorkout("Owner's workout", "bike", steps, null);
 
 		User outsider = saveAthlete("mcp-workout-outsider@example.cc");
@@ -587,7 +587,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User athlete = saveAthlete("mcp-workout-matches@example.cc");
 		authAs(athlete.getId(), "workouts:write", "activities:read");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse workout = workoutWriteTools.createWorkout("Matched workout", "bike", steps, null);
 		Activity activity = new Activity();
 		activity.setAthlete(athlete);
@@ -615,7 +615,7 @@ class McpToolsIntegrationTest extends IntegrationTest {
 		User owner = saveAthlete("mcp-workout-matches-owner@example.cc");
 		authAs(owner.getId(), "workouts:write", "activities:read");
 		List<McpWorkoutStepInput> steps = List.of(
-				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null));
+				new McpWorkoutStepInput("warmup", "time", 300, null, "power", 50.0, 50.0, null, null, null, null));
 		WorkoutResponse workout = workoutWriteTools.createWorkout("Owner's workout", "bike", steps, null);
 
 		User outsider = saveAthlete("mcp-workout-matches-outsider@example.cc");

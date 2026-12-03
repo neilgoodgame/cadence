@@ -54,6 +54,9 @@ public class WorkoutStep {
 	@Column(name = "target_high")
 	private Double targetHigh;
 
+	@Column(name = "target_style")
+	private TargetStyle targetStyle;
+
 	@Column(name = "power_unit", nullable = false)
 	private PowerUnit powerUnit = PowerUnit.PCT_FTP;
 
@@ -154,6 +157,14 @@ public class WorkoutStep {
 
 	public void setTargetHigh(Double targetHigh) {
 		this.targetHigh = targetHigh;
+	}
+
+	public TargetStyle getTargetStyle() {
+		return targetStyle;
+	}
+
+	public void setTargetStyle(TargetStyle targetStyle) {
+		this.targetStyle = targetStyle;
 	}
 
 	public PowerUnit getPowerUnit() {

@@ -61,7 +61,12 @@ from courses.models import Course
 from gear.models import Bike, Component, Shoe, ShoeModel, ShoeModelVersion
 from races.models import Race, RaceComment
 from scheduling.models import ScheduledWorkout
-from workouts.calculations import compute_chart_preview, compute_duration_and_tss, normalize_power_units
+from workouts.calculations import (
+    compute_chart_preview,
+    compute_duration_and_tss,
+    normalize_power_units,
+    resolve_target_style,
+)
 from workouts.models import Workout, WorkoutStep, WorkoutTag
 
 logger = logging.getLogger(__name__)
@@ -227,6 +232,10 @@ def _create_steps(workout: Workout, steps: list[dict[str, Any]], parent: Workout
             target_type=step.get("target_type") or "",
             target_low=step.get("target_low"),
             target_high=step.get("target_high"),
+            # Exports made before target_style existed have none, so it's derived.
+            target_style=resolve_target_style(
+                step["kind"], step.get("target_low"), step.get("target_high"), step.get("target_style")
+            ),
             power_unit=step.get("power_unit") or "pct_ftp",
             target2_type=step.get("target2_type") or "none",
             target2_low=step.get("target2_low"),

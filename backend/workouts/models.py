@@ -205,6 +205,10 @@ class WorkoutStep(models.Model):
         ("cadence", "Cadence"),
         ("none", "None"),
     ]
+    TARGET_STYLE_CHOICES = [
+        ("ramp", "Ramp"),
+        ("range", "Range"),
+    ]
     POWER_UNIT_CHOICES = [
         ("pct_ftp", "% FTP"),
         ("watts", "Watts"),
@@ -221,6 +225,9 @@ class WorkoutStep(models.Model):
     target_type = models.CharField(max_length=10, choices=TARGET_TYPE_CHOICES, blank=True, default="")
     target_low = models.FloatField(null=True, blank=True)
     target_high = models.FloatField(null=True, blank=True)
+    # How to read target_low != target_high: a start-to-end ramp, or an accepted band.
+    # Null when the two are equal or missing - see calculations.resolve_target_style.
+    target_style = models.CharField(max_length=10, choices=TARGET_STYLE_CHOICES, null=True, blank=True)  # noqa: DJ001
     # Only meaningful when target_type == "power" - which unit target_low/target_high are in
     # (% of FTP/critical_run_power, or absolute watts). Harmless default on every other row,
     # same convention as target2_type's default of "none" on rows where it doesn't apply.

@@ -306,7 +306,7 @@ function LeafDrawer({
             <input
               type="checkbox"
               checked={isRamp}
-              onChange={(e) => onChange({ ...step, target_high: e.target.checked ? (step.target_high === step.target_low ? (step.target_low ?? 0) + 15 : step.target_high) : step.target_low })}
+              onChange={(e) => onChange({ ...step, target_style: e.target.checked ? "ramp" : null, target_high: e.target.checked ? (step.target_high === step.target_low ? (step.target_low ?? 0) + 15 : step.target_high) : step.target_low })}
             />
             Ramp (different start/end)
           </label>

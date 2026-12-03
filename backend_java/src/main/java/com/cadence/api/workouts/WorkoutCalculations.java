@@ -41,7 +41,7 @@ public final class WorkoutCalculations {
 				WorkoutStepDto normalizedGroup = new WorkoutStepDto(step.kind(), step.endType(), step.duration(),
 						step.distance(), step.targetType(), step.targetLow(), step.targetHigh(), step.powerUnit(),
 						step.target2Type(), step.target2Low(), step.target2High(), step.repeat(), step.note(),
-						normalizePowerUnits(step.children(), powerReferenceWatts));
+						normalizePowerUnits(step.children(), powerReferenceWatts), step.targetStyle());
 				out.add(normalizedGroup);
 			} else if (step.targetType() == TargetType.POWER && step.powerUnit() == PowerUnit.WATTS) {
 				Double low = step.targetLow() != null ? (step.targetLow() / reference) * 100 : null;

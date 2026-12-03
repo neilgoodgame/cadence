@@ -205,6 +205,8 @@ public class WorkoutService {
 			step.setTargetType(dto.targetType());
 			step.setTargetLow(dto.targetLow());
 			step.setTargetHigh(dto.targetHigh());
+			step.setTargetStyle(
+					TargetStyle.resolve(dto.kind(), dto.targetLow(), dto.targetHigh(), dto.targetStyle()));
 			step.setPowerUnit(dto.powerUnit() != null ? dto.powerUnit() : PowerUnit.PCT_FTP);
 			step.setTarget2Type(dto.target2Type() != null ? dto.target2Type() : Target2Type.NONE);
 			step.setTarget2Low(dto.target2Low());

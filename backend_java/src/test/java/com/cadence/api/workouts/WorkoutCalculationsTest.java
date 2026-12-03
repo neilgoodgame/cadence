@@ -12,12 +12,12 @@ class WorkoutCalculationsTest {
 	private static WorkoutStepDto leaf(StepKind kind, StepEndType endType, Integer duration, Integer distance,
 			TargetType targetType, Double low, Double high) {
 		return new WorkoutStepDto(kind, endType, duration, distance, targetType, low, high, PowerUnit.PCT_FTP,
-				Target2Type.NONE, null, null, 1, "", List.of());
+				Target2Type.NONE, null, null, 1, "", List.of(), null);
 	}
 
 	private static WorkoutStepDto group(int repeat, WorkoutStepDto... children) {
 		return new WorkoutStepDto(StepKind.REPEAT, null, null, null, null, null, null, PowerUnit.PCT_FTP,
-				Target2Type.NONE, null, null, repeat, "", List.of(children));
+				Target2Type.NONE, null, null, repeat, "", List.of(children), null);
 	}
 
 	@Test
@@ -41,6 +41,18 @@ class WorkoutCalculationsTest {
 
 		assertThat(result.durationSeconds()).isEqualTo(0);
 		assertThat(result.tss()).isEqualTo(0);
+	}
+
+	@Test
+	void targetStyleResolutionRules() {
+		assertThat(TargetStyle.resolve(StepKind.BLOCK, 100.0, 100.0, TargetStyle.RAMP)).isNull();
+		assertThat(TargetStyle.resolve(StepKind.BLOCK, null, null, TargetStyle.RANGE)).isNull();
+		assertThat(TargetStyle.resolve(StepKind.BLOCK, 93.0, 95.0, null)).isEqualTo(TargetStyle.RANGE);
+		assertThat(TargetStyle.resolve(StepKind.BLOCK, 110.0, 130.0, TargetStyle.RAMP)).isEqualTo(TargetStyle.RAMP);
+		assertThat(TargetStyle.resolve(StepKind.WARMUP, 40.0, 65.0, null)).isEqualTo(TargetStyle.RAMP);
+		assertThat(TargetStyle.resolve(StepKind.WARMUP, 40.0, 65.0, TargetStyle.RANGE)).isEqualTo(TargetStyle.RANGE);
+		assertThat(TargetStyle.resolve(StepKind.COOL, 50.0, 60.0, null)).isEqualTo(TargetStyle.RAMP);
+		assertThat(TargetStyle.resolve(StepKind.BLOCK, 60.0, 50.0, TargetStyle.RANGE)).isEqualTo(TargetStyle.RAMP);
 	}
 
 	@Test
@@ -183,7 +195,7 @@ class WorkoutCalculationsTest {
 
 	private static WorkoutStepDto wattsLeaf(StepKind kind, Integer duration, Double low, Double high) {
 		return new WorkoutStepDto(kind, StepEndType.TIME, duration, null, TargetType.POWER, low, high,
-				PowerUnit.WATTS, Target2Type.NONE, null, null, 1, "", List.of());
+				PowerUnit.WATTS, Target2Type.NONE, null, null, 1, "", List.of(), null);
 	}
 
 	@Test
