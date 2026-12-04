@@ -1,10 +1,16 @@
 # Two services:
 # - dind: the throwaway Docker daemon (privileged). Claude Code's `docker
 #   compose up` and Testcontainers run HERE, not against the host daemon, so
-#   daemon-level damage stays inside a named volume in the Docker VM.
+#   ordinary docker commands (prune, rm -f, down -v) only hit the sandbox's
+#   own containers and volumes.
 # - claude: the Claude Code CLI container (unprivileged). /workspace is a
-#   per-run copy of the repo provided by run.sh via SANDBOX_WORKDIR; nothing
+#   per-run clone of the repo provided by run.sh via SANDBOX_WORKDIR; nothing
 #   from the real checkout or home dir is mounted.
+#
+# The claude container has root on the privileged dind daemon, so it can start
+# privileged containers of its own. That is a known way out of any container,
+# so this setup guards against accidents (a careless rm/reset), not against a
+# model deliberately trying to escape. See README.md.
 #
 # Full egress is left open on purpose (no network isolation claimed): gradle
 # and uv need to resolve dependencies, DinD needs to pull images, and the
@@ -21,8 +27,7 @@ services:
       # published to the host, so nothing outside this project can reach it.
       DOCKER_TLS_CERTDIR: ""
     volumes:
-      # Warm image cache across runs; delete via `docker volume rm
-      # claude-sandbox_dind-storage` to reset.
+      # Warm image cache across runs; `run.sh --reset` deletes it.
       - dind-storage:/var/lib/docker
     healthcheck:
       test: ["CMD", "docker", "info"]
@@ -53,7 +58,8 @@ services:
       ANTHROPIC_SMALL_FAST_MODEL: ${ANTHROPIC_SMALL_FAST_MODEL:-}
     volumes:
       # Set by run.sh to a fresh per-run copy of the repo. Required, so a
-      # bare `docker compose up` here fails loudly instead of running blind.
+      # bare `docker compose up` here fails loudly instead of running blind
+      # (use `run.sh --reset` rather than a bare `down -v`).
       - ${SANDBOX_WORKDIR:?SANDBOX_WORKDIR is not set - launch this via run.sh}:/workspace
       # Dependency caches persisted across runs so run #2+ isn't re-downloading
       # the world. These hold only cache data, nothing from the real checkout.
