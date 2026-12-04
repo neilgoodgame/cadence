@@ -179,6 +179,25 @@ class ExportImportRoundTripTests(TestCase):
         return Activity.objects.get(athlete=self.source, name="Triathlon Bike Leg").id
 
 
+class ImportWorkoutAtomicityTests(TestCase):
+    def test_a_bad_step_skips_the_whole_workout(self):
+        athlete = _verified_user(email="atomic-style@example.cc", password="x", name="Atomic")
+        good = {"kind": "block", "end_type": "time", "duration": 60, "target_type": "power"}
+        bad = {**good, "target_style": "Range"}
+        payload = {"workouts": [{"id": "wkt_old", "name": "Half", "sport": "bike", "steps": [good, bad]}]}
+        client = _bearer_client(athlete)
+        upload = client.post(
+            "/v1/import",
+            {"file": SimpleUploadedFile("export.json.gz", gzip.compress(json.dumps(payload).encode()))},
+            format="multipart",
+        )
+
+        result = client.get(f"/v1/import/{upload.json()['id']}").json()
+
+        self.assertEqual(result["counts"]["items_skipped"], 1)
+        self.assertFalse(Workout.objects.filter(created_by=athlete).exists())
+
+
 class ImportWorkoutPowerUnitTests(TestCase):
     """_import_workouts (unlike _replace_steps) builds its own steps directly from the
     imported file rather than going through the normal write path - a watts-unit power step's

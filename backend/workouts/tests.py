@@ -14,6 +14,7 @@ from .calculations import (
     compute_duration_and_tss,
     flatten_persisted_steps,
     normalize_power_units,
+    resolve_target_style,
 )
 from .inference import Group, LeafCandidate, _compress_pass, infer_workout
 from .match_scan import (
@@ -388,6 +389,24 @@ class FlattenPersistedStepsTests(TestCase):
         # points at the exact same WorkoutStep row, not a duplicate.
         work_ids = {s.id for s, rep in flattened if rep is not None and s.kind == "block"}
         self.assertEqual(work_ids, {work.id})
+
+
+class ResolveTargetStyleTests(TestCase):
+    def test_resolution_rules(self):
+        cases = [
+            (("block", 100, 100, "ramp"), None),
+            (("block", None, None, "range"), None),
+            (("block", 93, 95, None), "range"),
+            (("rec", 50, 55, None), "range"),
+            (("block", 110, 130, "ramp"), "ramp"),
+            (("warmup", 40, 65, None), "ramp"),
+            (("warmup", 40, 65, "range"), "range"),
+            (("cool", 50, 60, None), "ramp"),
+            (("block", 60, 50, "range"), "ramp"),
+        ]
+        for args, expected in cases:
+            with self.subTest(args=args):
+                self.assertEqual(resolve_target_style(*args), expected)
 
 
 class NormalizePowerUnitsTests(TestCase):

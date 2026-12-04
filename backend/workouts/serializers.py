@@ -1,13 +1,32 @@
+from collections.abc import Iterable
 from typing import Any
 
 from rest_framework import serializers
 
+from .calculations import resolve_target_style
 from .models import Workout, WorkoutFolder, WorkoutMatchScan, WorkoutStep
 
 LEAF_KINDS = {"warmup", "block", "rec", "cool"}
 
 
-def _clean_leaf(step: dict[str, Any]) -> dict[str, Any]:
+# What a leaf must still have in common with a stored one to inherit its target_style.
+StyleKey = tuple[str, str, str, float, float]
+
+
+def remembered_target_styles(steps: Iterable[WorkoutStep]) -> dict[StyleKey, str]:
+    """The stored target_style per step signature, so that replacing a tree (steps have no
+    identity across a replacement) doesn't re-derive an authored style a payload leaves out.
+    Signatures stored with both styles are ambiguous and dropped. Mirrors Java's
+    WorkoutService."""
+    styles: dict[StyleKey, set[str]] = {}
+    for s in steps:
+        if s.target_style:
+            key = (s.kind, s.target_type, s.power_unit, s.target_low, s.target_high)
+            styles.setdefault(key, set()).add(s.target_style)
+    return {key: next(iter(found)) for key, found in styles.items() if len(found) == 1}
+
+
+def _clean_leaf(step: dict[str, Any], remembered: dict[StyleKey, str]) -> dict[str, Any]:
     end_type = step.get("end_type")
     if end_type not in dict(WorkoutStep.END_TYPE_CHOICES):
         raise serializers.ValidationError({"end_type": "end_type must be one of time, distance, manual."})
@@ -28,6 +47,13 @@ def _clean_leaf(step: dict[str, Any]) -> dict[str, Any]:
     if power_unit not in dict(WorkoutStep.POWER_UNIT_CHOICES):
         raise serializers.ValidationError({"power_unit": "power_unit must be one of pct_ftp, watts."})
 
+    target_style = step.get("target_style")
+    if target_style and target_style not in dict(WorkoutStep.TARGET_STYLE_CHOICES):
+        raise serializers.ValidationError({"target_style": "target_style must be one of ramp, range."})
+    if not target_style:
+        key = (step["kind"], target_type, power_unit, step.get("target_low"), step.get("target_high"))
+        target_style = remembered.get(key)
+
     return {
         "kind": step["kind"],
         "end_type": end_type,
@@ -36,6 +62,9 @@ def _clean_leaf(step: dict[str, Any]) -> dict[str, Any]:
         "target_type": target_type,
         "target_low": step.get("target_low"),
         "target_high": step.get("target_high"),
+        "target_style": resolve_target_style(
+            step["kind"], step.get("target_low"), step.get("target_high"), target_style
+        ),
         "power_unit": power_unit,
         "target2_type": target2_type,
         "target2_low": step.get("target2_low"),
@@ -46,7 +75,7 @@ def _clean_leaf(step: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _clean_group(step: dict[str, Any]) -> dict[str, Any]:
+def _clean_group(step: dict[str, Any], remembered: dict[StyleKey, str]) -> dict[str, Any]:
     children = step.get("children") or []
     if not children:
         raise serializers.ValidationError({"children": "A repeat group must have at least one child step."})
@@ -58,32 +87,33 @@ def _clean_group(step: dict[str, Any]) -> dict[str, Any]:
         "target_type": "",
         "target_low": None,
         "target_high": None,
+        "target_style": None,
         "power_unit": "pct_ftp",
         "target2_type": "none",
         "target2_low": None,
         "target2_high": None,
         "repeat": step.get("repeat") or 1,
         "note": step.get("note") or "",
-        "children": [clean_step(child) for child in children],
+        "children": [clean_step(child, remembered) for child in children],
     }
 
 
-def clean_step(step: dict[str, Any]) -> dict[str, Any]:
+def clean_step(step: dict[str, Any], remembered: dict[StyleKey, str]) -> dict[str, Any]:
     kind = step.get("kind")
     if kind not in dict(WorkoutStep.KIND_CHOICES):
         raise serializers.ValidationError({"kind": "kind must be one of warmup, block, rec, cool, repeat."})
     if kind == "repeat":
-        return _clean_group(step)
-    return _clean_leaf(step)
+        return _clean_group(step, remembered)
+    return _clean_leaf(step, remembered)
 
 
-def clean_step_tree(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def clean_step_tree(steps: list[dict[str, Any]], remembered: dict[StyleKey, str] | None = None) -> list[dict[str, Any]]:
     """Validate and normalize a client-submitted nested step tree into the
     shape `_create_steps`/`compute_duration_and_tss` expect. Raises
     `rest_framework.exceptions.ValidationError` (caught by DRF's default
     exception handler) on any structural violation.
     """
-    return [clean_step(step) for step in steps]
+    return [clean_step(step, remembered or {}) for step in steps]
 
 
 def build_step_tree(workout: Workout) -> list[dict[str, Any]]:
@@ -104,6 +134,7 @@ def build_step_tree(workout: Workout) -> list[dict[str, Any]]:
                 "target_type": s.target_type,
                 "target_low": s.target_low,
                 "target_high": s.target_high,
+                "target_style": s.target_style,
                 "power_unit": s.power_unit,
                 "target2_type": s.target2_type,
                 "target2_low": s.target2_low,
@@ -132,6 +163,7 @@ class WorkoutStepSerializer(serializers.Serializer):
     target_type = serializers.CharField(allow_null=True)
     target_low = serializers.FloatField(allow_null=True)
     target_high = serializers.FloatField(allow_null=True)
+    target_style = serializers.CharField(allow_null=True)
     power_unit = serializers.CharField()
     target2_type = serializers.CharField()
     target2_low = serializers.FloatField(allow_null=True)

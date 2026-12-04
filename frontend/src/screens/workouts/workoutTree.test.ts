@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LeafStep, RepeatGroup, WorkoutStep } from "../../api/types";
-import { flattenLeaves, normalizePowerUnits, stepCount, totalDuration, totalTss } from "./workoutTree";
+import { flattenLeaves, normalizePowerUnits, stepCount, totalDuration, totalTss, defaultLeaf, targetInfo } from "./workoutTree";
 
 // Same worked examples as backend/workouts/tests.py and WorkoutCalculationsTest.java -
 // keeps all three duration/TSS implementations honest against each other.
@@ -143,5 +143,13 @@ describe("stepCount / flattenLeaves", () => {
   it("flattens nested repeat groups into their unrolled leaf sequence", () => {
     const steps = [group(2, [leaf({ kind: "block" }), leaf({ kind: "rec" })])];
     expect(flattenLeaves(steps).map((s) => s.kind)).toEqual(["block", "rec", "block", "rec"]);
+  });
+});
+
+describe("targetInfo target_style", () => {
+  it("writes a range with a dash and a ramp with an arrow", () => {
+    const leaf = { ...defaultLeaf("block"), target_low: 90, target_high: 100 };
+    expect(targetInfo({ ...leaf, target_style: "range" }).primary).toBe("90–100% FTP");
+    expect(targetInfo({ ...leaf, target_style: "ramp" }).primary).toBe("90→100% FTP");
   });
 });

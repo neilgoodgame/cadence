@@ -16,6 +16,7 @@ import com.cadence.api.workouts.PowerUnit;
 import com.cadence.api.workouts.StepEndType;
 import com.cadence.api.workouts.StepKind;
 import com.cadence.api.workouts.Target2Type;
+import com.cadence.api.workouts.TargetStyle;
 import com.cadence.api.workouts.TargetType;
 import com.cadence.api.workouts.Workout;
 import com.cadence.api.workouts.WorkoutMapper;
@@ -92,7 +93,8 @@ public class WorkoutWriteTools {
 
 	@McpTool(name = "update_workout", description = "Rename or re-author an existing saved workout. "
 			+ "Only the fields you pass are changed - omit a field to leave it as-is. Passing steps "
-			+ "replaces the entire step tree (same shape as create_workout's steps argument); duration "
+			+ "replaces the entire step tree (same shape as create_workout's steps argument, except that "
+			+ "an omitted target_style keeps the stored one on a step whose kind and targets are unchanged); duration "
 			+ "and TSS are recomputed from it. Pass folderId=\"\" to clear the folder (omit folderId "
 			+ "entirely to leave it untouched). Tags are managed separately - see tag_workout/"
 			+ "untag_workout. The workout's sport cannot be changed after creation - delete "
@@ -180,7 +182,7 @@ public class WorkoutWriteTools {
 			List<WorkoutStepDto> children = input.children() == null ? List.of()
 					: input.children().stream().map(WorkoutWriteTools::toStepDto).toList();
 			return new WorkoutStepDto(kind, null, null, null, null, null, null, PowerUnit.PCT_FTP, Target2Type.NONE,
-					null, null, input.repeat() != null ? input.repeat() : 1, noteOrEmpty(input.note()), children);
+					null, null, input.repeat() != null ? input.repeat() : 1, noteOrEmpty(input.note()), children, null);
 		}
 		StepEndType endType = parseEnum(StepEndType.class, input.endType(), "end_type", "time, distance, or manual");
 		TargetType targetType = parseEnum(TargetType.class, input.targetType(), "target_type",
@@ -191,7 +193,7 @@ public class WorkoutWriteTools {
 		// MCP-authored power steps are always %-of-threshold - see requireTargetScale's contract.
 		return new WorkoutStepDto(kind, endType, input.duration(), distanceMeters, targetType,
 				input.targetLow(), input.targetHigh(), PowerUnit.PCT_FTP, Target2Type.NONE, null, null, 1,
-				noteOrEmpty(input.note()), List.of());
+				noteOrEmpty(input.note()), List.of(), parseTargetStyle(input.targetStyle()));
 	}
 
 	/** {@code children} is {@link McpWorkoutLeafStep} not {@link McpWorkoutStepInput} - see that
@@ -207,7 +209,7 @@ public class WorkoutWriteTools {
 		Integer distanceMeters = McpUnits.parseDistanceMeters(leaf.distance(), "distance");
 		return new WorkoutStepDto(kind, endType, leaf.duration(), distanceMeters, targetType,
 				leaf.targetLow(), leaf.targetHigh(), PowerUnit.PCT_FTP, Target2Type.NONE, null, null, 1,
-				noteOrEmpty(leaf.note()), List.of());
+				noteOrEmpty(leaf.note()), List.of(), parseTargetStyle(leaf.targetStyle()));
 	}
 
 	/**
@@ -225,6 +227,19 @@ public class WorkoutWriteTools {
 		}
 	}
 
+
+	private static TargetStyle parseTargetStyle(String value) {
+		// Exact wire values only, unlike parseEnum: Django's MCP tools and both REST APIs reject
+		// "Ramp" or " range ".
+		if (value == null) {
+			return null;
+		}
+		try {
+			return TargetStyle.fromWireValue(value);
+		} catch (IllegalArgumentException e) {
+			throw new ValidationException("target_style must be one of: ramp, range.", "target_style");
+		}
+	}
 
 	private static String noteOrEmpty(String note) {
 		return note != null ? note : "";

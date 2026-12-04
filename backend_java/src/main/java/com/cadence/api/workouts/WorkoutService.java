@@ -14,7 +14,11 @@ import com.cadence.api.workouts.dto.WorkoutCreateRequest;
 import com.cadence.api.workouts.dto.WorkoutResponse;
 import com.cadence.api.workouts.dto.WorkoutStepDto;
 import com.cadence.api.workouts.dto.WorkoutUpdateRequest;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -169,8 +173,9 @@ public class WorkoutService {
 	}
 
 	private void applySteps(Workout workout, List<WorkoutStepDto> stepDtos, User athlete) {
+		Map<StyleKey, TargetStyle> remembered = rememberedTargetStyles(workout.getSteps());
 		workout.getSteps().clear();
-		addSteps(workout, stepDtos, null);
+		addSteps(workout, stepDtos, null, remembered);
 		Double thresholdPaceSecPerKm = zoneService.referenceFor(athlete, ZoneType.PACE);
 		ZoneType powerZoneType = workout.getSport() == Sport.BIKE ? ZoneType.BIKE_POWER : ZoneType.RUN_POWER;
 		Double powerReferenceWatts = zoneService.referenceFor(athlete, powerZoneType);
@@ -183,6 +188,34 @@ public class WorkoutService {
 				WorkoutCalculations.computeChartPreview(normalized, workout.getSport(), thresholdPaceSecPerKm));
 	}
 
+	/** What a leaf must still have in common with a stored one to inherit its targetStyle. */
+	private record StyleKey(StepKind kind, TargetType targetType, PowerUnit powerUnit, Double low, Double high) {
+	}
+
+	/**
+	 * The stored targetStyle per step signature, so that replacing a tree (steps have no identity
+	 * across a replacement) doesn't re-derive an authored style a payload leaves out. Signatures
+	 * stored with both styles are ambiguous and dropped. Mirrors Django's
+	 * remembered_target_styles.
+	 */
+	private static Map<StyleKey, TargetStyle> rememberedTargetStyles(Collection<WorkoutStep> steps) {
+		Map<StyleKey, TargetStyle> styles = new HashMap<>();
+		Set<StyleKey> ambiguous = new HashSet<>();
+		for (WorkoutStep step : steps) {
+			if (step.getTargetStyle() == null) {
+				continue;
+			}
+			StyleKey key = new StyleKey(step.getKind(), step.getTargetType(), step.getPowerUnit(),
+					step.getTargetLow(), step.getTargetHigh());
+			TargetStyle previous = styles.put(key, step.getTargetStyle());
+			if (previous != null && previous != step.getTargetStyle()) {
+				ambiguous.add(key);
+			}
+		}
+		styles.keySet().removeAll(ambiguous);
+		return styles;
+	}
+
 	/**
 	 * Builds {@link WorkoutStep} entities bottom-up from the nested DTO tree, wiring
 	 * {@code parentStep} via the in-memory object reference rather than a raw FK id, and
@@ -191,7 +224,8 @@ public class WorkoutService {
 	 * graph on save; Hibernate resolves FK insert ordering (parent row before its children)
 	 * from the object graph at flush time.
 	 */
-	private void addSteps(Workout workout, List<WorkoutStepDto> stepDtos, WorkoutStep parent) {
+	private void addSteps(Workout workout, List<WorkoutStepDto> stepDtos, WorkoutStep parent,
+			Map<StyleKey, TargetStyle> remembered) {
 		int order = 0;
 		for (WorkoutStepDto dto : stepDtos) {
 			WorkoutStep step = new WorkoutStep();
@@ -205,7 +239,12 @@ public class WorkoutService {
 			step.setTargetType(dto.targetType());
 			step.setTargetLow(dto.targetLow());
 			step.setTargetHigh(dto.targetHigh());
-			step.setPowerUnit(dto.powerUnit() != null ? dto.powerUnit() : PowerUnit.PCT_FTP);
+			PowerUnit powerUnit = dto.powerUnit() != null ? dto.powerUnit() : PowerUnit.PCT_FTP;
+			TargetStyle requested = dto.targetStyle() != null ? dto.targetStyle()
+					: remembered.get(new StyleKey(
+							dto.kind(), dto.targetType(), powerUnit, dto.targetLow(), dto.targetHigh()));
+			step.setTargetStyle(TargetStyle.resolve(dto.kind(), dto.targetLow(), dto.targetHigh(), requested));
+			step.setPowerUnit(powerUnit);
 			step.setTarget2Type(dto.target2Type() != null ? dto.target2Type() : Target2Type.NONE);
 			step.setTarget2Low(dto.target2Low());
 			step.setTarget2High(dto.target2High());
@@ -213,7 +252,7 @@ public class WorkoutService {
 			step.setNote(dto.note() != null ? dto.note() : "");
 			workout.getSteps().add(step);
 			if (dto.kind() == StepKind.REPEAT) {
-				addSteps(workout, dto.children(), step);
+				addSteps(workout, dto.children(), step, remembered);
 			}
 		}
 	}

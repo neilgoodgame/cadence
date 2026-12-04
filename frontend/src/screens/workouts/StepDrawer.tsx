@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from "react";
-import type { PowerUnit, StepEndType, StepKind, Target2Type, TargetType } from "../../api/types";
-import { fmtDuration, isGroup, parseDuration, targetInfo, type Group, type Leaf, type Step } from "./workoutTree";
+import type { PowerUnit, StepEndType, StepKind, Target2Type, TargetType, TargetStyle } from "../../api/types";
+import { fmtDuration, isGroup, parseDuration, targetInfo, type Group, type Leaf, type Step, effectiveTargetStyle } from "./workoutTree";
 
 // Fallback power reference (watts) used to convert a target when the toggle below is switched
 // and the athlete hasn't set a real FTP/critical_run_power - matches the placeholder used
@@ -41,6 +41,12 @@ function DurationInput({ seconds, onChange }: { seconds: number; onChange: (seco
     />
   );
 }
+const TARGET_SHAPES: { value: TargetStyle | null; label: string }[] = [
+  { value: null, label: "Single" },
+  { value: "range", label: "Range" },
+  { value: "ramp", label: "Ramp" },
+];
+
 const rampFromLabel: Record<TargetType, string> = {
   power: "FROM % FTP",
   hr: "FROM % MAX HR",
@@ -206,7 +212,9 @@ function LeafDrawer({
   powerReferenceWatts?: number | null;
 }) {
   const hasRange = step.target_type !== "open";
-  const isRamp = step.target_low !== step.target_high;
+  const style = effectiveTargetStyle(step);
+  const isSpread = step.target_low !== step.target_high;
+  const isRange = style === "range";
   const preview = targetInfo(step, powerReferenceWatts);
   const powerReference = powerReferenceWatts ?? DEFAULT_POWER_REFERENCE;
 
@@ -217,6 +225,17 @@ function LeafDrawer({
     const convert = (v: number | null) =>
       v == null ? null : unit === "watts" ? Math.round((powerReference * v) / 100) : Math.round((v / powerReference) * 100);
     onChange({ ...step, power_unit: unit, target_low: convert(lo), target_high: convert(hi) });
+  }
+
+  // Switching between range and ramp keeps both values; only leaving or entering "single"
+  // touches target_high.
+  function setTargetShape(next: TargetStyle | null) {
+    if (next === null) {
+      onChange({ ...step, target_style: null, target_high: step.target_low });
+      return;
+    }
+    const target_high = isSpread ? step.target_high : (step.target_low ?? 0) + (next === "ramp" ? 15 : 5);
+    onChange({ ...step, target_style: next, target_high });
   }
 
   return (
@@ -302,17 +321,35 @@ function LeafDrawer({
 
       {hasRange && (
         <>
-          <label style={{ fontSize: 11.5, color: "var(--ink2)", display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-            <input
-              type="checkbox"
-              checked={isRamp}
-              onChange={(e) => onChange({ ...step, target_high: e.target.checked ? (step.target_high === step.target_low ? (step.target_low ?? 0) + 15 : step.target_high) : step.target_low })}
-            />
-            Ramp (different start/end)
-          </label>
+          <div style={{ display: "flex", gap: 4, background: "var(--elev)", border: "1px solid var(--line)", borderRadius: 8, padding: 3, width: "fit-content" }}>
+            {TARGET_SHAPES.map(({ value, label }) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={style === value}
+                // Range/Ramp need a low value to spread from; a descending pair can only be a ramp.
+                disabled={
+                  value !== null && (step.target_low == null || (value === "range" && step.target_low > (step.target_high ?? 0)))
+                }
+                onClick={() => setTargetShape(value)}
+                style={{
+                  padding: "5px 12px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  border: "none",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                  color: style === value ? "var(--ink)" : "var(--ink3)",
+                  background: style === value ? "var(--card)" : "transparent",
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div style={{ display: "flex", gap: 10 }}>
             <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 6 }}>
-              <label style={labelStyle}>{step.target_type === "power" && step.power_unit === "watts" ? "FROM WATTS" : rampFromLabel[step.target_type]}</label>
+              <label style={labelStyle}>{isRange ? "LOW" : step.target_type === "power" && step.power_unit === "watts" ? "FROM WATTS" : rampFromLabel[step.target_type]}</label>
               <input
                 type="number"
                 value={step.target_low ?? ""}
@@ -323,9 +360,9 @@ function LeafDrawer({
                 style={{ ...fieldStyle, fontFamily: "monospace" }}
               />
             </div>
-            {isRamp && (
+            {isSpread && (
               <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 6 }}>
-                <label style={labelStyle}>TO</label>
+                <label style={labelStyle}>{isRange ? "HIGH" : "TO"}</label>
                 <input
                   type="number"
                   value={step.target_high ?? ""}

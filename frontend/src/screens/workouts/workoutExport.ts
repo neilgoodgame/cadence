@@ -1,5 +1,5 @@
 import type { Athlete, WorkoutSport } from "../../api/types";
-import { isGroup, kindLabel, leafDuration, stripIds, type Leaf, type Step } from "./workoutTree";
+import { effectiveTargetStyle, isGroup, kindLabel, leafDuration, stripIds, type Leaf, type Step } from "./workoutTree";
 
 const FTP = 265; // fallback power reference (watts) when the athlete hasn't set a real one
 
@@ -204,8 +204,17 @@ export function buildZwo(
   // step's duration is estimated from the athlete's threshold pace, same as the app's own
   // duration/TSS calc (workoutTree.ts's leafDuration; run-only, see its own doc comment for why).
   const duration = (s: Leaf) => leafDuration(s, sport, thresholds.thresholdPaceSecPerKm);
-  const seg = (tag: string, s: Leaf) => {
+  // .zwo has no range concept, and re-import reads differing values as a ramp, so a range goes
+  // out as its midpoint.
+  const bounds = (s: Leaf) => {
     const b = rawBounds(s);
+    if (effectiveTargetStyle(s) !== "range") return b;
+    const mid = (b.lo + b.hi) / 2;
+    return { lo: mid, hi: mid };
+  };
+  const isRamp = (s: Leaf) => effectiveTargetStyle(s) === "ramp";
+  const seg = (tag: string, s: Leaf) => {
+    const b = bounds(s);
     return `    <${tag} Duration="${duration(s)}" PowerLow="${fraction(s, b.lo).toFixed(2)}" PowerHigh="${fraction(s, b.hi).toFixed(2)}"/>`;
   };
   const emit = (list: Step[]) => {
@@ -214,18 +223,19 @@ export function buildZwo(
       else if (!isGroup(s) && s.kind === "cool") lines.push(seg("Cooldown", s));
       else if (isGroup(s)) {
         const flat = (s.children as Step[]).every((c) => !isGroup(c));
-        if (flat && s.children.length === 2) {
+        // IntervalsT holds one power per half, so a ramp inside a repeat has to be expanded.
+        if (flat && s.children.length === 2 && !(s.children as Leaf[]).some(isRamp)) {
           const on = s.children[0] as Leaf;
           const off = s.children[1] as Leaf;
-          const won = rawBounds(on);
-          const woff = rawBounds(off);
+          const won = bounds(on);
+          const woff = bounds(off);
           lines.push(
             `    <IntervalsT Repeat="${s.repeat}" OnDuration="${duration(on)}" OffDuration="${duration(off)}" OnPower="${fraction(on, won.lo).toFixed(2)}" OffPower="${fraction(off, woff.lo).toFixed(2)}"/>`,
           );
         } else {
           for (let r = 0; r < s.repeat; r++) emit(s.children as Step[]);
         }
-      } else lines.push(seg("SteadyState", s as Leaf));
+      } else lines.push(seg(isRamp(s as Leaf) ? "Ramp" : "SteadyState", s as Leaf));
     }
   };
   emit(steps);

@@ -126,3 +126,40 @@ class DeleteWorkoutToolTests(TestCase):
         with self.assertRaises(PermissionDenied):
             tools.delete_workout(workout_id=self.workout.id)
         self.assertTrue(Workout.objects.filter(pk=self.workout.id).exists())
+
+
+class TargetStyleMCPTests(TestCase):
+    def setUp(self):
+        self.athlete = User.objects.create_user(email="mcp-style@example.cc", password="x", name="Athlete")
+        self.tools = WorkoutMCPTools(request=_mcp_request(self.athlete, "workouts:write"))
+
+    def _step(self, low, high, **extra):
+        return {
+            "kind": "block",
+            "end_type": "time",
+            "duration": 60,
+            "target_type": "power",
+            "target_low": low,
+            "target_high": high,
+            **extra,
+        }
+
+    def test_create_workout_rejects_a_target_style_that_is_not_an_exact_wire_value(self):
+        for style in ("Ramp", "RAMP", " range ", "  "):
+            with self.subTest(style=style), self.assertRaises(ValidationError):
+                self.tools.create_workout(
+                    name="Bad style", sport="bike", steps=[self._step(90, 100, target_style=style)]
+                )
+
+    def test_replacing_steps_keeps_an_omitted_style_of_unchanged_steps(self):
+        created = self.tools.create_workout(
+            name="Ramps",
+            sport="bike",
+            steps=[self._step(90, 100, target_style="ramp"), self._step(60, 70)],
+        )
+
+        self.tools.update_workout(created["id"], steps=[self._step(60, 70), self._step(90, 100), self._step(90, 105)])
+
+        workout = Workout.objects.get(pk=created["id"])
+        styles = [s.target_style for s in workout.steps.order_by("order")]
+        self.assertEqual(styles, ["range", "ramp", "range"])

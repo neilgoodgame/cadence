@@ -4,6 +4,7 @@ import com.cadence.api.workouts.PowerUnit;
 import com.cadence.api.workouts.StepEndType;
 import com.cadence.api.workouts.StepKind;
 import com.cadence.api.workouts.Target2Type;
+import com.cadence.api.workouts.TargetStyle;
 import com.cadence.api.workouts.TargetType;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.Valid;
@@ -30,7 +31,8 @@ public record WorkoutStepDto(
 		Double target2High,
 		Integer repeat,
 		String note,
-		List<@Valid WorkoutStepDto> children) {
+		List<@Valid WorkoutStepDto> children,
+		TargetStyle targetStyle) {
 
 	/** Returns a copy with targetLow/targetHigh replaced by their %FTP-equivalent and powerUnit
 	 * flipped to PCT_FTP (used to normalize a "watts"-unit power leaf before TSS/duration/
@@ -40,7 +42,7 @@ public record WorkoutStepDto(
 	 * other field is carried over unchanged. */
 	public WorkoutStepDto withNormalizedPower(Double low, Double high) {
 		return new WorkoutStepDto(kind, endType, duration, distance, targetType, low, high, PowerUnit.PCT_FTP,
-				target2Type, target2Low, target2High, repeat, note, children);
+				target2Type, target2Low, target2High, repeat, note, children, targetStyle);
 	}
 
 	@JsonIgnore

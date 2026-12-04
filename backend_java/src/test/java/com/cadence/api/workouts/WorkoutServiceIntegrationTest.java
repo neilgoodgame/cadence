@@ -27,17 +27,17 @@ class WorkoutServiceIntegrationTest extends IntegrationTest {
 	private static WorkoutStepDto leaf(StepKind kind, StepEndType endType, Integer duration, TargetType targetType,
 			Double low, Double high) {
 		return new WorkoutStepDto(kind, endType, duration, null, targetType, low, high, PowerUnit.PCT_FTP,
-				Target2Type.NONE, null, null, 1, "", List.of());
+				Target2Type.NONE, null, null, 1, "", List.of(), null);
 	}
 
 	private static WorkoutStepDto distanceLeaf(Integer distance, TargetType targetType, Double low, Double high) {
 		return new WorkoutStepDto(StepKind.BLOCK, StepEndType.DISTANCE, null, distance, targetType, low, high,
-				PowerUnit.PCT_FTP, Target2Type.NONE, null, null, 1, "", List.of());
+				PowerUnit.PCT_FTP, Target2Type.NONE, null, null, 1, "", List.of(), null);
 	}
 
 	private static WorkoutStepDto group(int repeat, WorkoutStepDto... children) {
 		return new WorkoutStepDto(StepKind.REPEAT, null, null, null, null, null, null, PowerUnit.PCT_FTP,
-				Target2Type.NONE, null, null, repeat, "", List.of(children));
+				Target2Type.NONE, null, null, repeat, "", List.of(children), null);
 	}
 
 	private User saveAthlete(String email) {
@@ -143,7 +143,7 @@ class WorkoutServiceIntegrationTest extends IntegrationTest {
 
 	private static WorkoutStepDto wattsLeaf(StepKind kind, Integer duration, Double low, Double high) {
 		return new WorkoutStepDto(kind, StepEndType.TIME, duration, null, TargetType.POWER, low, high,
-				PowerUnit.WATTS, Target2Type.NONE, null, null, 1, "", List.of());
+				PowerUnit.WATTS, Target2Type.NONE, null, null, 1, "", List.of(), null);
 	}
 
 	// A watts-defined power step's duration/TSS must land on the same worked example as

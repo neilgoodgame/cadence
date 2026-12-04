@@ -10,6 +10,19 @@ if TYPE_CHECKING:
 _DEFAULT_POWER_REFERENCE = 265
 
 
+def resolve_target_style(kind: str, low: float | None, high: float | None, requested: str | None) -> str | None:
+    """The target_style to store. None when there's nothing to distinguish; a descending pair
+    can only be a ramp; otherwise the caller's choice, defaulting to ramp for warmup/cool and
+    range for everything else. Mirrors Java's TargetStyle.resolve."""
+    if low is None or high is None or low == high:
+        return None
+    if low > high:
+        return "ramp"
+    if requested:
+        return requested
+    return "ramp" if kind in ("warmup", "cool") else "range"
+
+
 def normalize_power_units(steps: list[dict[str, Any]], power_reference: float | None) -> list[dict[str, Any]]:
     """Returns a copy of `steps` where every "watts"-unit power leaf's target_low/target_high
     are replaced by their %FTP-equivalent, so duration/TSS/chart-preview math (which only ever

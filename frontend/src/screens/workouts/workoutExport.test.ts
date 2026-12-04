@@ -80,7 +80,7 @@ describe("buildZwo power_unit branching", () => {
   });
 
   it("converts a watts-unit step to a fraction using the real reference", () => {
-    const xml = buildZwo("W", "bike", [leaf({ power_unit: "watts", target_low: 200, target_high: 250 })], { ...emptyThresholds, ftp: 250 });
+    const xml = buildZwo("W", "bike", [leaf({ power_unit: "watts", target_low: 200, target_high: 250, target_style: "ramp" })], { ...emptyThresholds, ftp: 250 });
     expect(xml).toContain('PowerLow="0.80"');
     expect(xml).toContain('PowerHigh="1.00"');
   });
@@ -121,5 +121,20 @@ describe("buildZwo distance-ended step duration", () => {
       emptyThresholds,
     );
     expect(xml).toContain('Duration="0"');
+  });
+});
+
+describe("buildZwo target_style", () => {
+  const spread = { target_low: 90, target_high: 100 };
+
+  it("writes a ramp as <Ramp> with its start and end", () => {
+    const xml = buildZwo("R", "bike", [leaf({ ...spread, target_style: "ramp" })], emptyThresholds);
+    expect(xml).toContain('<Ramp Duration="300" PowerLow="0.90" PowerHigh="1.00"/>');
+  });
+
+  it("writes a range as its midpoint, keeping a warmup range as a warmup", () => {
+    const xml = buildZwo("R", "bike", [leaf({ ...spread, target_style: "range" }), leaf({ ...spread, kind: "warmup", target_style: "range" })], emptyThresholds);
+    expect(xml).toContain('<SteadyState Duration="300" PowerLow="0.95" PowerHigh="0.95"/>');
+    expect(xml).toContain('<Warmup Duration="300" PowerLow="0.95" PowerHigh="0.95"/>');
   });
 });
