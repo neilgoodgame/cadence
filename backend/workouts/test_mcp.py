@@ -147,7 +147,9 @@ class TargetStyleMCPTests(TestCase):
     def test_create_workout_rejects_a_target_style_that_is_not_an_exact_wire_value(self):
         for style in ("Ramp", "RAMP", " range ", "  "):
             with self.subTest(style=style), self.assertRaises(ValidationError):
-                self.tools.create_workout(name="Bad style", sport="bike", steps=[self._step(90, 100, target_style=style)])
+                self.tools.create_workout(
+                    name="Bad style", sport="bike", steps=[self._step(90, 100, target_style=style)]
+                )
 
     def test_replacing_steps_keeps_an_omitted_style_of_unchanged_steps(self):
         created = self.tools.create_workout(

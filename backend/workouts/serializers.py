@@ -107,9 +107,7 @@ def clean_step(step: dict[str, Any], remembered: dict[StyleKey, str]) -> dict[st
     return _clean_leaf(step, remembered)
 
 
-def clean_step_tree(
-    steps: list[dict[str, Any]], remembered: dict[StyleKey, str] | None = None
-) -> list[dict[str, Any]]:
+def clean_step_tree(steps: list[dict[str, Any]], remembered: dict[StyleKey, str] | None = None) -> list[dict[str, Any]]:
     """Validate and normalize a client-submitted nested step tree into the
     shape `_create_steps`/`compute_duration_and_tss` expect. Raises
     `rest_framework.exceptions.ValidationError` (caught by DRF's default
