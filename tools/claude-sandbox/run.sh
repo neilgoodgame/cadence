@@ -73,7 +73,8 @@ case "${1:-}" in
   --reset)
     # The compose file requires SANDBOX_WORKDIR even for `down`; nothing is
     # mounted by `down`, so any value will do.
-    SANDBOX_WORKDIR=/dev/null compose down -v --remove-orphans
+    SANDBOX_WORKDIR=/dev/null SANDBOX_ENV_FILE=/dev/null SANDBOX_SETTINGS=/dev/null \
+      compose down -v --remove-orphans
     exit 0
     ;;
   --shell)
@@ -91,6 +92,24 @@ esac
 
 command -v openssl >/dev/null || die "openssl is required to generate the copy's JWT keys"
 
+# --- Model endpoint: the same configuration as the claude-local shell function
+# (~/.claude-mtplx.zsh), with the same MTPLX_* overrides. The one difference is
+# the address: inside the container 127.0.0.1 is the container itself, so the
+# endpoint is reached as host.docker.internal instead.
+MTPLX_HOST="${MTPLX_HOST:-127.0.0.1}"
+MTPLX_PORT="${MTPLX_PORT:-8000}"
+MTPLX_SETTINGS="${MTPLX_SETTINGS:-$HOME/.mtplx/clients/claude-code/settings.json}"
+HOST_BASE="http://$MTPLX_HOST:$MTPLX_PORT"
+[[ -f "$MTPLX_SETTINGS" ]] || die "no MTPLX client settings at $MTPLX_SETTINGS"
+curl -sf -m 2 "$HOST_BASE/v1/models" >/dev/null 2>&1 \
+  || die "MTPLX is not answering on $HOST_BASE - start it first (running claude-local once does that)"
+MODEL="${MTPLX_MODEL:-$(curl -s -m 5 "$HOST_BASE/v1/models" \
+  | python3 -c 'import sys,json; print(json.load(sys.stdin)["data"][0]["id"])' 2>/dev/null)}"
+[[ -n "$MODEL" ]] || die "could not determine the model id from $HOST_BASE/v1/models"
+# Same Claude Code version as on the host, so behaviour matches claude-local.
+CLAUDE_VERSION="$(claude --version 2>/dev/null | awk '{print $1}')"
+CLAUDE_VERSION="${CLAUDE_VERSION:-latest}"
+
 mkdir -p "$SANDBOX_HOME"
 RUN_DIR="$(mktemp -d "$SANDBOX_HOME/run-$(date +%Y%m%d-%H%M%S)-XXXX")"
 RUN_ID="$(basename "$RUN_DIR")"
@@ -98,6 +117,51 @@ COPY="$RUN_DIR/repo"
 BRANCH="sandbox/$RUN_ID"
 BASE_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 echo "$BASE_SHA" > "$RUN_DIR/base"
+
+# The env file and settings copy hold the MTPLX auth token: owner-only, and
+# deleted when this script exits. Neither is inside the repo copy.
+ENV_FILE="$RUN_DIR/claude.env"
+SETTINGS_FILE="$RUN_DIR/mtplx-settings.json"
+trap 'rm -f "$ENV_FILE" "$SETTINGS_FILE"' EXIT
+(
+  umask 077
+  python3 - "$MTPLX_SETTINGS" "$ENV_FILE" "$SETTINGS_FILE" "$MODEL" \
+    "http://host.docker.internal:$MTPLX_PORT" <<'PY'
+import json, os, sys
+settings_in, env_out, settings_out, model, base = sys.argv[1:6]
+settings = json.load(open(settings_in))
+token = settings.get("env", {}).get("ANTHROPIC_AUTH_TOKEN")
+if not token:
+    sys.exit("run.sh: no ANTHROPIC_AUTH_TOKEN in " + settings_in)
+# The process environment claude-local sets (it also unsets ANTHROPIC_API_KEY,
+# CLAUDE_CODE_OAUTH_TOKEN and the Bedrock/Vertex switches, none of which the
+# container has).
+env = {
+    "ANTHROPIC_AUTH_TOKEN": token,
+    "ANTHROPIC_BASE_URL": base,
+    "ANTHROPIC_MODEL": model,
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
+    "CLAUDE_CODE_SUBAGENT_MODEL": model,
+    "API_TIMEOUT_MS": "3000000",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS": os.environ.get("MTPLX_CONTEXT", "131072"),
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS": os.environ.get("MTPLX_MAX_OUTPUT", "65536"),
+    "ENABLE_TOOL_SEARCH": "true",
+    "CLAUDE_CODE_EFFORT_LEVEL": os.environ.get("MTPLX_EFFORT", "medium"),
+}
+with open(env_out, "w") as f:
+    for k, v in env.items():
+        f.write(f"{k}={v}\n")
+# The same --settings file claude-local passes, with only the base URL changed.
+if "ANTHROPIC_BASE_URL" in settings.get("env", {}):
+    settings["env"]["ANTHROPIC_BASE_URL"] = base
+with open(settings_out, "w") as f:
+    json.dump(settings, f, indent=2)
+PY
+)
+export SANDBOX_ENV_FILE="$ENV_FILE" SANDBOX_SETTINGS="$SETTINGS_FILE"
 
 # 1. A fresh clone at the current commit, on its own branch. A clone (not a
 #    copy of .git) works from linked worktrees, leaves behind the real repo's
@@ -191,11 +255,12 @@ export SANDBOX_WORKDIR="$COPY"
 
 echo "Building the claude image and starting the DinD daemon (the first run"
 echo "pulls images and installs packages, so it needs the network and a few minutes)..."
-compose build claude
+compose build --build-arg "CLAUDE_CODE_VERSION=$CLAUDE_VERSION" claude
 compose up -d --wait dind
 
 cat <<EOF
 
+Model:    $MODEL via host.docker.internal:$MTPLX_PORT (Claude Code $CLAUDE_VERSION)
 Run id:   $RUN_ID
 Copy:     $COPY
 Branch:   $BRANCH (from ${BASE_SHA:0:12})
@@ -217,6 +282,9 @@ if [[ "$MODE" == shell ]]; then
 elif [[ "$MODE" == command ]]; then
   compose run --rm claude "$@"
 else
-  compose run --rm claude claude --permission-mode bypassPermissions \
-    --append-system-prompt "You are running in a disposable sandbox copy of the repo on branch $BRANCH. Commit your finished work to this branch (git add + git commit) before you stop: the user fetches the branch to review it, and uncommitted changes are not brought back."
+  # claude-local's flags (its --settings file and system-prompt addition),
+  # plus bypass mode and a note about committing work in the sandbox.
+  compose run --rm claude claude --settings /sandbox/mtplx-settings.json \
+    --permission-mode bypassPermissions \
+    --append-system-prompt "Your replies are shown in a terminal that draws Markdown but not LaTeX: write math as plain text with Unicode symbols (x², √2, ∑, ≤, →, ∂f/∂x), never with \$...\$, \\(...\\) or other LaTeX commands. When the user asks you not to search or not to use a tool, keep to that for the rest of the topic unless they say otherwise. You are running in a disposable sandbox copy of the repo on branch $BRANCH. Commit your finished work to this branch (git add + git commit) before you stop: the user fetches the branch to review it, and uncommitted changes are not brought back."
 fi

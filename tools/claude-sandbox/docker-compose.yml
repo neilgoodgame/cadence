@@ -47,28 +47,31 @@ services:
       # Testcontainers otherwise assumes the daemon is local and dials
       # localhost for service ports; the ports are published inside dind.
       TESTCONTAINERS_HOST_OVERRIDE: dind
-      # Claude Code's model endpoint + auth. Fill tools/claude-sandbox/.env
-      # (copy .env.example); add any further vars your MTPLX build reads.
       # IS_SANDBOX=1 lets bypassPermissions run as root in a container.
       IS_SANDBOX: "1"
-      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
-      ANTHROPIC_AUTH_TOKEN: ${ANTHROPIC_AUTH_TOKEN:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
-      ANTHROPIC_SMALL_FAST_MODEL: ${ANTHROPIC_SMALL_FAST_MODEL:-}
+      # Sandbox-only Claude Code state (onboarding, trust, history), kept in a
+      # volume so it survives between runs. The host's ~/.claude is never used.
+      CLAUDE_CONFIG_DIR: /claude-config
+    # Model endpoint, auth and limits: the same environment as the claude-local
+    # shell function, written per run by run.sh (it holds the MTPLX token).
+    env_file:
+      - ${SANDBOX_ENV_FILE:?SANDBOX_ENV_FILE is not set - launch this via run.sh}
     volumes:
       # Set by run.sh to a fresh per-run copy of the repo. Required, so a
       # bare `docker compose up` here fails loudly instead of running blind
       # (use `run.sh --reset` rather than a bare `down -v`).
       - ${SANDBOX_WORKDIR:?SANDBOX_WORKDIR is not set - launch this via run.sh}:/workspace
+      # claude-local's --settings file (MTPLX client settings), base URL
+      # rewritten to host.docker.internal by run.sh.
+      - ${SANDBOX_SETTINGS:?SANDBOX_SETTINGS is not set - launch this via run.sh}:/sandbox/mtplx-settings.json:ro
+      - claude-config:/claude-config
       # Dependency caches persisted across runs so run #2+ isn't re-downloading
       # the world. These hold only cache data, nothing from the real checkout.
       - claude-npm:/root/.npm
       - claude-gradle:/root/.gradle
       - claude-cache:/root/.cache
     working_dir: /workspace
-    # If the model endpoint runs on the Mac, point ANTHROPIC_BASE_URL at
-    # http://host.docker.internal:<port> (built into Docker Desktop).
+    # MTPLX runs on the Mac; the container reaches it as host.docker.internal.
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -77,3 +80,4 @@ volumes:
   claude-npm:
   claude-gradle:
   claude-cache:
+  claude-config:

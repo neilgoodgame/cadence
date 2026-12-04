@@ -23,7 +23,9 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get update && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g @anthropic-ai/claude-code
+# run.sh passes the host's version, so the sandbox behaves like claude-local.
+ARG CLAUDE_CODE_VERSION=latest
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
 
 # uv for the Django backend's test commands (backend/CLAUDE.md runs uv run pytest).
 RUN python3 -m pip install --no-cache-dir --break-system-packages uv

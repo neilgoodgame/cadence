@@ -14,12 +14,36 @@ or `rm -rf` can eat uncommitted work. This sandbox is the compensating barrier.
 ## Use
 
     cd tools/claude-sandbox
-    cp .env.example .env    # point ANTHROPIC_BASE_URL/TOKEN at your model endpoint
     bash run.sh             # Claude Code in bypass mode, in a fresh repo clone
     bash run.sh --shell     # poke around / build images instead
     bash run.sh bash -c 'cd backend_java && ./gradlew integrationTest'   # one command, then exit
 
 First run builds the image and pulls the dind image - give it several minutes.
+
+## Same setup as claude-local
+
+Claude starts with the same configuration as the `claude-local` shell function
+(`~/.claude-mtplx.zsh`), built fresh each run from the same sources:
+
+- the MTPLX client settings file (`~/.mtplx/clients/claude-code/settings.json`),
+  passed with `--settings` as `claude-local` does;
+- the same environment: model id from MTPLX's `/v1/models`, all model aliases
+  and the subagent model set to it, timeout, token limits, effort, tool search,
+  and nonessential traffic off;
+- the same `--append-system-prompt` text, plus a note to commit work to the
+  sandbox branch;
+- the same Claude Code version as on the host (`claude --version`).
+
+The `MTPLX_HOST`, `MTPLX_PORT`, `MTPLX_MODEL`, `MTPLX_CONTEXT`,
+`MTPLX_MAX_OUTPUT` and `MTPLX_EFFORT` overrides work as they do for
+`claude-local`; `MTPLX_SETTINGS` points at a different settings file.
+
+The differences: the endpoint is reached as `host.docker.internal` instead of
+`127.0.0.1`, permission mode is bypass, and the host's `~/.claude` is not used
+(Claude's own state lives in a sandbox-only volume). `run.sh` does not start
+MTPLX: run `claude-local` once, or start it yourself, first. The settings copy
+and env file that hold the MTPLX token are owner-only and deleted when `run.sh`
+exits.
 
 Each run gets a fresh clone under `~/.cache/cadence-claude-sandbox/run-<id>/repo`
 (override with `CLAUDE_SANDBOX_HOME`), on a branch `sandbox/run-<id>` started
