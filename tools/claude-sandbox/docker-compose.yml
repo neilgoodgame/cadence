@@ -1,0 +1,73 @@
+# Two services:
+# - dind: the throwaway Docker daemon (privileged). Claude Code's `docker
+#   compose up` and Testcontainers run HERE, not against the host daemon, so
+#   daemon-level damage stays inside a named volume in the Docker VM.
+# - claude: the Claude Code CLI container (unprivileged). /workspace is a
+#   per-run copy of the repo provided by run.sh via SANDBOX_WORKDIR; nothing
+#   from the real checkout or home dir is mounted.
+#
+# Full egress is left open on purpose (no network isolation claimed): gradle
+# and uv need to resolve dependencies, DinD needs to pull images, and the
+# model endpoint has to be reachable. See README.md for the honesty notes.
+
+name: claude-sandbox
+
+services:
+  dind:
+    image: docker:28-dind
+    privileged: true
+    environment:
+      # Plaintext 2375 on the internal compose network only - no ports are
+      # published to the host, so nothing outside this project can reach it.
+      DOCKER_TLS_CERTDIR: ""
+    volumes:
+      # Warm image cache across runs; delete via `docker volume rm
+      # claude-sandbox_dind-storage` to reset.
+      - dind-storage:/var/lib/docker
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  claude:
+    build: .
+    depends_on:
+      dind:
+        condition: service_healthy
+    environment:
+      # Docker CLI + Testcontainers in this container talk to the DinD daemon.
+      DOCKER_HOST: tcp://dind:2375
+      # Testcontainers otherwise assumes the daemon is local and dials
+      # localhost for service ports; the ports are published inside dind.
+      TESTCONTAINERS_HOST_OVERRIDE: dind
+      # Claude Code's model endpoint + auth. Fill tools/claude-sandbox/.env
+      # (copy .env.example); add any further vars your MTPLX build reads.
+      # IS_SANDBOX=1 lets bypassPermissions run as root in a container.
+      IS_SANDBOX: "1"
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+      ANTHROPIC_AUTH_TOKEN: ${ANTHROPIC_AUTH_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+      ANTHROPIC_SMALL_FAST_MODEL: ${ANTHROPIC_SMALL_FAST_MODEL:-}
+    volumes:
+      # Set by run.sh to a fresh per-run copy of the repo. Required, so a
+      # bare `docker compose up` here fails loudly instead of running blind.
+      - ${SANDBOX_WORKDIR:?SANDBOX_WORKDIR is not set - launch this via run.sh}:/workspace
+      # Dependency caches persisted across runs so run #2+ isn't re-downloading
+      # the world. These hold only cache data, nothing from the real checkout.
+      - claude-npm:/root/.npm
+      - claude-gradle:/root/.gradle
+      - claude-cache:/root/.cache
+    working_dir: /workspace
+    # If the model endpoint runs on the Mac, point ANTHROPIC_BASE_URL at
+    # http://host.docker.internal:<port> (built into Docker Desktop).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  dind-storage:
+  claude-npm:
+  claude-gradle:
+  claude-cache:
