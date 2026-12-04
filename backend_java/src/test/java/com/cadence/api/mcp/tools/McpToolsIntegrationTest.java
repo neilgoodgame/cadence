@@ -69,6 +69,7 @@ import com.cadence.api.sharing.UserRelationshipRepository;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.users.User;
 import com.cadence.api.users.UserRepository;
+import com.cadence.api.workouts.TargetStyle;
 import com.cadence.api.workouts.Workout;
 import com.cadence.api.workouts.WorkoutRepository;
 import com.cadence.api.workouts.WorkoutTag;
@@ -258,6 +259,25 @@ class McpToolsIntegrationTest extends IntegrationTest {
 			assertThatThrownBy(() -> workoutWriteTools.createWorkout("Bad style", "bike", steps, null))
 					.isInstanceOf(ValidationException.class);
 		}
+	}
+
+	@Test
+	void replacingStepsKeepsAnOmittedStyleOfUnchangedSteps() {
+		User athlete = saveAthlete("mcp-update-workout-style@example.cc");
+		authAs(athlete.getId(), "workouts:write", "activities:read");
+		WorkoutResponse created = workoutWriteTools.createWorkout("Ramps", "bike",
+				List.of(styleStep(90, 100, "ramp"), styleStep(60, 70, null)), null);
+
+		workoutWriteTools.updateWorkout(created.id(), null,
+				List.of(styleStep(60, 70, null), styleStep(90, 100, null), styleStep(90, 105, null)), null);
+
+		assertThat(workoutReadTools.getWorkout(created.id()).steps())
+				.extracting(step -> step.targetStyle())
+				.containsExactly(TargetStyle.RANGE, TargetStyle.RAMP, TargetStyle.RANGE);
+	}
+
+	private static McpWorkoutStepInput styleStep(double low, double high, String style) {
+		return new McpWorkoutStepInput("block", "time", 60, null, "power", low, high, null, null, null, style);
 	}
 
 	@Test

@@ -93,7 +93,8 @@ public class WorkoutWriteTools {
 
 	@McpTool(name = "update_workout", description = "Rename or re-author an existing saved workout. "
 			+ "Only the fields you pass are changed - omit a field to leave it as-is. Passing steps "
-			+ "replaces the entire step tree (same shape as create_workout's steps argument); duration "
+			+ "replaces the entire step tree (same shape as create_workout's steps argument, except that "
+			+ "an omitted target_style keeps the stored one on a step whose kind and targets are unchanged); duration "
 			+ "and TSS are recomputed from it. Pass folderId=\"\" to clear the folder (omit folderId "
 			+ "entirely to leave it untouched). Tags are managed separately - see tag_workout/"
 			+ "untag_workout. The workout's sport cannot be changed after creation - delete "

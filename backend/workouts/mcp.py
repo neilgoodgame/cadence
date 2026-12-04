@@ -134,7 +134,8 @@ class WorkoutMCPTools(ScopedMCPToolset):
         %-of-threshold range on a 0-100 scale, e.g. 65 for 65% of threshold (NOT 0.65) - equal
         values for a flat target. When they differ, set target_style to "ramp" (start at
         target_low, finish at target_high) or "range" (hold anywhere between them); omitted, it
-        is ramp for warmup/cool or descending values, otherwise range. distance takes a unit suffix - e.g. "400m", "5km", "3.1mi" -
+        is ramp for warmup/cool or descending values, otherwise range (update_workout first keeps
+        the stored style of a step whose kind and targets are unchanged). distance takes a unit suffix - e.g. "400m", "5km", "3.1mi" -
         the unit is required."""
         self._require_scope(WORKOUTS_WRITE)
         athlete_id = self._effective_athlete_id()

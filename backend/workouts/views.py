@@ -27,6 +27,7 @@ from .serializers import (
     WorkoutSerializer,
     WorkoutUpdateSerializer,
     clean_step_tree,
+    remembered_target_styles,
 )
 from .tasks import run_workout_match_scan_task
 
@@ -87,7 +88,7 @@ def _create_steps(workout: Workout, steps_data: list[dict[str, Any]], parent: Wo
 
 
 def _replace_steps(workout: Workout, steps_data: list[dict[str, Any]]) -> None:
-    cleaned = clean_step_tree(steps_data)
+    cleaned = clean_step_tree(steps_data, remembered_target_styles(workout.steps.all()))
     workout.steps.all().delete()
     _create_steps(workout, cleaned)
     zone_type = "bike_power" if workout.sport == "bike" else "run_power"

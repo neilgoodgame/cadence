@@ -327,8 +327,10 @@ function LeafDrawer({
                 key={label}
                 type="button"
                 aria-pressed={style === value}
-                // A descending pair can only be a ramp.
-                disabled={value === "range" && (step.target_low ?? 0) > (step.target_high ?? 0)}
+                // Range/Ramp need a low value to spread from; a descending pair can only be a ramp.
+                disabled={
+                  value !== null && (step.target_low == null || (value === "range" && step.target_low > (step.target_high ?? 0)))
+                }
                 onClick={() => setTargetShape(value)}
                 style={{
                   padding: "5px 12px",
