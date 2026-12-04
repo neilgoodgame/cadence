@@ -250,6 +250,33 @@ class StreamFlagServiceIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void primaryAsReferenceIsRejectedForReferenceFreeKinds() {
+		User athlete = newAthlete("java-flags-primary-ref@example.cc");
+		Activity target = newActivity(athlete, "Target", "Epix");
+
+		assertThatThrownBy(
+				() -> streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.CADENCE_LOCK, "primary"))
+				.isInstanceOf(ValidationException.class);
+	}
+
+	@Test
+	void recentPoolIsTenEvenWhenTheTargetsPrimaryIsInTheWindow() {
+		User athlete = newAthlete("java-flags-pool@example.cc");
+		List<Activity> earlier = new java.util.ArrayList<>();
+		for (int daysBefore = 1; daysBefore <= 12; daysBefore++) {
+			earlier.add(newActivityAt(athlete, "Earlier", START.minus(java.time.Duration.ofDays(daysBefore))));
+		}
+		Activity target = newActivity(athlete, "Target", "Epix");
+
+		for (String excludedId : new String[] { target.getId(), earlier.get(0).getId() }) {
+			assertThat(activityRepository
+					.findTop10ByAthleteIdAndSportAndStartDateGreaterThanEqualAndStartDateLessThanAndPrimaryActivityIsNullAndIdNotOrderByStartDateDesc(
+							athlete.getId(), target.getSport(), START.minus(java.time.Duration.ofDays(30)), START, excludedId))
+					.hasSize(10).extracting(Activity::getId).doesNotContain(excludedId);
+		}
+	}
+
+	@Test
 	void cadenceLockIsSkippedForARide() {
 		User athlete = newAthlete("java-flags-bike-lock@example.cc");
 		Activity target = newActivity(athlete, "Target", "Edge 530");

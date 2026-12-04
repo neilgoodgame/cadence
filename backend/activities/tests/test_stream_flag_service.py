@@ -80,6 +80,27 @@ class StreamFlagServiceTests(TestCase):
         with self.assertRaises(ValidationError):
             stream_flag_service.detect_stream_flags(target.id, "distance_km", "contact_loss", None)
 
+    def test_primary_as_reference_is_rejected_for_reference_free_kinds(self):
+        athlete = self._athlete("flags-primary-ref@example.cc")
+        target = self._activity(athlete, "Epix", name="Target")
+
+        with self.assertRaises(ValidationError):
+            stream_flag_service.detect_stream_flags(target.id, "heartrate", "cadence_lock", "primary")
+
+    def test_recent_pool_is_ten_even_when_the_targets_primary_is_in_the_window(self):
+        athlete = self._athlete("flags-pool@example.cc")
+        earlier = []
+        for days_before in range(1, 13):
+            activity = _make_activity(athlete, sport="run", start_date=self.start - timedelta(days=days_before))
+            self._add_records_with(activity, 1, heartrate=lambda t: 140, power=lambda t: 200)
+            earlier.append(activity)
+        target = self._activity(athlete, "Epix", name="Target")
+
+        self.assertEqual(len(stream_flag_service._recent_series(target)), 10)
+        target.primary_activity = earlier[0]
+        target.save()
+        self.assertEqual(len(stream_flag_service._recent_series(target)), 10)
+
     def test_cadence_lock_is_skipped_for_a_ride(self):
         athlete = self._athlete("flags-bike-lock@example.cc")
         target = _make_activity(athlete, sport="bike", start_date=self.start, moving_time=600)

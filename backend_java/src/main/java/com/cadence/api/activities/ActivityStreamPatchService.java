@@ -221,6 +221,11 @@ public class ActivityStreamPatchService {
 				.orElseThrow(() -> new NotFoundException("No such source stream for this activity/field."));
 
 		ResolvedSegments resolved = resolveSegments(activityId, field, explicitSegments, kind, reference);
+		if (resolved.segments().isEmpty() && !preview) {
+			// Nothing to patch: an empty row would be inert but "active", making a plain undo ambiguous.
+			return new StreamPatchResult(null, field, fromSourceId, resolved.detectedKind(), List.of(),
+					new FieldRewriteCounts(0, 0, 0, 0));
+		}
 		acquirePatchLock(activityId, field);
 		rejectOverlap(activityId, field, resolved.segments());
 

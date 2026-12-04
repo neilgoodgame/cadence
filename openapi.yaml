@@ -1355,7 +1355,8 @@ paths:
         kind=all: every kind that applies to field, merged into one list. A spike within
         spike_adjacent_s of a cadence_lock or hr_model segment widens that segment instead of
         being listed on its own.
-        cadence_lock, hr_model and spike need no reference. With a reference, a segment it
+        cadence_lock, hr_model and spike need no reference. reference="primary" is rejected (400)
+        for every kind except contact_loss. With a reference, a segment it
         disagrees with (for heartrate, by a median of more than 15 bpm) is reference_confirmed=true and a segment it agrees with is dropped;
         callers must not present an unconfirmed segment the same as a confirmed one.
       parameters:
@@ -6841,7 +6842,7 @@ components:
       properties:
         patch_id:
           type: [string, "null"]
-          description: Null when the request was a preview - nothing was created.
+          description: Null when nothing was created - a preview, or no segments to patch.
         field:
           type: string
         from_source:

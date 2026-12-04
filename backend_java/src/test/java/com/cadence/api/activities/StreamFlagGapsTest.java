@@ -85,6 +85,16 @@ class StreamFlagGapsTest {
 	}
 
 	@Test
+	void hrOnsetWindowIsCountedFromActivityStartNotTheFirstHrSample() {
+		Map<Integer, Integer> hr = new HashMap<>();
+		for (int t = 200; t < 420; t++) {
+			hr.put(t, t < 260 ? 170 : 130); // HR picked up late
+		}
+
+		assertThat(runs(hr, HrPowerModel.DEFAULT_MAX_GAP_S)).containsExactly(List.of(200, 259));
+	}
+
+	@Test
 	void unconfirmedSpikeWideningAConfirmedSegmentUnconfirmsIt() {
 		FlagSegment confirmed = new FlagSegment(10, 50, true, List.of("cadence_lock"), 2);
 

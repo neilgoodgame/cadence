@@ -123,8 +123,11 @@ def _trusted_samples(
     """(t, hr, P~) for every second the fit may use."""
     if not hr:
         return []
-    onset_end = min(hr) + ONSET_EXCLUDE_S
-    return [(t, float(hr[t]), smoothed[t]) for t in sorted(hr) if t >= onset_end and t not in exclude and t in smoothed]
+    return [
+        (t, float(hr[t]), smoothed[t])
+        for t in sorted(hr)
+        if t >= ONSET_EXCLUDE_S and t not in exclude and t in smoothed
+    ]
 
 
 def _fit(samples: list[tuple[int, float, float]]) -> tuple[float, float, float] | None:
@@ -219,8 +222,7 @@ def detect_model_residuals(
     """Flags stretches where |HR - predicted| exceeds residual_bpm: flagged seconds separated by up
     to max_gap_s are bridged first, then runs shorter than min_duration_s are dropped."""
     smoothed = smooth_power(power, model.tau_s)
-    onset_end = min(hr, default=0) + ONSET_EXCLUDE_S
-    residuals = {t: hr[t] - model.predict(smoothed[t], t) for t in hr if t >= onset_end and t in smoothed}
+    residuals = {t: hr[t] - model.predict(smoothed[t], t) for t in hr if t >= ONSET_EXCLUDE_S and t in smoothed}
     flagged = [t for t, r in residuals.items() if abs(r) > residual_bpm]
     bridged = merge_close_runs(runs_from_seconds(flagged), max_gap_s)
     runs = []

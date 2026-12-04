@@ -206,6 +206,11 @@ public class ActivityStreamFlagService {
 	@Transactional(readOnly = true)
 	public StreamFlagsResult detectStreamFlags(String activityId, String field, Kind kind, String reference,
 			FlagParams params) {
+		if (ActivitySourceService.PRIMARY_SOURCE_REF.equals(reference) && kind != Kind.CONTACT_LOSS) {
+			// A stream compared with itself always agrees, which would drop every segment.
+			throw new ValidationException("kind=" + kind.wireValue() + " needs a reference other than 'primary'.",
+					"reference");
+		}
 		Activity activity = activityRepository.findById(activityId)
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		Streams streams = new Streams(activity, reference);
@@ -341,13 +346,13 @@ public class ActivityStreamFlagService {
 
 	private List<HrPowerModel.Series> recentSeries(Activity activity) {
 		List<HrPowerModel.Series> series = new ArrayList<>();
+		// A duplicate target's own primary is the same session, so it must not count - excluded in the
+		// query so the limit of 10 applies afterwards. Otherwise this just names the target itself.
+		String excludedId = activity.getPrimaryActivity() != null ? activity.getPrimaryActivity().getId() : activity.getId();
 		for (Activity other : activityRepository
-				.findTop10ByAthleteIdAndSportAndStartDateGreaterThanEqualAndStartDateLessThanAndPrimaryActivityIsNullOrderByStartDateDesc(
+				.findTop10ByAthleteIdAndSportAndStartDateGreaterThanEqualAndStartDateLessThanAndPrimaryActivityIsNullAndIdNotOrderByStartDateDesc(
 						activity.getAthlete().getId(), activity.getSport(), activity.getStartDate().minus(RECENT_WINDOW),
-						activity.getStartDate())) {
-			if (activity.getPrimaryActivity() != null && other.getId().equals(activity.getPrimaryActivity().getId())) {
-				continue;
-			}
+						activity.getStartDate(), excludedId)) {
 			Map<Integer, Integer> hr = activitySourceService.loadFieldSeries(other, "heartrate",
 					ActivitySourceService.PRIMARY_SOURCE_REF);
 			Map<Integer, Integer> power = activitySourceService.loadFieldSeries(other, "power",

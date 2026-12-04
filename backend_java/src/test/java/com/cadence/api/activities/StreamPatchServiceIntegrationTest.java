@@ -148,14 +148,12 @@ class StreamPatchServiceIntegrationTest extends IntegrationTest {
 		ActivitySourceService.AttachResult attach = sourceService.attachStream(target.getId(), source.getId(),
 				"heartrate", 0, false, "strap");
 
-		try {
-			streamPatchService.patchStream(target.getId(), "heartrate", attach.sourceId(), null,
-					ActivityStreamFlagService.Kind.CADENCE_LOCK, attach.sourceId(), true);
-			throw new AssertionError("Expected a preview to throw StreamPatchPreviewRollbackSignal.");
-		}
-		catch (StreamPatchPreviewRollbackSignal signal) {
-			assertThat(signal.result().segments()).isEmpty();
-		}
+		StreamPatchResult result = streamPatchService.patchStream(target.getId(), "heartrate", attach.sourceId(), null,
+				ActivityStreamFlagService.Kind.CADENCE_LOCK, attach.sourceId(), false);
+
+		assertThat(result.segments()).isEmpty();
+		assertThat(result.patchId()).isNull();
+		assertThat(streamPatchRepository.findByActivityId(target.getId())).isEmpty();
 	}
 
 	@Test

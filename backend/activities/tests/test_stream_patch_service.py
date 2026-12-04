@@ -181,10 +181,11 @@ class StreamPatchServiceTests(TestCase):
             segments="flagged",
             kind="cadence_lock",
             reference=attach.source_id,
-            preview=True,
+            preview=False,
         )
 
-        self.assertEqual(result.segments, [])
+        self.assertEqual((result.segments, result.patch_id), ([], None))
+        self.assertEqual(StreamPatch.objects.count(), 0)
 
     def test_flagged_cadence_lock_segments_are_still_capped(self):
         """Code review finding: segments="flagged" skipped the sanity cap entirely on the theory

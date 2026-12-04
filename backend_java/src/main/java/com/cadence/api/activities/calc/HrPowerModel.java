@@ -170,9 +170,8 @@ public final class HrPowerModel {
 			return samples;
 		}
 		TreeSet<Integer> ts = new TreeSet<>(hr.keySet());
-		int onsetEnd = ts.first() + ONSET_EXCLUDE_S;
 		for (int t : ts) {
-			if (t >= onsetEnd && !exclude.contains(t) && smoothed.containsKey(t)) {
+			if (t >= ONSET_EXCLUDE_S && !exclude.contains(t) && smoothed.containsKey(t)) {
 				samples.add(new Sample(t, hr.get(t), smoothed.get(t)));
 			}
 		}
@@ -285,10 +284,9 @@ public final class HrPowerModel {
 		Map<Integer, Double> smoothed = smoothPower(power, model.tauS());
 		Map<Integer, Double> residuals = new HashMap<>();
 		List<Integer> flagged = new ArrayList<>();
-		int onsetEnd = hr.keySet().stream().mapToInt(Integer::intValue).min().orElse(0) + ONSET_EXCLUDE_S;
 		for (Map.Entry<Integer, Integer> entry : hr.entrySet()) {
 			Double p = smoothed.get(entry.getKey());
-			if (p == null || entry.getKey() < onsetEnd) {
+			if (p == null || entry.getKey() < ONSET_EXCLUDE_S) {
 				continue;
 			}
 			double residual = entry.getValue() - model.predict(p, entry.getKey());

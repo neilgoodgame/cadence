@@ -52,6 +52,12 @@ def test_model_ignores_the_hr_onset_window():
     assert detect_model_residuals(hr, _power(), _FLAT_MODEL) == []
 
 
+def test_hr_onset_window_is_counted_from_activity_start_not_the_first_hr_sample():
+    hr = {t: (170 if t < 260 else 130) for t in range(200, 420)}  # HR picked up late
+
+    assert [(r.start_t, r.end_t) for r in detect_model_residuals(hr, _power(), _FLAT_MODEL)] == [(200, 259)]
+
+
 def test_unconfirmed_spike_widening_a_confirmed_segment_unconfirms_it():
     confirmed = FlagSegment(10, 50, True, ("cadence_lock",), 2)
 

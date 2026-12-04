@@ -135,6 +135,11 @@ def patch_stream(
 
     resolved_segments, detected_kind = _resolve_segments(activity_id, field, segments, kind, reference)
 
+    if not resolved_segments and not preview:
+        # Nothing to patch: an empty row would be inert but "active", making a plain undo ambiguous.
+        counts = FieldRewriteCounts(copied=0, kept_original=0, nulled=0, dropouts_nulled=0)
+        return StreamPatchResult(None, field, from_source, detected_kind, [], counts)
+
     target_rows = list(activity.records.only("t", field))
     target_values = {row.t: getattr(row, field) for row in target_rows}
     source_values = {source_stream.t0 + i: v for i, v in enumerate(source_stream.values)}

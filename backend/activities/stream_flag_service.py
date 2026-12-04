@@ -393,6 +393,9 @@ def detect_stream_flags(
     if kind not in KINDS:
         raise ValidationError({"kind": f"kind must be one of {', '.join(KINDS)}."})
     flag_params = params if isinstance(params, FlagParams) else build_params(params)
+    if reference == PRIMARY_SOURCE_REF and kind != "contact_loss":
+        # A stream compared with itself always agrees, which would drop every segment.
+        raise ValidationError({"reference": f"kind={kind} needs a reference other than 'primary'."})
     activity = get_object_or_404(Activity, pk=activity_id)
     streams = _Streams(activity, reference)
     model = None
