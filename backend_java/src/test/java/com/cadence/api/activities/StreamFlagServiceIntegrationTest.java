@@ -46,7 +46,7 @@ class StreamFlagServiceIntegrationTest extends IntegrationTest {
 	private Activity newActivity(User athlete, String name, String device) {
 		Activity activity = new Activity();
 		activity.setAthlete(athlete);
-		activity.setSport(Sport.BIKE);
+		activity.setSport(Sport.RUN);
 		activity.setName(name);
 		activity.setDevice(device);
 		activity.setStartDate(START);
@@ -247,6 +247,25 @@ class StreamFlagServiceIntegrationTest extends IntegrationTest {
 
 		assertThat(streamFlagService.detectStreamFlags(target.getId(), "heartrate", Kind.SPIKE, null).segments())
 				.containsExactly(new FlagSegment(60, 60, false, List.of("spike"), null));
+	}
+
+	@Test
+	void cadenceLockIsSkippedForARide() {
+		User athlete = newAthlete("java-flags-bike-lock@example.cc");
+		Activity target = newActivity(athlete, "Target", "Edge 530");
+		target.setSport(Sport.BIKE);
+		activityRepository.save(target);
+		addRecordsWith(target, 90, (record, t) -> {
+			record.setHeartrate(160);
+			record.setCadence(80);
+		});
+
+		for (Kind kind : new Kind[] { Kind.CADENCE_LOCK, Kind.ALL }) {
+			StreamFlagsResult result = streamFlagService.detectStreamFlags(target.getId(), "heartrate", kind, null);
+
+			assertThat(result.segments()).isEmpty();
+			assertThat(result.skipped()).contains("cadence_lock");
+		}
 	}
 
 	@Test

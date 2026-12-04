@@ -14,6 +14,7 @@ backend_java's activities/calc/HrPowerModel - keep the two in sync."""
 
 import math
 from dataclasses import dataclass
+from statistics import median
 
 from .flag_runs import merge_close_runs, runs_from_seconds
 
@@ -21,7 +22,7 @@ DEFAULT_TAU_S = 45
 DEFAULT_RESIDUAL_BPM = 15.0
 DEFAULT_MIN_DURATION_S = 30
 # HR lags power at the start of an activity by more than P~ alone models, so the opening seconds
-# are left out of the fit (still checked by detection).
+# are left out of both the fit and detection.
 ONSET_EXCLUDE_S = 120
 # A fit is trusted for detection when it has this many trusted seconds and predicts them to within
 # MAX_RMSE_FRACTION x residual_bpm. RMSE, not R2: a steady run has little HR variance to explain,
@@ -194,7 +195,8 @@ def fit_pooled(
     intercepts = [sum(h - b * p - c * t / 60.0 for t, h, p in samples) / len(samples) for samples in groups]
     target_samples = _trusted_samples(target_hr, smooth_power(target_power, tau_s), target_exclude)
     if len(target_samples) >= _MIN_TARGET_INTERCEPT_SAMPLES:
-        a = sum(h - b * p - c * t / 60.0 for t, h, p in target_samples) / len(target_samples)
+        # Median, not mean: a long bad stretch no other detector caught must not drag the baseline.
+        a = median(h - b * p - c * t / 60.0 for t, h, p in target_samples)
     else:
         a = sum(intercepts) / len(intercepts)
 
@@ -217,7 +219,8 @@ def detect_model_residuals(
     """Flags stretches where |HR - predicted| exceeds residual_bpm: flagged seconds separated by up
     to max_gap_s are bridged first, then runs shorter than min_duration_s are dropped."""
     smoothed = smooth_power(power, model.tau_s)
-    residuals = {t: hr[t] - model.predict(smoothed[t], t) for t in hr if t in smoothed}
+    onset_end = min(hr, default=0) + ONSET_EXCLUDE_S
+    residuals = {t: hr[t] - model.predict(smoothed[t], t) for t in hr if t >= onset_end and t in smoothed}
     flagged = [t for t, r in residuals.items() if abs(r) > residual_bpm]
     bridged = merge_close_runs(runs_from_seconds(flagged), max_gap_s)
     runs = []

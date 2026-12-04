@@ -45,16 +45,19 @@ _KIND_ORDER = ("contact_loss", "cadence_lock", "hr_model", "spike")
 
 # Reference rule for the reference-free kinds: the reference must cover at least this share of a
 # segment to say anything, and "disagrees" means a median |primary - reference| above
-# _REFERENCE_HR_FACTOR x tolerance_bpm (heartrate) or _REFERENCE_POWER_RATIO x the reference's own
+# _REFERENCE_HR_DISAGREEMENT_BPM (heartrate) or _REFERENCE_POWER_RATIO x the reference's own
 # median (power).
 _REFERENCE_MIN_COVERAGE = 0.5
-_REFERENCE_HR_FACTOR = 3.0
+_REFERENCE_HR_DISAGREEMENT_BPM = 15.0
 _REFERENCE_POWER_RATIO = 0.25
 
 # Pooled-fit fallback for hr_model: the athlete's same-sport activities in this window before the
 # target, at most this many.
 _RECENT_WINDOW = timedelta(days=30)
 _RECENT_MAX_ACTIVITIES = 10
+
+# Step-rate lock only means anything on foot: on a bike, HR near 2 x crank cadence is ordinary.
+_FOOT_SPORTS = ("run", "walk")
 
 # kind="all": a spike within this many seconds of (or overlapping) a cadence_lock or hr_model
 # segment is the edge of that artefact - the lock's release step, or the jump as it engages - so it
@@ -189,9 +192,7 @@ def _require_field(kind: str, field: str, allowed: tuple[str, ...]) -> None:
         raise ValidationError({"field": f"kind={kind} only supports field={quoted}."})
 
 
-def _apply_reference(
-    segments: list[FlagSegment], streams: _Streams, field: str, params: FlagParams
-) -> list[FlagSegment]:
+def _apply_reference(segments: list[FlagSegment], streams: _Streams, field: str) -> list[FlagSegment]:
     reference = streams.reference(field)
     if reference is None:
         return segments
@@ -204,7 +205,7 @@ def _apply_reference(
             continue
         difference = median(abs(primary[t] - reference[t]) for t in ts)
         if field == "heartrate":
-            threshold = _REFERENCE_HR_FACTOR * params.tolerance_bpm
+            threshold = _REFERENCE_HR_DISAGREEMENT_BPM
         else:
             threshold = _REFERENCE_POWER_RATIO * median(reference[t] for t in ts)
         if difference > threshold:
@@ -215,6 +216,8 @@ def _apply_reference(
 
 def _cadence_lock_segments(streams: _Streams, field: str, params: FlagParams) -> list[FlagSegment]:
     _require_field("cadence_lock", field, ("heartrate",))
+    if streams.activity.sport not in _FOOT_SPORTS:
+        return []
     runs = detect_cadence_lock(
         streams.primary("heartrate"),
         streams.primary("cadence"),
@@ -223,7 +226,7 @@ def _cadence_lock_segments(streams: _Streams, field: str, params: FlagParams) ->
         params.lock_max_gap_s,
     )
     segments = [FlagSegment(r.start_t, r.end_t, False, ("cadence_lock",), r.multiplier) for r in runs]
-    return _apply_reference(segments, streams, "heartrate", params)
+    return _apply_reference(segments, streams, "heartrate")
 
 
 def _threshold_power(activity: Activity) -> float | None:
@@ -245,16 +248,21 @@ def _spike_segments(streams: _Streams, field: str, params: FlagParams) -> list[F
         max_rate_bpm_per_s=params.max_rate_bpm_per_s,
     )
     segments = [FlagSegment(r.start_t, r.end_t, False, ("spike",)) for r in runs]
-    return _apply_reference(segments, streams, field, params)
+    return _apply_reference(segments, streams, field)
 
 
 def _recent_series(activity: Activity) -> list[tuple[dict[int, int], dict[int, int]]]:
-    recent = Activity.objects.filter(
-        athlete_id=activity.athlete_id,
-        sport=activity.sport,
-        start_date__gte=activity.start_date - _RECENT_WINDOW,
-        start_date__lt=activity.start_date,
-    ).order_by("-start_date")[:_RECENT_MAX_ACTIVITIES]
+    recent = (
+        Activity.objects.filter(
+            athlete_id=activity.athlete_id,
+            sport=activity.sport,
+            start_date__gte=activity.start_date - _RECENT_WINDOW,
+            start_date__lt=activity.start_date,
+            primary_activity__isnull=True,
+        )
+        .exclude(pk=activity.primary_activity_id)
+        .order_by("-start_date")[:_RECENT_MAX_ACTIVITIES]
+    )
     series = []
     for other in recent:
         hr = load_field_series(other, "heartrate", PRIMARY_SOURCE_REF)
@@ -295,7 +303,7 @@ def _hr_model_segments(streams: _Streams, field: str, params: FlagParams) -> tup
         params.model_max_gap_s,
     )
     segments = [FlagSegment(r.start_t, r.end_t, False, ("hr_model",)) for r in runs]
-    return _apply_reference(segments, streams, "heartrate", params), model
+    return _apply_reference(segments, streams, "heartrate"), model
 
 
 def merge_segments(segments: list[FlagSegment]) -> list[FlagSegment]:
@@ -338,7 +346,10 @@ def _absorb_adjacent_spikes(
         widened[best] = FlagSegment(
             min(seg.start_t, spike.start_t),
             max(seg.end_t, spike.end_t),
-            seg.reference_confirmed,
+            # Widening with an unconfirmed spike leaves the whole segment unconfirmed; a spike
+            # already inside the segment adds nothing to it.
+            seg.reference_confirmed
+            and (spike.reference_confirmed or (seg.start_t <= spike.start_t and spike.end_t <= seg.end_t)),
             seg.kinds,
             seg.multiplier,
         )
@@ -352,7 +363,10 @@ def _all_segments(streams: _Streams, field: str, params: FlagParams) -> tuple[li
     model = None
     skipped: list[str] = []
     if field == "heartrate":
-        long_segments += _cadence_lock_segments(streams, field, params)
+        if streams.activity.sport in _FOOT_SPORTS:
+            long_segments += _cadence_lock_segments(streams, field, params)
+        else:
+            skipped.append("cadence_lock")
         if streams.primary("power"):
             model_segments, model = _hr_model_segments(streams, field, params)
             long_segments += model_segments
@@ -387,6 +401,8 @@ def detect_stream_flags(
         segments = _contact_loss_segments(streams, field)
     elif kind == "cadence_lock":
         segments = _cadence_lock_segments(streams, field, flag_params)
+        if activity.sport not in _FOOT_SPORTS:
+            skipped = ("cadence_lock",)
     elif kind == "hr_model":
         segments, model = _hr_model_segments(streams, field, flag_params)
         if model is None:

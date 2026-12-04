@@ -22,7 +22,7 @@ class StreamFlagsRestTests(TestCase):
         return User.objects.create_user(email=email, password="x", name="Athlete")
 
     def _activity(self, athlete, device, **kwargs):
-        return _make_activity(athlete, sport="bike", start_date=self.start, moving_time=600, device=device, **kwargs)
+        return _make_activity(athlete, sport="run", start_date=self.start, moving_time=600, device=device, **kwargs)
 
     def _add_records_with(self, activity, count, **field_fns):
         for t in range(count):

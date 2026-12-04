@@ -289,7 +289,7 @@ public class ActivityReadTools {
 			+ "CADENCE_LOCK (heartrate) - HR within toleranceBpm (default 5) of step rate (cadence x2, "
 			+ "or x1 for devices that report steps/min) for lockMinDurationS (default 60) or longer, "
 			+ "bridging gaps of up to lockMaxGapS (default 10) off-lock or missing-HR seconds; "
-			+ "each segment's multiplier says which. HR_MODEL (heartrate, needs power) - HR modelled "
+			+ "each segment's multiplier says which. Runs and walks only; otherwise listed in skipped. HR_MODEL (heartrate, needs power) - HR modelled "
 			+ "as a + b x power smoothed over tauS (default 45) + drift, fitted on this activity's "
 			+ "trusted seconds (or the athlete's recent same-sport activities); flags HR more than "
 			+ "residualBpm (default 15) from the prediction for modelMinDurationS (default 30) or "

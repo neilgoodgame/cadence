@@ -70,12 +70,15 @@ public class ActivityStreamFlagService {
 
 	// Reference rule for the reference-free kinds - see the class Javadoc.
 	private static final double REFERENCE_MIN_COVERAGE = 0.5;
-	private static final double REFERENCE_HR_FACTOR = 3.0;
+	private static final double REFERENCE_HR_DISAGREEMENT_BPM = 15.0;
 	private static final double REFERENCE_POWER_RATIO = 0.25;
 
 	// Pooled-fit fallback for HR_MODEL: the athlete's same-sport activities in this window before
 	// the target (at most 10, see ActivityRepository).
 	private static final Duration RECENT_WINDOW = Duration.ofDays(30);
+
+	// Step-rate lock only means anything on foot: on a bike, HR near 2 x crank cadence is ordinary.
+	private static final Set<Sport> FOOT_SPORTS = Set.of(Sport.RUN, Sport.WALK);
 
 	// kind=ALL: a spike within this many seconds of (or overlapping) a cadence_lock or hr_model
 	// segment is the edge of that artefact - the lock's release step, or the jump as it engages - so
@@ -122,7 +125,7 @@ public class ActivityStreamFlagService {
 				return fallback;
 			}
 			double v = value.doubleValue();
-			if (v < low || v > high) {
+			if (!(v >= low && v <= high)) { // written this way so NaN is rejected
 				throw new ValidationException(name + " must be between " + plain(low) + " and " + plain(high) + ".", name);
 			}
 			return v;
@@ -211,7 +214,12 @@ public class ActivityStreamFlagService {
 		List<FlagSegment> segments;
 		switch (kind) {
 			case CONTACT_LOSS -> segments = contactLossSegments(streams, field);
-			case CADENCE_LOCK -> segments = cadenceLockSegments(streams, field, params);
+			case CADENCE_LOCK -> {
+				segments = cadenceLockSegments(streams, field, params);
+				if (!FOOT_SPORTS.contains(activity.getSport())) {
+					skipped = List.of("cadence_lock");
+				}
+			}
 			case SPIKE -> segments = spikeSegments(streams, field, params);
 			case HR_MODEL -> {
 				ModelOutcome outcome = hrModelSegments(streams, field, params);
@@ -270,8 +278,7 @@ public class ActivityStreamFlagService {
 		return n % 2 == 1 ? array[n / 2] : (array[n / 2 - 1] + array[n / 2]) / 2.0;
 	}
 
-	private List<FlagSegment> applyReference(List<FlagSegment> segments, Streams streams, String field,
-			FlagParams params) {
+	private List<FlagSegment> applyReference(List<FlagSegment> segments, Streams streams, String field) {
 		Map<Integer, Integer> reference = streams.reference(field);
 		if (reference == null) {
 			return segments;
@@ -291,7 +298,7 @@ public class ActivityStreamFlagService {
 				kept.add(segment); // too little reference to judge: keep, unconfirmed
 				continue;
 			}
-			double threshold = field.equals("heartrate") ? REFERENCE_HR_FACTOR * params.toleranceBpm()
+			double threshold = field.equals("heartrate") ? REFERENCE_HR_DISAGREEMENT_BPM
 					: REFERENCE_POWER_RATIO * median(referenceValues);
 			if (median(differences) > threshold) {
 				kept.add(new FlagSegment(segment.startT(), segment.endT(), true, segment.kinds(), segment.multiplier()));
@@ -303,12 +310,15 @@ public class ActivityStreamFlagService {
 
 	private List<FlagSegment> cadenceLockSegments(Streams streams, String field, FlagParams params) {
 		requireField("cadence_lock", field, List.of("heartrate"));
+		if (!FOOT_SPORTS.contains(streams.activity.getSport())) {
+			return List.of();
+		}
 		List<FlagSegment> segments = new ArrayList<>();
 		for (CadenceLockDetector.LockRun run : CadenceLockDetector.detectCadenceLock(streams.primary("heartrate"),
 				streams.primary("cadence"), params.toleranceBpm(), params.lockMinDurationS(), params.lockMaxGapS())) {
 			segments.add(new FlagSegment(run.startT(), run.endT(), false, List.of("cadence_lock"), run.multiplier()));
 		}
-		return applyReference(segments, streams, "heartrate", params);
+		return applyReference(segments, streams, "heartrate");
 	}
 
 	private static Double thresholdPower(Activity activity) {
@@ -326,15 +336,18 @@ public class ActivityStreamFlagService {
 				params.windowS(), params.nSigma(), params.maxRateBpmPerS())) {
 			segments.add(new FlagSegment(run.startT(), run.endT(), false, List.of("spike"), null));
 		}
-		return applyReference(segments, streams, field, params);
+		return applyReference(segments, streams, field);
 	}
 
 	private List<HrPowerModel.Series> recentSeries(Activity activity) {
 		List<HrPowerModel.Series> series = new ArrayList<>();
 		for (Activity other : activityRepository
-				.findTop10ByAthleteIdAndSportAndStartDateGreaterThanEqualAndStartDateLessThanOrderByStartDateDesc(
+				.findTop10ByAthleteIdAndSportAndStartDateGreaterThanEqualAndStartDateLessThanAndPrimaryActivityIsNullOrderByStartDateDesc(
 						activity.getAthlete().getId(), activity.getSport(), activity.getStartDate().minus(RECENT_WINDOW),
 						activity.getStartDate())) {
+			if (activity.getPrimaryActivity() != null && other.getId().equals(activity.getPrimaryActivity().getId())) {
+				continue;
+			}
 			Map<Integer, Integer> hr = activitySourceService.loadFieldSeries(other, "heartrate",
 					ActivitySourceService.PRIMARY_SOURCE_REF);
 			Map<Integer, Integer> power = activitySourceService.loadFieldSeries(other, "power",
@@ -387,7 +400,7 @@ public class ActivityStreamFlagService {
 				params.modelMaxGapS())) {
 			segments.add(new FlagSegment(run.startT(), run.endT(), false, List.of("hr_model"), null));
 		}
-		return new ModelOutcome(applyReference(segments, streams, "heartrate", params), model);
+		return new ModelOutcome(applyReference(segments, streams, "heartrate"), model);
 	}
 
 	/** Overlapping or touching segments merge into one: kinds unioned in KIND_ORDER, confirmed
@@ -445,7 +458,11 @@ public class ActivityStreamFlagService {
 			}
 			FlagSegment seg = widened.get(best);
 			widened.set(best, new FlagSegment(Math.min(seg.startT(), spike.startT()), Math.max(seg.endT(), spike.endT()),
-					seg.referenceConfirmed(), seg.kinds(), seg.multiplier()));
+					// Widening with an unconfirmed spike leaves the whole segment unconfirmed; a spike
+					// already inside the segment adds nothing to it.
+					seg.referenceConfirmed() && (spike.referenceConfirmed()
+							|| (seg.startT() <= spike.startT() && spike.endT() <= seg.endT())),
+					seg.kinds(), seg.multiplier()));
 		}
 		return new Absorbed(widened, remaining);
 	}
@@ -457,7 +474,12 @@ public class ActivityStreamFlagService {
 		HrPowerModel.Model model = null;
 		List<String> skipped = new ArrayList<>();
 		if (field.equals("heartrate")) {
-			longSegments.addAll(cadenceLockSegments(streams, field, params));
+			if (FOOT_SPORTS.contains(streams.activity.getSport())) {
+				longSegments.addAll(cadenceLockSegments(streams, field, params));
+			}
+			else {
+				skipped.add("cadence_lock");
+			}
 			if (!streams.primary("power").isEmpty()) {
 				ModelOutcome outcome = hrModelSegments(streams, field, params);
 				longSegments.addAll(outcome.segments());

@@ -117,23 +117,34 @@ interface Row {
 }
 
 function ModelSummary({ data }: { data: StreamFlags }) {
+  const lockSkipped = data.skipped.includes("cadence_lock") && (
+    <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 8 }}>
+      Cadence lock check skipped - it only applies to runs and walks.
+    </div>
+  );
   if (data.model) {
     const m = data.model;
     return (
+      <>
+      {lockSkipped}
       <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 8 }}>
         HR model: fitted on {m.fit_source === "activity" ? "this activity" : "recent activities"} · HR ≈{" "}
         {m.a.toFixed(0)} + {m.b.toFixed(2)}×power · RMSE {m.rmse_bpm.toFixed(1)} bpm · {m.n_samples}s
       </div>
+      </>
     );
   }
   if (data.skipped.includes("hr_model")) {
     return (
-      <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 8 }}>
-        HR vs power check skipped - no power stream, or not enough clean data to fit a model.
-      </div>
+      <>
+        {lockSkipped}
+        <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 8 }}>
+          HR vs power check skipped - no power stream, or not enough clean data to fit a model.
+        </div>
+      </>
     );
   }
-  return null;
+  return lockSkipped || null;
 }
 
 /** Issues #540 (phase 6) / #636 (part 1): detect -> (preview -> patch -> undo, when a reference
@@ -166,6 +177,9 @@ export function StreamFlagsCard({
   const [detectEnabled, setDetectEnabled] = useState(false);
   const [showThresholds, setShowThresholds] = useState(false);
   const [thresholds, setThresholds] = useState<Partial<StreamFlagParams>>({});
+  // What detection actually runs with: the typed thresholds, taken on Detect / Re-detect, so a
+  // half-typed number is never sent.
+  const [applied, setApplied] = useState<Partial<StreamFlagParams>>({});
   const [previewingKey, setPreviewingKey] = useState<string | null>(null);
   // Session-local only - see this component's own docstring for why. Keyed by segmentKey so a
   // just-applied patch keeps rendering (see Row's own docstring) even once flagsQuery no longer
@@ -174,14 +188,34 @@ export function StreamFlagsCard({
     Record<string, { startT: number; endT: number; patchId: string }>
   >({});
 
+  const detectors = activeDetectors(kind, field);
+  const visibleThresholds = THRESHOLDS.filter(
+    (t) =>
+      t.kinds.some((k) => detectors.includes(k)) &&
+      !(t.heartrateOnly && field !== "heartrate") &&
+      !(t.allOnly && kind !== "all"),
+  );
+  // Only the inputs shown for this kind are sent.
+  const visibleOnly = (values: Partial<StreamFlagParams>): Partial<StreamFlagParams> =>
+    Object.fromEntries(visibleThresholds.filter((t) => t.key in values).map((t) => [t.key, values[t.key]]));
+  const sent = visibleOnly(applied);
+
   const flagsQuery = useQuery({
-    queryKey: ["stream-flags", activityId, field, kind, referenceSourceId, thresholds],
+    queryKey: ["stream-flags", activityId, field, kind, referenceSourceId, sent],
     queryFn: () =>
-      Object.keys(thresholds).length > 0
-        ? detectStreamFlags(activityId, field, kind, referenceSourceId, thresholds)
+      Object.keys(sent).length > 0
+        ? detectStreamFlags(activityId, field, kind, referenceSourceId, sent)
         : detectStreamFlags(activityId, field, kind, referenceSourceId),
     enabled: detectEnabled,
   });
+  const defaults = flagsQuery.data?.params;
+
+  function detect() {
+    const unchanged = JSON.stringify(visibleOnly(thresholds)) === JSON.stringify(sent);
+    setApplied(thresholds);
+    if (!detectEnabled) setDetectEnabled(true);
+    else if (unchanged) void flagsQuery.refetch();
+  }
 
   const rows: Row[] = useMemo(() => {
     const detected = (flagsQuery.data?.segments ?? [])
@@ -263,15 +297,6 @@ export function StreamFlagsCard({
     },
   });
 
-  const detectors = activeDetectors(kind, field);
-  const visibleThresholds = THRESHOLDS.filter(
-    (t) =>
-      t.kinds.some((k) => detectors.includes(k)) &&
-      !(t.heartrateOnly && field !== "heartrate") &&
-      !(t.allOnly && kind !== "all"),
-  );
-  const defaults = flagsQuery.data?.params;
-
   return (
     <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -292,7 +317,7 @@ export function StreamFlagsCard({
               {KIND_LABELS[k]}
             </button>
           ))}
-        <button style={SMALL_BUTTON} disabled={flagsQuery.isFetching} onClick={() => setDetectEnabled(true)}>
+        <button style={SMALL_BUTTON} disabled={flagsQuery.isFetching} onClick={detect}>
           {detectEnabled ? (flagsQuery.isFetching ? "Detecting…" : "Re-detect") : "Detect issues"}
         </button>
         {visibleThresholds.length > 0 && (

@@ -53,7 +53,7 @@ runs = consecutive True runs of locked_k, length >= min_duration_s
 - Implemented as within-tolerance runs with gaps of up to `lockMaxGapS` bridged **before** the `minDurationS` test.
   - With `lockMaxGapS=0` this is exactly the rolling-max rule above.
   - *Changed after testing on real data:* a lock that dropped a few HR samples was cut into pieces under 60 s, and each piece was then discarded.
-- The reference rule is shared by A, B and C and lives in the flag service: when the reference covers at least half the segment, a median `|primary - reference|` above `toleranceBpm × 3` (heartrate) or 25% of the reference median (power) confirms it, and a smaller difference **drops** the segment (the reference agrees, so it wasn't an artefact). With less coverage, the segment is kept unconfirmed.
+- The reference rule is shared by A, B and C and lives in the flag service: when the reference covers at least half the segment, a median `|primary - reference|` above 15 bpm (heartrate) or 25% of the reference median (power) confirms it, and a smaller difference **drops** the segment (the reference agrees, so it wasn't an artefact). With less coverage, the segment is kept unconfirmed.
 - Response adds `multiplier` (1 or 2) per run.
 
 ### B. Power-to-HR model residual (`kind=hr_model`, `field=heartrate`)
@@ -152,6 +152,14 @@ Wrist HR locked to 2 × cadence (170-178) from about 0:37 to 8:21, then dropped 
 | new | | cadence_lock [10803, 10903]: walking after the finish, HR 117-121 at 122 spm. Real HR that happens to sit at the step rate; `hr_model` does not agree, so `kinds` shows only `cadence_lock`. |
 
 `act_8qqwz4grl6kdfa` (2026-11-27) is not in the local DB. Testing it needs its FIT file (Garmin token expired at the time).
+
+## Changes from code review
+- `cadence_lock` runs for runs and walks only; elsewhere it is listed in `skipped`.
+- `hr_model` neither fits nor flags the first 120 s.
+- The pooled fit takes the target's intercept as a median, and excludes duplicate recordings.
+- Reference disagreement for heartrate is a fixed 15 bpm, no longer 3 x `toleranceBpm`.
+- A spike that widens a segment lowers `referenceConfirmed` if the spike is unconfirmed.
+- Patching never writes a null; `segments="flagged"` with a reference patches confirmed segments only.
 
 ## Known limitations
 - A level lock cannot tell a real HR that happens to sit at the step rate from a lock. The `kinds[]` list shows whether B agrees, and the user decides.

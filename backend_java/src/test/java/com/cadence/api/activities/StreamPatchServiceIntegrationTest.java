@@ -51,7 +51,7 @@ class StreamPatchServiceIntegrationTest extends IntegrationTest {
 	private Activity newActivity(User athlete, String name, String device) {
 		Activity activity = new Activity();
 		activity.setAthlete(athlete);
-		activity.setSport(Sport.BIKE);
+		activity.setSport(Sport.RUN);
 		activity.setName(name);
 		activity.setDevice(device);
 		activity.setStartDate(START);
@@ -115,6 +115,47 @@ class StreamPatchServiceIntegrationTest extends IntegrationTest {
 		assertThat(patch.getSegments()).containsExactly(List.of(4, 5));
 		assertThat(patch.getPreviousValues()).containsOnly(Map.entry("4", 0), Map.entry("5", 0));
 		assertThat(patch.getUndoneAt()).isNull();
+	}
+
+	@Test
+	void patchNeverWritesANullOverAValue() {
+		User athlete = newAthlete("java-patch-keep-original@example.cc");
+		Activity target = newActivity(athlete, "Target", "Edge 530");
+		Activity source = newActivity(athlete, "Source", "Favero Assioma");
+		addConstant(target, 10, "power", 200);
+		addRecordsWith(source, 10, (record, t) -> record.setPower(t == 5 ? null : 220));
+		ActivitySourceService.AttachResult attach = sourceService.attachStream(target.getId(), source.getId(), "power",
+				0, false, null);
+
+		streamPatchService.patchStream(target.getId(), "power", attach.sourceId(), List.of(new Segment(4, 5)), null,
+				null, false);
+
+		assertThat(powerAt(target, 4)).isEqualTo(220);
+		assertThat(powerAt(target, 5)).isEqualTo(200);
+	}
+
+	@Test
+	void flaggedPatchWithAReferenceSkipsUnconfirmedSegments() {
+		User athlete = newAthlete("java-patch-unconfirmed@example.cc");
+		Activity target = newActivity(athlete, "Target", "Epix");
+		Activity source = newActivity(athlete, "Source", "Tickr");
+		addRecordsWith(target, 60, (record, t) -> {
+			record.setHeartrate(160);
+			record.setCadence(80);
+		});
+		// Reference covers under half of the locked stretch, so the segment stays unconfirmed.
+		addRecordsWith(source, 60, (record, t) -> record.setHeartrate(t < 10 ? 120 : null));
+		ActivitySourceService.AttachResult attach = sourceService.attachStream(target.getId(), source.getId(),
+				"heartrate", 0, false, "strap");
+
+		try {
+			streamPatchService.patchStream(target.getId(), "heartrate", attach.sourceId(), null,
+					ActivityStreamFlagService.Kind.CADENCE_LOCK, attach.sourceId(), true);
+			throw new AssertionError("Expected a preview to throw StreamPatchPreviewRollbackSignal.");
+		}
+		catch (StreamPatchPreviewRollbackSignal signal) {
+			assertThat(signal.result().segments()).isEmpty();
+		}
 	}
 
 	@Test

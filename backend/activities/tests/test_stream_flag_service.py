@@ -26,7 +26,7 @@ class StreamFlagServiceTests(TestCase):
         return User.objects.create_user(email=email, password="x", name="Athlete")
 
     def _activity(self, athlete, device, **kwargs):
-        return _make_activity(athlete, sport="bike", start_date=self.start, moving_time=600, device=device, **kwargs)
+        return _make_activity(athlete, sport="run", start_date=self.start, moving_time=600, device=device, **kwargs)
 
     def _add_records_with(self, activity, count, **field_fns):
         for t in range(count):
@@ -79,6 +79,17 @@ class StreamFlagServiceTests(TestCase):
 
         with self.assertRaises(ValidationError):
             stream_flag_service.detect_stream_flags(target.id, "distance_km", "contact_loss", None)
+
+    def test_cadence_lock_is_skipped_for_a_ride(self):
+        athlete = self._athlete("flags-bike-lock@example.cc")
+        target = _make_activity(athlete, sport="bike", start_date=self.start, moving_time=600)
+        self._add_records_with(target, 90, heartrate=lambda t: 160, cadence=lambda t: 80)
+
+        for kind in ("cadence_lock", "all"):
+            result = stream_flag_service.detect_stream_flags(target.id, "heartrate", kind, None)
+
+            self.assertEqual(result.segments, [])
+            self.assertIn("cadence_lock", result.skipped)
 
     def test_cadence_lock_delegates_to_cadence_lock_detection(self):
         athlete = self._athlete("flags-cadence-lock@example.cc")
@@ -159,7 +170,7 @@ class StreamFlagServiceTests(TestCase):
         athlete = self._athlete("flags-hr-model-recent@example.cc")
         for days_before in (3, 6):
             earlier = _make_activity(
-                athlete, sport="bike", start_date=self.start - timedelta(days=days_before), moving_time=1500
+                athlete, sport="run", start_date=self.start - timedelta(days=days_before), moving_time=1500
             )
             self._model_following_records(earlier, 1500)
         target = self._activity(athlete, "Edge 530", name="Target")

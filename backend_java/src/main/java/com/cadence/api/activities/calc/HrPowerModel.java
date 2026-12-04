@@ -28,7 +28,7 @@ public final class HrPowerModel {
 	public static final double DEFAULT_RESIDUAL_BPM = 15.0;
 	public static final int DEFAULT_MIN_DURATION_S = 30;
 	// HR lags power at the start of an activity by more than P~ alone models, so the opening
-	// seconds are left out of the fit (still checked by detection).
+	// seconds are left out of both the fit and detection.
 	public static final int ONSET_EXCLUDE_S = 120;
 	// A fit is trusted for detection when it has this many trusted seconds and predicts them to
 	// within MAX_RMSE_FRACTION x residualBpm. RMSE, not R2: a steady run has little HR variance to
@@ -137,6 +137,11 @@ public final class HrPowerModel {
 			}
 		}
 		return solve(xtx, xty);
+	}
+
+	private static double median(double[] sorted) {
+		int n = sorted.length;
+		return n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0;
 	}
 
 	private static double rmse(List<Double> ys, List<Double> predicted) {
@@ -258,7 +263,8 @@ public final class HrPowerModel {
 		}
 		List<Sample> targetSamples = trustedSamples(targetHr, smoothPower(targetPower, tauS), targetExclude);
 		double a = targetSamples.size() >= MIN_TARGET_INTERCEPT_SAMPLES
-				? targetSamples.stream().mapToDouble(s -> s.hr() - b * s.power() - c * s.t() / 60.0).average().orElse(0)
+				// Median, not mean: a long bad stretch no other detector caught must not drag the baseline.
+				? median(targetSamples.stream().mapToDouble(s -> s.hr() - b * s.power() - c * s.t() / 60.0).sorted().toArray())
 				: intercepts.stream().mapToDouble(Double::doubleValue).average().orElse(0);
 
 		List<Double> allYs = new ArrayList<>();
@@ -279,9 +285,10 @@ public final class HrPowerModel {
 		Map<Integer, Double> smoothed = smoothPower(power, model.tauS());
 		Map<Integer, Double> residuals = new HashMap<>();
 		List<Integer> flagged = new ArrayList<>();
+		int onsetEnd = hr.keySet().stream().mapToInt(Integer::intValue).min().orElse(0) + ONSET_EXCLUDE_S;
 		for (Map.Entry<Integer, Integer> entry : hr.entrySet()) {
 			Double p = smoothed.get(entry.getKey());
-			if (p == null) {
+			if (p == null || entry.getKey() < onsetEnd) {
 				continue;
 			}
 			double residual = entry.getValue() - model.predict(p, entry.getKey());

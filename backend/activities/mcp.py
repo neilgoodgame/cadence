@@ -784,7 +784,7 @@ class ActivityMCPTools(ScopedMCPToolset):
         - "cadence_lock" (heartrate): HR within tolerance_bpm (default 5) of step rate (cadence x2,
           or x1 for devices that report steps/min) for lock_min_duration_s (default 60) or longer,
           bridging gaps of up to lock_max_gap_s (default 10) off-lock or missing-HR seconds.
-          Each segment's multiplier says which.
+          Each segment's multiplier says which. Runs and walks only; otherwise listed in skipped.
         - "hr_model" (heartrate, needs power): HR modelled as a + b x power smoothed over tau_s
           (default 45) + drift, fitted on this activity's trusted seconds (or the athlete's
           recent same-sport activities); flags HR more than residual_bpm (default 15) from the
@@ -839,6 +839,8 @@ class ActivityMCPTools(ScopedMCPToolset):
         patches whatever it currently finds - flags are never stored, so the response always
         echoes the segments actually applied, not just a count, since a preview and its later
         commit could otherwise silently diverge if the underlying data changes between the two.
+        Flagged detection uses default thresholds and, with a reference, patches only
+        reference_confirmed segments. Seconds from_source lacks keep their original value.
         Rejected (409-equivalent) if segments overlap another active patch on this activity/
         field - keeps undo order-independent. preview defaults to true here (the opposite of the
         web app's own default) - call again with preview=false once you're happy with it."""

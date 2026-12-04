@@ -27,10 +27,10 @@ from .merge_apply import FieldRewriteCounts, compute_stream_field
 from .models import Activity, ActivityStream, Record, StreamPatch
 from .stream_flag_service import detect_stream_flags
 
-# A patch always applies what it's given - there's no "keep original where the source has
-# nothing" choice the way a merge has, since the whole point of calling this is "replace this
-# implausible stretch", not "fill gaps".
-_NULL_POLICY = "overwrite"
+# Never write a null over a value: where the source has nothing, the primary keeps its own reading.
+# A flagged segment only needs half its seconds covered by the reference, so "overwrite" would
+# erase real data.
+_NULL_POLICY = "keep_original"
 # Repair targets a glitch run, not a whole-stream rewrite (that's merge/attach territory) - a
 # bigger request is almost certainly a caller bug. Enforced on segments="flagged" too, not just
 # explicit input - contact_loss's two detectors each already cap an individual run's length, but
@@ -80,7 +80,10 @@ def _resolve_segments(
         if kind is None:
             raise ValidationError({"kind": "kind is required when segments='flagged'."})
         flags = detect_stream_flags(activity_id, field, kind, reference)
-        resolved, detected_kind = [(s.start_t, s.end_t) for s in flags.segments], kind
+        # With a reference, only segments it actually corroborated are patched. Detection runs with
+        # default thresholds - patch takes no overrides.
+        segments_to_patch = [s for s in flags.segments if reference is None or s.reference_confirmed]
+        resolved, detected_kind = [(s.start_t, s.end_t) for s in segments_to_patch], kind
     else:
         resolved, detected_kind = segments, None
     _validate_segments(resolved)

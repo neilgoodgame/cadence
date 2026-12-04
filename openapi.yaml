@@ -1338,13 +1338,15 @@ paths:
         kind=cadence_lock (heartrate): HR within tolerance_bpm of step rate (cadence x 2, or x 1
         for devices that report steps/min - each segment's multiplier says which) for
         lock_min_duration_s or longer; gaps of up to lock_max_gap_s off-lock or missing-HR seconds
-        are bridged before the length test.
+        are bridged before the length test. Runs and walks only; for other sports nothing is
+        flagged and cadence_lock is listed in skipped.
         kind=hr_model (heartrate; needs a power stream, 400 otherwise): HR modelled as
         a + b x (power exponentially smoothed over tau_s) + c x minutes, fitted on this
         activity's trusted seconds, or pooled over the athlete's same-sport activities from the
         previous 30 days when this one is too short; flags HR more than residual_bpm from the
         prediction for model_min_duration_s or longer (gaps of up to model_max_gap_s bridged
-        before the length test). The fit is returned as model; when no
+        before the length test). The first 120 s (HR onset) are neither fitted nor flagged.
+        The fit is returned as model; when no
         fit is good enough, hr_model is listed in skipped and nothing is flagged.
         kind=spike (heartrate/power): short glitches - a Hampel filter (window_s, n_sigma) plus,
         for heartrate, a jump-and-back rate limit (max_rate_bpm_per_s); power spikes must also
@@ -1354,7 +1356,7 @@ paths:
         spike_adjacent_s of a cadence_lock or hr_model segment widens that segment instead of
         being listed on its own.
         cadence_lock, hr_model and spike need no reference. With a reference, a segment it
-        disagrees with is reference_confirmed=true and a segment it agrees with is dropped;
+        disagrees with (for heartrate, by a median of more than 15 bpm) is reference_confirmed=true and a segment it agrees with is dropped;
         callers must not present an unconfirmed segment the same as a confirmed one.
       parameters:
         - name: field
@@ -1463,7 +1465,9 @@ paths:
         reference, and patches whatever it currently finds - flags are never stored, so the
         response always echoes the segments actually applied (not just a count), since a preview
         and its later commit could otherwise silently diverge if the underlying data changes
-        between the two. Explicit segments bypass detection entirely and are capped at 3600s
+        between the two. Flagged detection always uses the default thresholds, and when reference
+        is given only reference_confirmed segments are patched. A second where from_source has no
+        reading keeps its original value (never nulled). Explicit segments bypass detection entirely and are capped at 3600s
         total (a bigger request is whole-stream-rewrite territory - use merge/attach instead).
         409 if the segments overlap any other active (un-undone) patch on this activity/field -
         this keeps undo order-independent. preview=true computes and returns the exact result
@@ -6829,7 +6833,7 @@ components:
         skipped:
           type: array
           items: { type: string }
-          description: Kinds that couldn't run (e.g. hr_model with no power, or no good-enough fit).
+          description: Kinds that couldn't run (hr_model with no power or no good-enough fit; cadence_lock outside runs and walks).
 
     StreamPatchResult:
       type: object
