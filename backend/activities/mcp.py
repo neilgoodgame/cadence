@@ -760,25 +760,64 @@ class ActivityMCPTools(ScopedMCPToolset):
         return result
 
     def detect_stream_flags(
-        self, activity_id: str, field: str, kind: str, reference: str | None = None
+        self,
+        activity_id: str,
+        field: str,
+        kind: str,
+        reference: str | None = None,
+        tolerance_bpm: float | None = None,
+        lock_min_duration_s: int | None = None,
+        tau_s: int | None = None,
+        residual_bpm: float | None = None,
+        model_min_duration_s: int | None = None,
+        window_s: int | None = None,
+        n_sigma: float | None = None,
+        max_rate_bpm_per_s: float | None = None,
+        lock_max_gap_s: int | None = None,
+        model_max_gap_s: int | None = None,
+        spike_adjacent_s: int | None = None,
     ) -> dict[str, Any]:
-        """Issue #540 (phase 6): detects contact-loss or cadence-lock runs on one of activity_id's
-        streams - read-only, always recomputed fresh, never persisted, same stance
-        compare_streams' own dropout detection already takes. kind="contact_loss":
-        field="power" re-runs compare_streams' own dropout detection; field="heartrate" or
-        "cadence" instead detects a physiologically-impossible second-to-second jump (frozen or
-        garbage sensor value), confirmed only when reference stays smooth and plausible
-        throughout the run - with no reference, nothing is confirmed. kind="cadence_lock" (field
-        must be "heartrate") detects a wrist HR stream correlating with activity_id's own cadence
-        instead of a true pulse signal; each flagged segment's reference_confirmed is true only
-        when reference was given and tracked HR less well than cadence did - with no reference,
-        segments are flagged on the cadence correlation alone (weaker evidence); don't treat an
-        unconfirmed segment the same as a confirmed one. reference accepts either "primary" or a
-        real source id from list_activity_sources."""
+        """Issues #540/#636: detects bad stretches in one of activity_id's streams - read-only,
+        always recomputed fresh, never persisted. kind:
+        - "contact_loss" (power/heartrate/cadence): power dropouts, or physiologically-impossible
+          HR/cadence jumps; needs reference to confirm anything.
+        - "cadence_lock" (heartrate): HR within tolerance_bpm (default 5) of step rate (cadence x2,
+          or x1 for devices that report steps/min) for lock_min_duration_s (default 60) or longer,
+          bridging gaps of up to lock_max_gap_s (default 10) off-lock or missing-HR seconds.
+          Each segment's multiplier says which. Runs and walks only; otherwise listed in skipped.
+        - "hr_model" (heartrate, needs power): HR modelled as a + b x power smoothed over tau_s
+          (default 45) + drift, fitted on this activity's trusted seconds (or the athlete's
+          recent same-sport activities); flags HR more than residual_bpm (default 15) from the
+          prediction for model_min_duration_s (default 30) or longer, bridging gaps of up to
+          model_max_gap_s (default 10). The fit is returned as model.
+        - "spike" (heartrate/power): short glitches - Hampel filter (window_s default 21, n_sigma
+          default 3) plus, for heartrate, a jump-and-back rate limit (max_rate_bpm_per_s default
+          4.5).
+        - "all": every kind that applies to field, merged; each segment lists its kinds. A spike
+          within spike_adjacent_s (default 10) of a cadence_lock/hr_model segment widens that
+          segment instead of being listed on its own. Kinds that couldn't run are in skipped.
+        cadence_lock, hr_model and spike need no reference. When reference ("primary" or a source
+        id from list_activity_sources) is given, segments it disagrees with are
+        reference_confirmed and segments it agrees with are dropped. Don't treat an unconfirmed
+        segment the same as a confirmed one. Omitted thresholds use the defaults; the response's
+        params echoes the values used."""
         self._require_scope(ACTIVITIES_READ)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_read(activity.athlete_id)
-        result = stream_flag_service.detect_stream_flags(activity_id, field, kind, reference)
+        params = {
+            "tolerance_bpm": tolerance_bpm,
+            "lock_min_duration_s": lock_min_duration_s,
+            "tau_s": tau_s,
+            "residual_bpm": residual_bpm,
+            "model_min_duration_s": model_min_duration_s,
+            "window_s": window_s,
+            "n_sigma": n_sigma,
+            "max_rate_bpm_per_s": max_rate_bpm_per_s,
+            "lock_max_gap_s": lock_max_gap_s,
+            "model_max_gap_s": model_max_gap_s,
+            "spike_adjacent_s": spike_adjacent_s,
+        }
+        result = stream_flag_service.detect_stream_flags(activity_id, field, kind, reference, params)
         return stream_flag_service.stream_flags_response(result)
 
     def patch_stream(
@@ -800,6 +839,8 @@ class ActivityMCPTools(ScopedMCPToolset):
         patches whatever it currently finds - flags are never stored, so the response always
         echoes the segments actually applied, not just a count, since a preview and its later
         commit could otherwise silently diverge if the underlying data changes between the two.
+        Flagged detection uses default thresholds and, with a reference, patches only
+        reference_confirmed segments. Seconds from_source lacks keep their original value.
         Rejected (409-equivalent) if segments overlap another active patch on this activity/
         field - keeps undo order-independent. preview defaults to true here (the opposite of the
         web app's own default) - call again with preview=false once you're happy with it."""

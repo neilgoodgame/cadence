@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { getActivity } from "../api/activities";
@@ -9,6 +9,7 @@ import { ActivitySectionsCard } from "./activity-analysis/ActivitySectionsCard";
 import { CommentsSection } from "./activity-analysis/CommentsSection";
 import { CurvesTab } from "./activity-analysis/CurvesTab";
 import { DuplicateBanner, DuplicatesCard } from "./activity-analysis/DuplicatesCard";
+import type { FlaggedSegments } from "./activity-analysis/flaggedRanges";
 import { Header } from "./activity-analysis/Header";
 import { HydrationBlock } from "./activity-analysis/HydrationBlock";
 import { LapsTab } from "./activity-analysis/LapsTab";
@@ -37,6 +38,14 @@ export function ActivityAnalysisScreen() {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
   const [tab, setTab] = useState<Tab>("stats");
+  // What the Sources tab's data-quality cards currently flag, for shading on the stream chart.
+  // Tagged with its activity so another activity's chart never shows it.
+  const [flagged, setFlagged] = useState<{ id?: string; segments: FlaggedSegments }>({ segments: {} });
+  const onFlagged = useCallback(
+    (field: keyof FlaggedSegments, segments: [number, number][]) =>
+      setFlagged((prev) => ({ id, segments: { ...(prev.id === id ? prev.segments : {}), [field]: segments } })),
+    [id],
+  );
 
   const { data: activity, isLoading } = useQuery({
     queryKey: ["activity", id],
@@ -81,7 +90,10 @@ export function ActivityAnalysisScreen() {
           {activity.sport === "multisport" ? (
             <MultisportStreamChart activity={activity} />
           ) : (
-            <StreamChart activity={activity} />
+            <StreamChart
+              activity={activity}
+              flagged={tab === "sources" && flagged.id === id ? flagged.segments : undefined}
+            />
           )}
         </div>
         <ActivityRouteMap activity={activity} />
@@ -117,7 +129,7 @@ export function ActivityAnalysisScreen() {
         {tab === "laps" && <LapsTab activityId={activity.id} sport={activity.sport} workoutId={activity.workout_id} athlete={user} />}
         {tab === "zones" && <ZonesTab activity={activity} athleteId={user.id} />}
         {tab === "curves" && <CurvesTab activityId={activity.id} />}
-        {tab === "sources" && <SourcesTab activity={activity} />}
+        {tab === "sources" && <SourcesTab activity={activity} onFlagged={onFlagged} />}
       </div>
 
       <CommentsSection activityId={activity.id} />

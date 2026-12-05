@@ -758,7 +758,7 @@ class StreamPatch(PrefixedIDModel):
     # risk and resolved it by importing VALID_FIELDS aliased (`as ATTACHABLE_FIELDS`).
     field = models.CharField(max_length=20)  # activity_source_service.VALID_FIELDS
     from_source = models.ForeignKey(ActivitySource, on_delete=models.PROTECT, related_name="+")
-    # Issue #540: "contact_loss" or "cadence_lock" when segments came from detect_stream_flags'
+    # Issue #540/#636: a stream_flag_service.KINDS value when segments came from detect_stream_flags'
     # live detector output at patch time; null when the caller passed explicit segments instead -
     # the detector's own flags are never persisted (recomputed live, same as dropout_detection's
     # existing stance), so this just records which detector (if any) produced them, not a
