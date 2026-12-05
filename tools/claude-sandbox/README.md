@@ -1,104 +1,84 @@
 # Claude Code sandbox: bypassPermissions inside Docker, DinD for tests
 
 Runs Claude Code with `--permission-mode bypassPermissions` against a
-throwaway clone of this repo, with its own Docker daemon (DinD), instead of
-on the Mac with your real checkout. Nothing from the real checkout, `~/.claude`,
-or any secrets is mounted into the containers.
-
-Motivation: with a local model backend the harness's automatic safety check
-(auto mode) can't run. Default mode with an allowlist still works when you are
-there to answer prompts, but for unattended runs bypass mode is the only
-option, and bypass on the real checkout means an unrefused `git reset --hard`
-or `rm -rf` can eat uncommitted work. This sandbox is the compensating barrier.
+throwaway workspace, with its own Docker daemon (DinD), instead of on the Mac
+with your real checkout. v2 shape (after the first real run - PR #637 review,
+notes in #642): the workspace is a **VM-local volume seeded in one loud step**,
+not a live bind of the macOS filesystem, because Docker Desktop file shares
+can drop mid-session and a dropped bind reads as an empty repo with no error.
 
 ## Use
 
     cd tools/claude-sandbox
-    bash run.sh             # Claude Code in bypass mode, in a fresh repo clone
-    bash run.sh --shell     # poke around / build images instead
-    bash run.sh bash -c 'cd backend_java && ./gradlew integrationTest'   # one command, then exit
+    cp .env.example .env     # model endpoint + token (see file)
+    bash run.sh              # Claude Code, bypass mode, read-only git
+    bash run.sh --pr 637     # + fetch PR #637 head as refs/sandbox/pr (host fetch,
+                             #   container stays remote-less: review starts with
+                             #   `git diff main...refs/sandbox/pr`)
+    bash run.sh --write      # + push/PR rights (read WRITE MODE below first)
+    bash run.sh --shell      # poke around / build images
+    bash run.sh ./gradlew integrationTest   # one command, then exit
+    bash run.sh --diff       # diff the newest leftover cw-* volume vs the checkout
 
-First run builds the image and pulls the dind image - give it several minutes.
+First run builds the image and pulls the dind image - several minutes. The
+stack persists between runs (warm caches); reset everything with
+`docker compose -f tools/claude-sandbox/docker-compose.yml down -v`,
+`docker volume ls` + rm the leftover `cw-*` volumes, and
+`rm -rf "$TMPDIR/cadence-claude-sandbox"`.
 
-## Same setup as claude-local
+Before `docker compose up` of backend_java inside the sandbox, create a
+`backend_java/.env` in the workspace - real `.env` files are excluded from the
+copy and `compose.yml` requires one via `env_file: .env`.
 
-Claude starts with the same configuration as the `claude-local` shell function
-(`~/.claude-mtplx.zsh`), built fresh each run from the same sources:
+## GitHub in the sandbox
 
-- the MTPLX client settings file (`~/.mtplx/clients/claude-code/settings.json`),
-  passed with `--settings` as `claude-local` does;
-- the same environment: model id from MTPLX's `/v1/models`, all model aliases
-  and the subagent model set to it, timeout, token limits, effort, tool search,
-  and nonessential traffic off;
-- the same `--append-system-prompt` text, plus a note to commit work to the
-  sandbox branch;
-- the same Claude Code version as on the host (`claude --version`).
+`gh` and `curl` are in the image, and cadence is public - reviewing needs no
+token at all.
 
-The `MTPLX_HOST`, `MTPLX_PORT`, `MTPLX_MODEL`, `MTPLX_CONTEXT`,
-`MTPLX_MAX_OUTPUT` and `MTPLX_EFFORT` overrides work as they do for
-`claude-local`; `MTPLX_SETTINGS` points at a different settings file.
+**WRITE MODE (`--write`)** is opt-in and lets the session create branches,
+push, and open PRs: it requires `GH_TOKEN` in `.env`, re-adds an https
+`origin` inside the workspace, and wires git credentials through
+`gh auth setup-git` (token from `GH_TOKEN`, never in URLs or `.git/config`).
+Know what you are opting into: for the run's duration a bypass-mode agent
+holds write access to your repo. Mitigations that matter, in order:
 
-The differences: the endpoint is reached as `host.docker.internal` instead of
-`127.0.0.1`, permission mode is bypass, and the host's `~/.claude` is not used
-(Claude's own state lives in a sandbox-only volume). `run.sh` does not start
-MTPLX: run `claude-local` once, or start it yourself, first. The settings copy
-and env file that hold the MTPLX token are owner-only and deleted when `run.sh`
-exits.
-
-Each run gets a fresh clone under `~/.cache/cadence-claude-sandbox/run-<id>/repo`
-(override with `CLAUDE_SANDBOX_HOME`), on a branch `sandbox/run-<id>` started
-from your current commit, with your uncommitted work laid on top as unstaged
-changes. Ignored files (`.env`, `keys/`, build output,
-`.claude/settings.local.json`, ...) are never copied, and untracked files that
-look like secrets (`*.pem`, `*.tfstate`, `*.tfvars`, `settings.local.json`, ...)
-are skipped and listed.
-
-So that the tests work anyway, each run also:
-
-- generates throwaway JWT keypairs in `backend_java/keys/` and `backend/keys/`
-  (without them every integration test fails at startup), and
-- creates `.env` files from the committed dev-only `.env.example` templates
-  (repo root, `backend_java/`, `frontend/`), since both compose files need
-  `env_file: .env`.
-
-## Getting work back
-
-In bypass mode Claude is told to commit to its `sandbox/run-<id>` branch before
-it stops. From the real checkout:
-
-    bash tools/claude-sandbox/run.sh --list      # runs, with commit and uncommitted-file counts
-    git fetch ~/.cache/cadence-claude-sandbox/run-<id>/repo sandbox/run-<id>:sandbox/run-<id>
-    git log -p main..sandbox/run-<id>            # review, then merge or cherry-pick
-
-Only commits come back this way. For uncommitted changes, look at
-`git -C <copy> diff`. If you had uncommitted work when the run started and
-Claude commits everything, that work is in the branch too.
-
-## Cleaning up
-
-    bash run.sh --clean run-<id>   # delete one run (no argument: all runs, after a prompt)
-    bash run.sh --reset            # remove the containers and volumes (image/dependency caches)
-
-Runs are kept until you delete them, so check `--list` for unfetched work
-before cleaning.
+- **Scope the token**: fine-grained PAT, "Only select repositories: cadence",
+  Contents read-write + Pull requests read-write only, short expiry. It then
+  cannot touch any other repo - everything it can do, it can do to *this one*.
+- **Protect `main`**: APPLIED 2026-12-05 via branch protection (admin-enforced,
+  no force-push/deletion, PR required with 1 approving review + re-approval
+  after new pushes, 7 required CI checks). This closes the self-open/self-merge
+  path a bypass agent would otherwise have; a sandbox PR therefore stops at
+  "opened" until you deliberately relax or get a second reviewer. Verify with:
+  `gh api repos/neilgoodgame/cadence/branches/main/protection --jq { .required_pull_request_reviews.required_approving_review_count }`
+- **Revoke afterwards**: fine-grained tokens show last-used; delete after big
+  runs instead of letting a month expire.
+- Remember the token rides as a container env var (visible in host
+  `docker inspect`) and the container has full egress - scoping shrinks what
+  a leaked token buys, not the chance of leaking.
 
 ## What this does and does not isolate
 
-This guards against **accidents**: a confused model running destructive
-commands. It does not stop a model that is **deliberately** trying to get out.
-
-- Does: keep the real working tree and its uncommitted work out of reach of
-  ordinary commands (Claude sees only the clone), and keep `~/.claude`, your
-  git/`gh` credentials and `.env`/`keys/` secrets out of the containers.
-  Without credentials the sandbox cannot push or open PRs.
-- Does NOT: stop a deliberate escape. The `claude` container has root on a
-  privileged Docker daemon, so it can start privileged containers of its own,
-  and from a privileged container it is possible to reach the Docker Desktop
-  VM and through it the folders the VM shares from the Mac, `/Users` included.
-  A careless model won't do this by accident. Rootless dind or sysbox would
-  close the gap, at the cost of a more involved setup.
-- Does NOT: block network exfiltration (full egress by design - dependencies,
-  image pulls, model endpoint). An egress allowlist would be the next step if
-  this matters.
+- Does: your real working tree (Claude sees a copy), `~/.claude` and global
+  settings, `.env`/`keys/` secrets (never copied), host filesystem and host
+  processes (no docker socket, no binds at run time).
+- Does NOT: network exfiltration (full egress by design - deps, image pulls,
+  model endpoint), the Docker VM (privileged dind + a writeable workspace
+  volume: an escape wrecks containers and that volume). Read-only runs also
+  do not include repo write access; `--write` deliberately adds exactly that.
 - The model endpoint you wire in sees repo contents by design - same trust
   assumption as running Claude Code on the host.
+
+## Status
+
+Verified end to end on 2026-12-05 (first real runs): volume seeding, DinD
+(`docker info` server = the dind container, not the host daemon), Testcontainers
+Java integration tests (`integrationTest --tests '*StreamFlag*'` -> BUILD
+SUCCESSFUL), and the `--write` path (branch push + delete using a cadence-only
+fine-grained token, git credentials via gh + GH_TOKEN). Seeding now auto-creates
+throwaway JWT keypairs in both backends' `keys/` so sandboxed test runs work
+without manual setup - real keys are never copied into the sandbox.
+
+Still untested: Django `uv run pytest -m integration` in-sandbox (it needs the
+`db` container up first via compose inside the sandbox - no Testcontainers
+there), and Claude itself against a sandboxed model endpoint.
