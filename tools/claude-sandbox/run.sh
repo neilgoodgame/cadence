@@ -154,9 +154,27 @@ env = {
 with open(env_out, "w") as f:
     for k, v in env.items():
         f.write(f"{k}={v}\n")
-# The same --settings file claude-local passes, with only the base URL changed.
-if "ANTHROPIC_BASE_URL" in settings.get("env", {}):
-    settings["env"]["ANTHROPIC_BASE_URL"] = base
+# The same --settings file claude-local passes, with the base URL changed.
+# Claude Code applies a settings file's env over the process environment, so
+# an explicit MTPLX_* override has to go into this copy too, or the file's
+# value silently wins (as it does for claude-local itself).
+senv = settings.setdefault("env", {})
+if "ANTHROPIC_BASE_URL" in senv:
+    senv["ANTHROPIC_BASE_URL"] = base
+overrides = {
+    "MTPLX_MODEL": ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "CLAUDE_CODE_SUBAGENT_MODEL"],
+    "MTPLX_CONTEXT": ["CLAUDE_CODE_MAX_CONTEXT_TOKENS"],
+    "MTPLX_MAX_OUTPUT": ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"],
+    "MTPLX_EFFORT": ["CLAUDE_CODE_EFFORT_LEVEL"],
+}
+for var, keys in overrides.items():
+    value = os.environ.get(var)
+    if value:
+        for k in keys:
+            senv[k] = value
+        print(f"Override: {var}={value}", file=sys.stderr)
 with open(settings_out, "w") as f:
     json.dump(settings, f, indent=2)
 PY

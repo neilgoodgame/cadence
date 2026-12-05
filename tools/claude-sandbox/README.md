@@ -34,9 +34,19 @@ Claude starts with the same configuration as the `claude-local` shell function
   sandbox branch;
 - the same Claude Code version as on the host (`claude --version`).
 
-The `MTPLX_HOST`, `MTPLX_PORT`, `MTPLX_MODEL`, `MTPLX_CONTEXT`,
-`MTPLX_MAX_OUTPUT` and `MTPLX_EFFORT` overrides work as they do for
-`claude-local`; `MTPLX_SETTINGS` points at a different settings file.
+The `MTPLX_HOST` and `MTPLX_PORT` overrides work as they do for
+`claude-local`, and `MTPLX_SETTINGS` points at a different settings file.
+`MTPLX_MODEL`, `MTPLX_CONTEXT`, `MTPLX_MAX_OUTPUT` and `MTPLX_EFFORT` also work,
+and here they really take effect: Claude Code lets a `--settings` file's `env`
+override the environment, so `run.sh` writes them into its settings copy too.
+(In `claude-local` the settings file wins and these four are ignored.) For
+example:
+
+    MTPLX_CONTEXT=131072 bash run.sh
+
+MTPLX answers with whatever model it has loaded, whatever name it is sent, so
+to run a different model, load it in MTPLX; `MTPLX_MODEL` only changes the
+name Claude Code sends and displays.
 
 The differences: the endpoint is reached as `host.docker.internal` instead of
 `127.0.0.1`, permission mode is bypass, and the host's `~/.claude` is not used
