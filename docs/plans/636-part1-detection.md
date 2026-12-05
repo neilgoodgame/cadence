@@ -136,7 +136,7 @@ Shared array fixtures as JSON under `backend/activities/tests/fixtures/stream_fl
 | `spike_power_glitch`: 4 s at 1200 W (FTP 250) | C: [300, 303] |
 | `spike_power_sprint`: 12 s at ~750 W (FTP 250) | C: none |
 
-*Not done:* an excerpt of `act_8qqwz4grl6kdfa`. MCP only exposes a 15 s summary, so per-second arrays would need a FIT export.
+`real_*.json` hold the first 3000 s of `act_8qqwz4grl6kdfa` (from its FIT file, Stryd power) and the first 1800 s of the Chicago Marathon, for `cadence_lock` and `hr_model`. Their expected values are pinned detector output, checked against the lock visible in the data.
 
 Also add integration tests per backend for the flags endpoint and MCP tool: new kinds, params echo, `hr_model` with no power → 400, `all` merge and `kinds[]`. Use unique fixture prefixes (see the Java CLAUDE.md gotcha).
 

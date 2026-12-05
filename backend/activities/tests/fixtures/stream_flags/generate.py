@@ -5,6 +5,10 @@ power}, expected}. Series are arrays indexed by second (null = no sample). `expe
 by hand here from how each series was built - never computed by running a detector - and lists
 [start_t, end_t] pairs (plus multiplier for cadence_lock).
 
+The real_*.json files are not generated here: they are excerpts (per-second HR, cadence and power
+only) of two recorded runs, used with the athlete's permission. Their `expected` values are the
+detector output at the time, checked against the lock visible in the data.
+
 The JSON files are the parity guard between backends: pytest reads them from here and
 backend_java's detector tests read byte-identical copies from
 backend_java/src/test/resources/stream-flag-fixtures/. After regenerating, copy them across:

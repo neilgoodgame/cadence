@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,7 +73,14 @@ class StreamFlagFixturesTest {
 				}
 			}
 			case "hr_model" -> {
-				HrPowerModel.Model model = HrPowerModel.fitActivity(hr, power, Set.of(), HrPowerModel.DEFAULT_TAU_S,
+				// Seconds the other detectors flagged, which the service keeps out of the fit.
+				Set<Integer> exclude = new HashSet<>();
+				for (JsonNode range : fixture.path("exclude")) {
+					for (int t = range.get(0).asInt(); t <= range.get(1).asInt(); t++) {
+						exclude.add(t);
+					}
+				}
+				HrPowerModel.Model model = HrPowerModel.fitActivity(hr, power, exclude, HrPowerModel.DEFAULT_TAU_S,
 						HrPowerModel.DEFAULT_RESIDUAL_BPM);
 				assertThat(HrPowerModel.isTrustworthy(model, HrPowerModel.DEFAULT_RESIDUAL_BPM)).as("%s", model).isTrue();
 				for (HrPowerModel.ResidualRun r : HrPowerModel.detectModelResiduals(hr, power, model,

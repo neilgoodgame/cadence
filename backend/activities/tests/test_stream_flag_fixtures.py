@@ -31,7 +31,9 @@ def _run(fixture: dict) -> list[dict]:
             for r in detect_cadence_lock(hr, cadence)
         ]
     if detector == "hr_model":
-        model = hr_model_detection.fit_activity(hr, power, set())
+        # Seconds the other detectors flagged, which the service keeps out of the fit.
+        exclude = {t for start, end in fixture.get("exclude", []) for t in range(start, end + 1)}
+        model = hr_model_detection.fit_activity(hr, power, exclude)
         assert hr_model_detection.is_trustworthy(model), model
         return [
             {"start_t": r.start_t, "end_t": r.end_t}
