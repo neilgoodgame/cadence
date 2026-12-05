@@ -298,7 +298,7 @@ public class ActivityReadTools {
 			+ "jump-and-back rate limit (maxRateBpmPerS default 4.5). ALL - every kind that applies "
 			+ "to field, merged; each segment lists its kinds. A spike within spikeAdjacentS "
 			+ "(default 10) of a CADENCE_LOCK/HR_MODEL segment widens that segment instead of being "
-			+ "listed on its own. Kinds that couldn't run are listed in skipped. CADENCE_LOCK, HR_MODEL and SPIKE need no reference. When reference "
+			+ "listed on its own. Kinds that couldn't run are listed in skipped. HR_MODEL is skipped on multisport sessions; run it on the legs. CADENCE_LOCK, HR_MODEL and SPIKE need no reference. When reference "
 			+ "(\"primary\" or a source id from list_activity_sources) is given, segments it "
 			+ "disagrees with are reference_confirmed and segments it agrees with are dropped. "
 			+ "Don't treat an unconfirmed segment the same as a confirmed one. Omitted thresholds "

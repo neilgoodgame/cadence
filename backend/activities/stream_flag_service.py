@@ -289,6 +289,8 @@ def _fit_hr_model(streams: _Streams, params: FlagParams) -> HrModel | None:
 
 def _hr_model_segments(streams: _Streams, field: str, params: FlagParams) -> tuple[list[FlagSegment], HrModel | None]:
     _require_field("hr_model", field, ("heartrate",))
+    if streams.activity.sport == "multisport":
+        return [], None  # one fit can't span several sports; the legs are checked on their own
     if not streams.primary("power"):
         raise ValidationError({"kind": "kind=hr_model needs a power stream on this activity."})
     model = _fit_hr_model(streams, params)

@@ -6834,7 +6834,7 @@ components:
         skipped:
           type: array
           items: { type: string }
-          description: Kinds that couldn't run (hr_model with no power or no good-enough fit; cadence_lock outside runs and walks).
+          description: Kinds that couldn't run (hr_model with no power, no good-enough fit, or on a multisport session; cadence_lock outside runs and walks).
 
     StreamPatchResult:
       type: object

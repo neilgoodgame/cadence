@@ -162,11 +162,12 @@ The "After code review" column was run on 2026-12-04 at `20cb87d`, in both backe
 
 The spike near 870 falls inside the Stryd segment. Without power, the 170-178 bpm stretch after 858 is not flagged by any check.
 
-**Multisport files** (two, from fit-analyser, Django only): `cadence_lock` runs on the run legs and is skipped on the bike, transition and parent. Neither file has a lock, so this shows no false positives, not detection. `hr_model` on a multisport parent fits one model across sports; with native (bike-only) power one file got five segments there.
+**Multisport files** (two, from fit-analyser, Django only): `cadence_lock` runs on the run legs and is skipped on the bike, transition and parent. Neither file has a lock, so this shows no false positives, not detection. `hr_model` on a multisport parent fitted one model across sports (with native, bike-only power one file got five segments), so it is now skipped there.
 
 ## Changes from code review
 - `cadence_lock` runs for runs and walks only; elsewhere it is listed in `skipped`.
 - `hr_model` neither fits nor flags the first 120 s.
+- `hr_model` is skipped on a multisport session (its legs are checked on their own).
 - The pooled fit takes the target's intercept as a median, and excludes duplicate recordings.
 - Reference disagreement for heartrate is a fixed 15 bpm, no longer 3 x `toleranceBpm`.
 - A spike that widens a segment lowers `referenceConfirmed` if the spike is unconfirmed.

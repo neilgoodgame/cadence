@@ -277,6 +277,23 @@ class StreamFlagServiceIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void hrModelIsSkippedForAMultisportSession() {
+		User athlete = newAthlete("java-flags-multisport-model@example.cc");
+		Activity target = newActivity(athlete, "Target", "Edge 530");
+		target.setSport(Sport.MULTISPORT);
+		activityRepository.save(target);
+		addModelFollowingRecords(target, 900, 400, 500);
+
+		for (Kind kind : new Kind[] { Kind.HR_MODEL, Kind.ALL }) {
+			StreamFlagsResult result = streamFlagService.detectStreamFlags(target.getId(), "heartrate", kind, null);
+
+			assertThat(result.segments()).isEmpty();
+			assertThat(result.model()).isNull();
+			assertThat(result.skipped()).contains("hr_model");
+		}
+	}
+
+	@Test
 	void cadenceLockIsSkippedForARide() {
 		User athlete = newAthlete("java-flags-bike-lock@example.cc");
 		Activity target = newActivity(athlete, "Target", "Edge 530");

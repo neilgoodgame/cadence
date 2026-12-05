@@ -392,6 +392,10 @@ public class ActivityStreamFlagService {
 
 	private ModelOutcome hrModelSegments(Streams streams, String field, FlagParams params) {
 		requireField("hr_model", field, List.of("heartrate"));
+		if (streams.activity.getSport() == Sport.MULTISPORT) {
+			// One fit can't span several sports; the legs are checked on their own.
+			return new ModelOutcome(List.of(), null);
+		}
 		if (streams.primary("power").isEmpty()) {
 			throw new ValidationException("kind=hr_model needs a power stream on this activity.", "kind");
 		}

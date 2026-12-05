@@ -139,7 +139,7 @@ function ModelSummary({ data }: { data: StreamFlags }) {
       <>
         {lockSkipped}
         <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 8 }}>
-          HR vs power check skipped - no power stream, or not enough clean data to fit a model.
+          HR vs power check skipped - no power stream, not enough clean data to fit a model, or a multisport session.
         </div>
       </>
     );

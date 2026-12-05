@@ -112,6 +112,17 @@ class StreamFlagServiceTests(TestCase):
             self.assertEqual(result.segments, [])
             self.assertIn("cadence_lock", result.skipped)
 
+    def test_hr_model_is_skipped_for_a_multisport_session(self):
+        athlete = self._athlete("flags-multisport-model@example.cc")
+        target = _make_activity(athlete, sport="multisport", start_date=self.start, moving_time=900)
+        self._model_following_records(target, 900, block=range(400, 500))
+
+        for kind in ("hr_model", "all"):
+            result = stream_flag_service.detect_stream_flags(target.id, "heartrate", kind, None)
+
+            self.assertEqual((result.segments, result.model), ([], None))
+            self.assertIn("hr_model", result.skipped)
+
     def test_cadence_lock_delegates_to_cadence_lock_detection(self):
         athlete = self._athlete("flags-cadence-lock@example.cc")
         target = self._activity(athlete, "Epix", name="Target")

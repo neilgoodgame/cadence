@@ -789,7 +789,8 @@ class ActivityMCPTools(ScopedMCPToolset):
           (default 45) + drift, fitted on this activity's trusted seconds (or the athlete's
           recent same-sport activities); flags HR more than residual_bpm (default 15) from the
           prediction for model_min_duration_s (default 30) or longer, bridging gaps of up to
-          model_max_gap_s (default 10). The fit is returned as model.
+          model_max_gap_s (default 10). The fit is returned as model. Skipped on multisport
+          sessions; run it on the legs.
         - "spike" (heartrate/power): short glitches - Hampel filter (window_s default 21, n_sigma
           default 3) plus, for heartrate, a jump-and-back rate limit (max_rate_bpm_per_s default
           4.5).
