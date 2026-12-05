@@ -1,20 +1,16 @@
 # Two services:
 # - dind: the throwaway Docker daemon (privileged). Claude Code's `docker
-#   compose up` and Testcontainers run HERE, not against the host daemon, so
-#   ordinary docker commands (prune, rm -f, down -v) only hit the sandbox's
-#   own containers and volumes.
+#   compose up` and Testcontainers run HERE, not against the host daemon.
 # - claude: the Claude Code CLI container (unprivileged). /workspace is a
-#   per-run clone of the repo provided by run.sh via SANDBOX_WORKDIR; nothing
-#   from the real checkout or home dir is mounted.
-#
-# The claude container has root on the privileged dind daemon, so it can start
-# privileged containers of its own. That is a known way out of any container,
-# so this setup guards against accidents (a careless rm/reset), not against a
-# model deliberately trying to escape. See README.md.
+#   VM-local volume (named cw-<timestamp>, created and seeded by run.sh) -
+#   deliberately NOT a bind of the macOS filesystem, because mid-session
+#   Docker Desktop file-share drops make binds read as a silently empty repo
+#   (observed in the first real run; notes in #642). Seeding happens in a
+#   one-shot step that fails loudly instead.
 #
 # Full egress is left open on purpose (no network isolation claimed): gradle
-# and uv need to resolve dependencies, DinD needs to pull images, and the
-# model endpoint has to be reachable. See README.md for the honesty notes.
+# and uv need dependency resolution, DinD needs image pulls, and the model
+# endpoint has to be reachable. See README.md for the honesty notes.
 
 name: claude-sandbox
 
@@ -27,7 +23,8 @@ services:
       # published to the host, so nothing outside this project can reach it.
       DOCKER_TLS_CERTDIR: ""
     volumes:
-      # Warm image cache across runs; `run.sh --reset` deletes it.
+      # Warm image cache across runs; delete via `docker volume rm
+      # claude-sandbox_dind-storage` to reset.
       - dind-storage:/var/lib/docker
     healthcheck:
       test: ["CMD", "docker", "info"]
@@ -42,42 +39,40 @@ services:
       dind:
         condition: service_healthy
     environment:
-      # Docker CLI + Testcontainers in this container talk to the DinD daemon.
+      # Docker CLI + Testcontainers talk to the DinD daemon.
       DOCKER_HOST: tcp://dind:2375
-      # Testcontainers otherwise assumes the daemon is local and dials
-      # localhost for service ports; the ports are published inside dind.
       TESTCONTAINERS_HOST_OVERRIDE: dind
-      # IS_SANDBOX=1 lets bypassPermissions run as root in a container.
+      # Claude Code model endpoint + auth, and the OPT-IN GitHub token. Fill
+      # tools/claude-sandbox/.env (copy .env.example). Caveat: compose passes
+      # these as container env, visible in host `docker inspect` output -
+      # prefer a read-only PAT, and drop the file after big runs.
       IS_SANDBOX: "1"
-      # Sandbox-only Claude Code state (onboarding, trust, history), kept in a
-      # volume so it survives between runs. The host's ~/.claude is never used.
-      CLAUDE_CONFIG_DIR: /claude-config
-    # Model endpoint, auth and limits: the same environment as the claude-local
-    # shell function, written per run by run.sh (it holds the MTPLX token).
-    env_file:
-      - ${SANDBOX_ENV_FILE:?SANDBOX_ENV_FILE is not set - launch this via run.sh}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+      ANTHROPIC_AUTH_TOKEN: ${ANTHROPIC_AUTH_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+      ANTHROPIC_SMALL_FAST_MODEL: ${ANTHROPIC_SMALL_FAST_MODEL:-}
+      GH_TOKEN: ${GH_TOKEN:-}
     volumes:
-      # Set by run.sh to a fresh per-run copy of the repo. Required, so a
-      # bare `docker compose up` here fails loudly instead of running blind
-      # (use `run.sh --reset` rather than a bare `down -v`).
-      - ${SANDBOX_WORKDIR:?SANDBOX_WORKDIR is not set - launch this via run.sh}:/workspace
-      # claude-local's --settings file (MTPLX client settings), base URL
-      # rewritten to host.docker.internal by run.sh.
-      - ${SANDBOX_SETTINGS:?SANDBOX_SETTINGS is not set - launch this via run.sh}:/sandbox/mtplx-settings.json:ro
-      - claude-config:/claude-config
+      # Per-run workspace volume created + seeded by run.sh (external:true so
+      # compose uses exactly that name; fails loudly if it doesn't exist).
+      - sandbox-work:/workspace
       # Dependency caches persisted across runs so run #2+ isn't re-downloading
-      # the world. These hold only cache data, nothing from the real checkout.
+      # the world. Cache data only, nothing from the real checkout.
       - claude-npm:/root/.npm
       - claude-gradle:/root/.gradle
       - claude-cache:/root/.cache
     working_dir: /workspace
-    # MTPLX runs on the Mac; the container reaches it as host.docker.internal.
+    # If the model endpoint runs on the Mac, point ANTHROPIC_BASE_URL at
+    # http://host.docker.internal:<port> (built into Docker Desktop).
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
 volumes:
+  sandbox-work:
+    external: true
+    name: ${SANDBOX_VOL:?SANDBOX_VOL is not set - launch this via run.sh}
   dind-storage:
   claude-npm:
   claude-gradle:
   claude-cache:
-  claude-config:
