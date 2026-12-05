@@ -117,7 +117,7 @@ New files `spike_detection.py` / `SpikeDetector.java` (as #636 §1, using this a
   - `frontend/src/api/types.ts` and `activities.ts`.
   - `screens/activity-analysis/StreamFlagsCard.tsx`: a kind selector (All checks / Cadence lock / HR vs power / Spikes, plus Contact loss when a reference exists), a collapsible thresholds panel, kind chips, the lock multiplier, the model fit summary, and an "unconfirmed" chip. `referenceSourceId` is now optional; without it, the card only detects.
   - `SourcesTab.tsx`: a new always-shown "Data quality" card (heart rate and power, no reference). Before this, the flags card lived only inside the two-source comparison panel, so a watch-only activity could never reach it.
-  - *Deferred:* shading flagged segments on the main HR chart.
+  - The Data quality card's segments are shaded on the main stream chart (heart rate and power) while the Sources tab is open. Not on the multisport chart.
 
 ## Tests
 Shared array fixtures as JSON under `backend/activities/tests/fixtures/stream_flags/*.json`, built by `generate.py` in the same directory with hand-written expectations. They are copied verbatim to `backend_java/src/test/resources/stream-flag-fixtures/`, and `StreamFlagFixturesTest` also asserts that the two copies are byte-identical. This is the parity guard.
@@ -153,7 +153,16 @@ Wrist HR locked to 2 × cadence (170-178) from about 0:37 to 8:21, then dropped 
 
 The "After code review" column was run on 2026-12-04 at `20cb87d`, in both backends with identical segments, on the copy of this marathon in the local Java DB (`act_gn1311602olb4t`).
 
-`act_8qqwz4grl6kdfa` (2026-11-27) is not in the local DB. Testing it needs its FIT file (Garmin token expired at the time).
+`act_8qqwz4grl6kdfa` (2026-11-27) is not in the local DB. Run on 2026-12-05 from its FIT file, Django only:
+
+| Power used | cadence_lock | hr_model | `all` |
+|---|---|---|---|
+| Stryd | [25, 858] | [120, 913] (RMSE 2.5 bpm, 3243 s) | [25, 913] `cadence_lock, hr_model` |
+| none (the file has no native power) | [25, 858] | 400, no power | [25, 858] |
+
+The spike near 870 falls inside the Stryd segment. Without power, the 170-178 bpm stretch after 858 is not flagged by any check.
+
+**Multisport files** (two, from fit-analyser, Django only): `cadence_lock` runs on the run legs and is skipped on the bike, transition and parent. Neither file has a lock, so this shows no false positives, not detection. `hr_model` on a multisport parent fits one model across sports; with native (bike-only) power one file got five segments there.
 
 ## Changes from code review
 - `cadence_lock` runs for runs and walks only; elsewhere it is listed in `skipped`.
