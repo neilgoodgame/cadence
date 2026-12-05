@@ -143,13 +143,15 @@ Also add integration tests per backend for the flags endpoint and MCP tool: new 
 ## Real-data check (Chicago Marathon 2025, `act_inll0uvbuvljov`, local DB)
 Wrist HR locked to 2 × cadence (170-178) from about 0:37 to 8:21, then dropped to about 133 at unchanged power. HR vs power fit: RMSE 3.5 bpm over about 12,150 s.
 
-| | First version (3 bpm, no bridging) | Now |
-|---|---|---|
-| cadence_lock | 3 pieces in 0:41-8:07 | [41, 501] |
-| hr_model | [37, 487] | [37, 501] |
-| `all` | lock + model + separate spike at 8:19 | [37, 502] `cadence_lock, hr_model` |
-| still flagged | spike [0, 1] (steep HR rise at the start) | same |
-| new | | cadence_lock [10803, 10903]: walking after the finish, HR 117-121 at 122 spm. Real HR that happens to sit at the step rate; `hr_model` does not agree, so `kinds` shows only `cadence_lock`. |
+| | First version (3 bpm, no bridging) | After tuning | After code review |
+|---|---|---|---|
+| cadence_lock | 3 pieces in 0:41-8:07 | [41, 501] | same |
+| hr_model | [37, 487] | [37, 501] | [120, 501] (first 120 s no longer flagged) |
+| `all` | lock + model + separate spike at 8:19 | [37, 502] `cadence_lock, hr_model` | [41, 502] `cadence_lock, hr_model` |
+| still flagged | spike [0, 1] (steep HR rise at the start) | same | same |
+| new | | cadence_lock [10803, 10903]: walking after the finish, HR 117-121 at 122 spm. Real HR that happens to sit at the step rate; `hr_model` does not agree, so `kinds` shows only `cadence_lock`. | same |
+
+The "After code review" column was run on 2026-12-04 at `20cb87d`, in both backends with identical segments, on the copy of this marathon in the local Java DB (`act_gn1311602olb4t`).
 
 `act_8qqwz4grl6kdfa` (2026-11-27) is not in the local DB. Testing it needs its FIT file (Garmin token expired at the time).
 
