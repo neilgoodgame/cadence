@@ -1,4 +1,5 @@
-import { useState } from "react";
+import type { FlaggedSegments } from "./flaggedRanges";
+import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getStreamComparison, listActivitySources, setActivityPrimarySource } from "../../api/activities";
 import type { Activity, ActivitySourceSummary, StreamComparisonField } from "../../api/types";
@@ -213,11 +214,21 @@ function FieldSourcesCard({
  * power - shown whether or not any alternate source exists, since single-source (watch-only)
  * activities are exactly the ones with nothing to compare against. Detection only; patching
  * from a second source stays in each field's comparison panel below. */
-function DataQualityCard({ activityId }: { activityId: string }) {
+function DataQualityCard({
+  activityId,
+  onFlagged,
+}: {
+  activityId: string;
+  onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
+}) {
+  // Stable, because StreamFlagsCard reports from an effect keyed on the callback.
+  const onHeartrate = useCallback((s: [number, number][]) => onFlagged?.("heartrate", s), [onFlagged]);
+  const onPower = useCallback((s: [number, number][]) => onFlagged?.("power", s), [onFlagged]);
+
   return (
     <div style={{ background: "var(--card)", border: "1px solid var(--line)", borderRadius: 14, padding: "6px 22px 20px" }}>
-      <StreamFlagsCard activityId={activityId} field="heartrate" title="HEART RATE QUALITY" />
-      <StreamFlagsCard activityId={activityId} field="power" title="POWER QUALITY" />
+      <StreamFlagsCard activityId={activityId} field="heartrate" title="HEART RATE QUALITY" onSegmentsChange={onHeartrate} />
+      <StreamFlagsCard activityId={activityId} field="power" title="POWER QUALITY" onSegmentsChange={onPower} />
     </div>
   );
 }
@@ -225,7 +236,13 @@ function DataQualityCard({ activityId }: { activityId: string }) {
 /** Issue #503 (phase 4): per-field source selector (phases 1-3 built list/set-primary, but never
  * a frontend consumer for them) plus, once a non-primary source is picked, its agreement
  * comparison against the activity's current primary. */
-export function SourcesTab({ activity }: { activity: Activity }) {
+export function SourcesTab({
+  activity,
+  onFlagged,
+}: {
+  activity: Activity;
+  onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
+}) {
   const sourcesQuery = useQuery({
     queryKey: ["activity-sources", activity.id],
     queryFn: () => listActivitySources(activity.id),
@@ -238,7 +255,7 @@ export function SourcesTab({ activity }: { activity: Activity }) {
   if (sources.length === 0) {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <DataQualityCard activityId={activity.id} />
+        <DataQualityCard activityId={activity.id} onFlagged={onFlagged} />
         <div style={{ color: "var(--ink3)", fontSize: 13 }}>
           No alternate sensor streams stored for this activity - nothing has been attached onto it from another
           activity, and no second power candidate was found at parse time.
@@ -249,7 +266,7 @@ export function SourcesTab({ activity }: { activity: Activity }) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <DataQualityCard activityId={activity.id} />
+      <DataQualityCard activityId={activity.id} onFlagged={onFlagged} />
       {FIELDS.map((f) => (
         <FieldSourcesCard
           key={f.key}
