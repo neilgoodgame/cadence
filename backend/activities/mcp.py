@@ -222,6 +222,18 @@ def _merge_rule_response(sport: str, rule: Any) -> dict[str, Any]:
     }
 
 
+def _parse_segments(segments: Any) -> str | list[tuple[int, int]]:
+    """'flagged' or a list of [start_t, end_t] int pairs; anything else is a clean 400 (as in the Java tool)."""
+    if segments == "flagged":
+        return "flagged"
+    if isinstance(segments, list) and all(
+        isinstance(s, (list, tuple)) and len(s) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in s)
+        for s in segments
+    ):
+        return [(s[0], s[1]) for s in segments]
+    raise ValidationError({"segments": "segments must be 'flagged' or a list of [start_t, end_t] pairs."})
+
+
 def _encode_cursor(activity: Activity) -> str:
     raw = f"{activity.start_date.isoformat()}|{activity.id}"
     return base64.urlsafe_b64encode(raw.encode()).decode()
@@ -879,7 +891,7 @@ class ActivityMCPTools(ScopedMCPToolset):
             "model_max_gap_s": model_max_gap_s,
             "spike_adjacent_s": spike_adjacent_s,
         }
-        normalized = segments if segments == "flagged" else [tuple(s) for s in segments]
+        normalized = _parse_segments(segments)
         result = stream_repair_proposal.propose_repair(
             activity_id, field, normalized, kind, params, method, interpolate_max_s
         )

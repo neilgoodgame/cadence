@@ -72,7 +72,9 @@ export function StreamChart({
       .range([0, innerWidth]);
 
     const metricValues = samples.map((s) => s[metric]).filter((v): v is number => v != null);
-    const yMax = max(metricValues) ?? 1;
+    // A proposed fill (e.g. clamped near max HR) can sit above anything in the stream, so it sets the scale too.
+    const proposedValues = (metric !== "cadence" ? (proposed?.[metric] ?? []) : []).flatMap((p) => p.proposed);
+    const yMax = max([...metricValues, ...proposedValues]) ?? 1;
     const y = scaleLinear().domain([0, yMax * 1.1]).range([innerHeight, 0]);
 
     const altitudeValues = samples.map((s) => s.altitude).filter((v): v is number => v != null);
@@ -92,7 +94,7 @@ export function StreamChart({
       .y1((s) => yAlt(s.altitude as number));
 
     return { innerWidth, innerHeight, x, y, metricLine, elevationArea, ticks: y.ticks(4) };
-  }, [samples, metric]);
+  }, [samples, metric, proposed]);
 
   function handleMouseMove(event: React.MouseEvent<SVGSVGElement>) {
     if (!chart || !svgRef.current) return;

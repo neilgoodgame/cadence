@@ -129,3 +129,16 @@ def test_stats_compare_proposed_with_the_original_values_that_existed():
     assert segment.original == [180, 190]
     assert segment.proposed == [100, 100]
     assert (segment.mean_delta, segment.max_abs_delta) == (-85.0, 90)
+
+
+def test_mcp_segments_parser_accepts_flagged_or_int_pairs_and_rejects_garbage():
+    import pytest
+    from rest_framework.exceptions import ValidationError
+
+    from activities.mcp import _parse_segments
+
+    assert _parse_segments("flagged") == "flagged"
+    assert _parse_segments([[1, 5], (10, 12)]) == [(1, 5), (10, 12)]
+    for bad in ("garbage", [[1]], [[1, 2, 3]], [["a", "b"]], [[1.5, 2]], [[True, 2]], 5, None):
+        with pytest.raises(ValidationError):
+            _parse_segments(bad)
