@@ -24,7 +24,7 @@ class StreamPatchServiceTests(TestCase):
         return User.objects.create_user(email=email, password="x", name="Athlete")
 
     def _activity(self, athlete, device, **kwargs):
-        return _make_activity(athlete, sport="bike", start_date=self.start, moving_time=600, device=device, **kwargs)
+        return _make_activity(athlete, sport="run", start_date=self.start, moving_time=600, device=device, **kwargs)
 
     def _add_records_with(self, activity, count, **field_fns):
         for t in range(count):
@@ -150,6 +150,43 @@ class StreamPatchServiceTests(TestCase):
         with self.assertRaises(UnprocessableEntityError):
             stream_patch_service.unpatch_stream(target.id, "pat_doesnotexist")
 
+    def test_patch_never_writes_a_null_over_a_value(self):
+        athlete = self._athlete("patch-keep-original@example.cc")
+        target = self._activity(athlete, "Edge 530", name="Target")
+        source = self._activity(athlete, "Favero Assioma", name="Source")
+        self._add_records_with(target, 10, power=lambda t: 200)
+        self._add_records_with(source, 10, power=lambda t: None if t == 5 else 220)
+        attach = activity_source_service.attach_stream(target.id, source.id, "power", offset_seconds=0, preview=False)
+
+        stream_patch_service.patch_stream(target.id, "power", attach.source_id, segments=[(4, 5)], preview=False)
+
+        values_by_t = {r.t: r.power for r in target.records.order_by("t")}
+        self.assertEqual((values_by_t[4], values_by_t[5]), (220, 200))
+
+    def test_flagged_patch_with_a_reference_skips_unconfirmed_segments(self):
+        athlete = self._athlete("patch-unconfirmed@example.cc")
+        target = self._activity(athlete, "Epix", name="Target")
+        source = self._activity(athlete, "Tickr", name="Source")
+        self._add_records_with(target, 60, heartrate=lambda t: 160, cadence=lambda t: 80)
+        # Reference covers under half of the locked stretch, so the segment stays unconfirmed.
+        self._add_records_with(source, 60, heartrate=lambda t: 120 if t < 10 else None)
+        attach = activity_source_service.attach_stream(
+            target.id, source.id, "heartrate", offset_seconds=0, preview=False, source_kind="strap"
+        )
+
+        result = stream_patch_service.patch_stream(
+            target.id,
+            "heartrate",
+            attach.source_id,
+            segments="flagged",
+            kind="cadence_lock",
+            reference=attach.source_id,
+            preview=False,
+        )
+
+        self.assertEqual((result.segments, result.patch_id), ([], None))
+        self.assertEqual(StreamPatch.objects.count(), 0)
+
     def test_flagged_cadence_lock_segments_are_still_capped(self):
         """Code review finding: segments="flagged" skipped the sanity cap entirely on the theory
         that a detector's own run-length cap already bounds it - true for contact_loss's two
@@ -160,13 +197,9 @@ class StreamPatchServiceTests(TestCase):
         athlete = self._athlete("patch-cadence-lock-cap@example.cc")
         target = self._activity(athlete, "Epix", name="Target")
         source = self._activity(athlete, "Tickr", name="Source")
-        self._add_records_with(
-            target,
-            60,
-            heartrate=lambda t: 152 if t % 2 == 0 else 148,
-            cadence=lambda t: 90 if t % 2 == 0 else 70,
-        )
-        self._add_constant(source, 60, "heartrate", 150)
+        # A level lock (HR = 2 x cadence) that the strap reference disagrees with.
+        self._add_records_with(target, 60, heartrate=lambda t: 160, cadence=lambda t: 80)
+        self._add_constant(source, 60, "heartrate", 120)
         attach = activity_source_service.attach_stream(
             target.id, source.id, "heartrate", offset_seconds=0, preview=False, source_kind="strap"
         )

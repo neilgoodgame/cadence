@@ -319,7 +319,9 @@ public class ActivityWriteTools {
 			+ "case) and patches whatever it currently finds - flags are never stored, so the "
 			+ "response always echoes the segments actually applied, not just a count, since a "
 			+ "preview and its later commit could otherwise silently diverge if the underlying "
-			+ "data changes between the two. Rejected if segments overlap another active patch "
+			+ "data changes between the two. Flagged detection uses default thresholds and, with a "
+			+ "reference, patches only reference_confirmed segments. Seconds fromSource lacks keep "
+			+ "their original value. Rejected if segments overlap another active patch "
 			+ "on this activity/field - keeps undo order-independent. preview defaults to true "
 			+ "here (the opposite of the web app's own default) - call again with preview=false "
 			+ "once you're happy with it.",

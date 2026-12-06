@@ -1,78 +1,65 @@
-"""Issue #540 (phase 6): activities.cadence_lock_detection is pure computation (no DB), so these
-are plain functions, not a TestCase - conftest.py's auto-tagging puts them in the `unit` bucket.
-Mirrors backend_java's CadenceLockDetectorTest.
-
-All scenarios use a 60-second series (t=0..59) with values alternating by parity so Pearson r is
-exactly computable by hand (a perfect two-value alternation in lockstep is r=1.0; against a
-constant series it's r=0.0, since the formula's denominator is zero for a no-variance series)."""
+"""Issue #636 (part 1): activities.cadence_lock_detection (level lock) is pure computation, so these
+are plain functions - conftest.py's auto-tagging puts them in the `unit` bucket. The realistic
+scenarios live in the shared fixtures (test_stream_flag_fixtures.py); these cover the edges.
+Mirrors backend_java's CadenceLockDetectorTest."""
 
 from ..cadence_lock_detection import LockRun, detect_cadence_lock
 
 
-def _alternating(n: int, even_value: float, odd_value: float) -> dict[int, float]:
-    return {t: (even_value if t % 2 == 0 else odd_value) for t in range(n)}
+def _constant(start: int, end: int, value: int) -> dict[int, int]:
+    return dict.fromkeys(range(start, end), value)
 
 
-def _constant(n: int, value: float) -> dict[int, float]:
-    return dict.fromkeys(range(n), value)
+def test_hr_exactly_at_twice_cadence_for_a_minute_is_a_lock():
+    runs = detect_cadence_lock(_constant(0, 60, 160), _constant(0, 60, 80))
+
+    assert runs == [LockRun(start_t=0, end_t=59, multiplier=2)]
 
 
-def test_a_locked_window_confirmed_by_an_uncorrelated_reference_is_flagged():
-    cadence = _alternating(60, 90, 70)  # mean 80, std 10, cv 0.125 - well above the guard
-    hr = _alternating(60, 152, 148)  # same parity as cadence -> perfectly correlated with it
-    reference_hr = _constant(60, 150)  # a real strap reading flat throughout -> r=0 against hr
+def test_tolerance_is_inclusive():
+    hr = _constant(0, 60, 163)  # 3 bpm above 2 x 80
 
-    runs = detect_cadence_lock(hr, cadence, reference_hr)
-
-    assert runs == [LockRun(start_t=0, end_t=59, cadence_correlation=1.0, reference_correlation=0.0)]
+    assert detect_cadence_lock(hr, _constant(0, 60, 80), tolerance_bpm=3) == [LockRun(0, 59, 2)]
+    assert detect_cadence_lock(hr, _constant(0, 60, 80), tolerance_bpm=2.5) == []
 
 
-def test_without_a_reference_flags_on_cadence_correlation_alone():
-    cadence = _alternating(60, 90, 70)
-    hr = _alternating(60, 152, 148)
+def test_min_duration_is_configurable():
+    hr, cadence = _constant(0, 30, 160), _constant(0, 30, 80)
 
-    runs = detect_cadence_lock(hr, cadence, reference_hr=None)
-
-    assert runs == [LockRun(start_t=0, end_t=59, cadence_correlation=1.0, reference_correlation=None)]
+    assert detect_cadence_lock(hr, cadence) == []
+    assert detect_cadence_lock(hr, cadence, min_duration_s=30) == [LockRun(0, 29, 2)]
 
 
-def test_a_reference_that_tracks_hr_as_well_as_cadence_does_is_not_confirmed():
-    """The actual lock signature is HR tracking cadence *better* than it tracks the reference -
-    here the reference matches hr exactly, so there's no such gap and nothing is flagged."""
-    cadence = _alternating(60, 90, 70)
-    hr = _alternating(60, 152, 148)
-    reference_hr = dict(hr)  # tracks hr perfectly too - r=1.0, same as cadence_correlation
+def test_a_short_hr_gap_is_bridged_before_the_length_test():
+    # 40 s + 9 s missing + 40 s: neither piece is a minute alone, bridged they are one lock.
+    hr = _constant(0, 40, 160) | _constant(49, 89, 160)
+    cadence = _constant(0, 89, 80)
 
-    runs = detect_cadence_lock(hr, cadence, reference_hr)
-
-    assert runs == []
+    assert detect_cadence_lock(hr, cadence) == [LockRun(0, 88, 2)]
+    assert detect_cadence_lock(hr, cadence, max_gap_s=8) == []
 
 
-def test_a_steady_state_window_is_not_flagged_despite_high_spurious_correlation():
-    """cadence varies by only +/-0.5 around 80 (cv ~0.0062, below _MIN_CADENCE_CV) while hr
-    happens to alternate in lockstep (r=1.0 if computed naively) - the near-constant-cadence case
-    the variance guard exists for: real steady-state running, not a lock."""
-    cadence = _alternating(60, 81, 80)
-    hr = _alternating(60, 151, 150)
+def test_max_gap_zero_is_the_strict_rolling_rule():
+    hr = _constant(0, 40, 160) | _constant(41, 90, 160)
 
-    runs = detect_cadence_lock(hr, cadence, reference_hr=None)
-
-    assert runs == []
+    assert detect_cadence_lock(hr, _constant(0, 90, 80), max_gap_s=0) == []
 
 
-def test_too_little_data_for_a_single_window_confirms_nothing():
-    cadence = _alternating(20, 90, 70)  # only 20 paired seconds, below _MIN_WINDOW_SAMPLES
-    hr = _alternating(20, 152, 148)
+def test_runs_close_together_merge_into_one_lock():
+    hr = _constant(0, 200, 160)
+    for t in range(100, 105):
+        hr[t] = 120  # 5 s off-lock: shorter than the merge gap
+    runs = detect_cadence_lock(hr, _constant(0, 200, 80))
 
-    runs = detect_cadence_lock(hr, cadence, reference_hr=None)
-
-    assert runs == []
+    assert runs == [LockRun(0, 199, 2)]
 
 
-def test_no_overlap_between_hr_and_cadence_confirms_nothing():
-    hr = _alternating(60, 152, 148)
-    cadence: dict[int, float] = {}
+def test_the_multiplier_explaining_more_seconds_wins():
+    cadence = _constant(0, 300, 80)
+    hr = _constant(0, 100, 80) | _constant(100, 300, 160)  # 100 s at x1, 200 s at x2
 
-    runs = detect_cadence_lock(hr, cadence, reference_hr=None)
+    assert detect_cadence_lock(hr, cadence) == [LockRun(100, 299, 2)]
 
-    assert runs == []
+
+def test_no_cadence_means_no_lock():
+    assert detect_cadence_lock(_constant(0, 120, 160), {}) == []

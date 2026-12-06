@@ -42,10 +42,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ActivityStreamPatchService {
 
-	// A patch always applies what it's given - there's no "keep original where the source has
-	// nothing" choice the way a merge has, since the whole point of calling this is "replace
-	// this implausible stretch", not "fill gaps".
-	private static final NullPolicy NULL_POLICY = NullPolicy.OVERWRITE;
+	// Never write a null over a value: where the source has nothing, the primary keeps its own
+	// reading. A flagged segment only needs half its seconds covered by the reference, so OVERWRITE
+	// would erase real data.
+	private static final NullPolicy NULL_POLICY = NullPolicy.KEEP_ORIGINAL;
 	// Repair targets a glitch run, not a whole-stream rewrite (that's merge/attach territory) -
 	// a bigger request is almost certainly a caller bug. Enforced on segments="flagged" too, not
 	// just explicit input - contact_loss's two detectors each already cap an individual run's
@@ -139,6 +139,11 @@ public class ActivityStreamPatchService {
 			StreamFlagsResult flags = streamFlagService.detectStreamFlags(activityId, field, kind, reference);
 			segments = new ArrayList<>();
 			for (FlagSegment flagSegment : flags.segments()) {
+				// With a reference, only segments it actually corroborated are patched. Detection
+				// runs with default thresholds - patch takes no overrides.
+				if (reference != null && !flagSegment.referenceConfirmed()) {
+					continue;
+				}
 				segments.add(new Segment(flagSegment.startT(), flagSegment.endT()));
 			}
 			detectedKind = kind.wireValue();
@@ -216,6 +221,11 @@ public class ActivityStreamPatchService {
 				.orElseThrow(() -> new NotFoundException("No such source stream for this activity/field."));
 
 		ResolvedSegments resolved = resolveSegments(activityId, field, explicitSegments, kind, reference);
+		if (resolved.segments().isEmpty() && !preview) {
+			// Nothing to patch: an empty row would be inert but "active", making a plain undo ambiguous.
+			return new StreamPatchResult(null, field, fromSourceId, resolved.detectedKind(), List.of(),
+					new FieldRewriteCounts(0, 0, 0, 0));
+		}
 		acquirePatchLock(activityId, field);
 		rejectOverlap(activityId, field, resolved.segments());
 

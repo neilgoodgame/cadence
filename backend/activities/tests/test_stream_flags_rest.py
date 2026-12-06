@@ -22,7 +22,7 @@ class StreamFlagsRestTests(TestCase):
         return User.objects.create_user(email=email, password="x", name="Athlete")
 
     def _activity(self, athlete, device, **kwargs):
-        return _make_activity(athlete, sport="bike", start_date=self.start, moving_time=600, device=device, **kwargs)
+        return _make_activity(athlete, sport="run", start_date=self.start, moving_time=600, device=device, **kwargs)
 
     def _add_records_with(self, activity, count, **field_fns):
         for t in range(count):
@@ -57,7 +57,33 @@ class StreamFlagsRestTests(TestCase):
         body = response.json()
         self.assertEqual(body["field"], "power")
         self.assertEqual(body["kind"], "contact_loss")
-        self.assertEqual(body["segments"], [{"start_t": 4, "end_t": 5, "reference_confirmed": True}])
+        self.assertEqual(
+            body["segments"],
+            [{"start_t": 4, "end_t": 5, "reference_confirmed": True, "kinds": ["contact_loss"], "multiplier": None}],
+        )
+        self.assertEqual(body["params"]["tolerance_bpm"], 5.0)
+        self.assertEqual(body["params"]["spike_adjacent_s"], 10)
+        self.assertIsNone(body["model"])
+        self.assertEqual(body["skipped"], [])
+
+    def test_flags_endpoint_applies_threshold_overrides_and_rejects_bad_ones(self):
+        athlete = self._athlete("flags-rest-params@example.cc")
+        target = self._activity(athlete, "Epix", name="Target")
+        self._add_records_with(target, 40, heartrate=lambda t: 160, cadence=lambda t: 80)
+        client = _bearer_client(athlete)
+        url = f"/v1/activities/{target.id}/streams/flags"
+
+        default = client.get(url, {"field": "heartrate", "kind": "cadence_lock"}).json()
+        shorter = client.get(url, {"field": "heartrate", "kind": "cadence_lock", "lock_min_duration_s": "30"}).json()
+        bad = client.get(url, {"field": "heartrate", "kind": "cadence_lock", "tolerance_bpm": "999"})
+
+        self.assertEqual(default["segments"], [])
+        self.assertEqual(
+            shorter["segments"],
+            [{"start_t": 0, "end_t": 39, "reference_confirmed": False, "kinds": ["cadence_lock"], "multiplier": 2}],
+        )
+        self.assertEqual(shorter["params"]["lock_min_duration_s"], 30)
+        self.assertEqual(bad.status_code, 400)
 
     def test_patch_then_unpatch_round_trip_over_rest(self):
         athlete, target, attach = self._target_and_attached_power_source("round-trip")

@@ -695,8 +695,9 @@ class StreamComparisonView(APIView):
 
 
 class StreamFlagsView(APIView):
-    """Issue #540 (phase 6): GET .../streams/flags - detects contact-loss or cadence-lock runs,
-    read-only, never persisted. See stream_flag_service.detect_stream_flags for the actual
+    """Issue #540 (phase 6) / #636: GET .../streams/flags - detects contact-loss, cadence-lock,
+    HR-model or spike runs, read-only, never persisted. Optional threshold overrides arrive as
+    query params named after FlagParams' fields. See stream_flag_service.detect_stream_flags for the actual
     dispatch/computation."""
 
     def get(self, request: Request, id: str) -> Response:
@@ -708,7 +709,8 @@ class StreamFlagsView(APIView):
         field = request.query_params.get("field", "")
         kind = request.query_params.get("kind", "")
         reference = request.query_params.get("reference") or None
-        result = stream_flag_service.detect_stream_flags(id, field, kind, reference)
+        params = {name: request.query_params.get(name) for name in stream_flag_service.PARAM_NAMES}
+        result = stream_flag_service.detect_stream_flags(id, field, kind, reference, params)
         return Response(stream_flag_service.stream_flags_response(result))
 
 

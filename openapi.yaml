@@ -1325,22 +1325,40 @@ paths:
       - $ref: "#/components/parameters/ActivityId"
     get:
       tags: [Activities]
-      summary: Detect contact-loss or cadence-lock runs on one of this activity's streams
+      summary: Detect bad stretches (contact loss, cadence lock, HR-model outliers, spikes) on one of this activity's streams
       operationId: detectActivityStreamFlags
       description: >-
-        Issue #540 (phase 6). Read-only - flags are always recomputed fresh on every call, never
-        persisted, same stance GET .../streams/compare's own dropout detection already takes.
-        kind=contact_loss: field="power" re-runs the same dropout detection
-        GET .../streams/compare's own dropout_seconds/dropout_runs use; field="heartrate" or
-        "cadence" instead detects a physiologically-impossible second-to-second jump (frozen or
-        garbage sensor value), confirmed only when a reference stream stays smooth and plausible
-        throughout the run - with no reference, nothing is confirmed. kind=cadence_lock
-        (field must be "heartrate") detects a wrist HR stream correlating with this activity's
-        own cadence instead of a true pulse signal, over a sliding 60s window; each flagged
-        segment reports reference_confirmed=true only when a reference HR stream was supplied
-        and tracked this activity's HR less well than cadence did - with no reference stream,
-        segments are flagged on the cadence correlation alone (weaker evidence), so callers must
-        not present an unconfirmed segment the same as a confirmed one.
+        Issues #540 (phase 6) and #636 (part 1). Read-only - flags are always recomputed fresh
+        on every call, never persisted.
+        kind=contact_loss (power/heartrate/cadence): field="power" re-runs the same dropout
+        detection GET .../streams/compare's own dropout_seconds/dropout_runs use; "heartrate" or
+        "cadence" instead detects a physiologically-impossible second-to-second jump, confirmed
+        only when a reference stream stays smooth and plausible throughout the run - with no
+        reference, nothing is confirmed.
+        kind=cadence_lock (heartrate): HR within tolerance_bpm of step rate (cadence x 2, or x 1
+        for devices that report steps/min - each segment's multiplier says which) for
+        lock_min_duration_s or longer; gaps of up to lock_max_gap_s off-lock or missing-HR seconds
+        are bridged before the length test. Runs and walks only; for other sports nothing is
+        flagged and cadence_lock is listed in skipped.
+        kind=hr_model (heartrate; needs a power stream, 400 otherwise): HR modelled as
+        a + b x (power exponentially smoothed over tau_s) + c x minutes, fitted on this
+        activity's trusted seconds, or pooled over the athlete's same-sport activities from the
+        previous 30 days when this one is too short; flags HR more than residual_bpm from the
+        prediction for model_min_duration_s or longer (gaps of up to model_max_gap_s bridged
+        before the length test). The first 120 s (HR onset) are neither fitted nor flagged.
+        The fit is returned as model; when no
+        fit is good enough, hr_model is listed in skipped and nothing is flagged.
+        kind=spike (heartrate/power): short glitches - a Hampel filter (window_s, n_sigma) plus,
+        for heartrate, a jump-and-back rate limit (max_rate_bpm_per_s); power spikes must also
+        exceed 3x their 60 s median (and 1.75 x FTP / critical run power when set) for at most
+        5 s.
+        kind=all: every kind that applies to field, merged into one list. A spike within
+        spike_adjacent_s of a cadence_lock or hr_model segment widens that segment instead of
+        being listed on its own.
+        cadence_lock, hr_model and spike need no reference. reference="primary" is rejected (400)
+        for every kind except contact_loss. With a reference, a segment it
+        disagrees with (for heartrate, by a median of more than 15 bpm) is reference_confirmed=true and a segment it agrees with is dropped;
+        callers must not present an unconfirmed segment the same as a confirmed one.
       parameters:
         - name: field
           in: query
@@ -1348,15 +1366,70 @@ paths:
           schema:
             type: string
             description: >-
-              "power", "heartrate", or "cadence" for kind=contact_loss; must be "heartrate" for
-              kind=cadence_lock.
+              "power", "heartrate", or "cadence" for kind=contact_loss/all; "heartrate" for
+              kind=cadence_lock/hr_model; "heartrate" or "power" for kind=spike.
             example: heartrate
         - name: kind
           in: query
           required: true
           schema:
             type: string
-            enum: [contact_loss, cadence_lock]
+            enum: [contact_loss, cadence_lock, hr_model, spike, all]
+        - name: tolerance_bpm
+          in: query
+          required: false
+          schema: { type: number, minimum: 0.5, maximum: 20, default: 5 }
+          description: cadence_lock - max |HR - step rate| in bpm.
+        - name: lock_min_duration_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 10, maximum: 3600, default: 60 }
+          description: cadence_lock - minimum lock length in seconds.
+        - name: tau_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 10, maximum: 180, default: 45 }
+          description: hr_model - power smoothing time constant in seconds.
+        - name: residual_bpm
+          in: query
+          required: false
+          schema: { type: number, minimum: 3, maximum: 60, default: 15 }
+          description: hr_model - distance from the prediction, in bpm, that counts as wrong.
+        - name: model_min_duration_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 5, maximum: 3600, default: 30 }
+          description: hr_model - minimum flagged stretch in seconds.
+        - name: window_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 5, maximum: 61, default: 21 }
+          description: spike - Hampel window in seconds; an even value is rounded up to odd.
+        - name: n_sigma
+          in: query
+          required: false
+          schema: { type: number, minimum: 1, maximum: 10, default: 3 }
+          description: spike - Hampel threshold in robust standard deviations.
+        - name: max_rate_bpm_per_s
+          in: query
+          required: false
+          schema: { type: number, minimum: 1, maximum: 30, default: 4.5 }
+          description: spike (heartrate) - fastest plausible HR change in bpm per second.
+        - name: lock_max_gap_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 300, default: 10 }
+          description: cadence_lock - off-lock or missing-HR seconds bridged inside one lock (0 = strict).
+        - name: model_max_gap_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 300, default: 10 }
+          description: hr_model - in-model or missing-HR seconds bridged inside one flagged stretch (0 = strict).
+        - name: spike_adjacent_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 300, default: 10 }
+          description: all - a spike within this many seconds of a cadence_lock/hr_model segment widens it.
         - name: reference
           in: query
           required: false
@@ -1393,7 +1466,9 @@ paths:
         reference, and patches whatever it currently finds - flags are never stored, so the
         response always echoes the segments actually applied (not just a count), since a preview
         and its later commit could otherwise silently diverge if the underlying data changes
-        between the two. Explicit segments bypass detection entirely and are capped at 3600s
+        between the two. Flagged detection always uses the default thresholds, and when reference
+        is given only reference_confirmed segments are patched. A second where from_source has no
+        reading keeps its original value (never nulled). Explicit segments bypass detection entirely and are capped at 3600s
         total (a bigger request is whole-stream-rewrite territory - use merge/attach instead).
         409 if the segments overlap any other active (un-undone) patch on this activity/field -
         this keeps undo order-independent. preview=true computes and returns the exact result
@@ -1427,7 +1502,7 @@ paths:
                       description: Use GET .../streams/flags' own live result as the segments to apply.
                 kind:
                   type: string
-                  enum: [contact_loss, cadence_lock]
+                  enum: [contact_loss, cadence_lock, hr_model, spike, all]
                   nullable: true
                   description: Required when segments="flagged"; ignored otherwise.
                 reference:
@@ -6686,14 +6761,14 @@ components:
 
     StreamFlags:
       type: object
-      description: Issue #540 (phase 6). See GET /v1/activities/{id}/streams/flags.
+      description: Issues #540 (phase 6) and #636 (part 1). See GET /v1/activities/{id}/streams/flags.
       properties:
         field:
           type: string
           example: heartrate
         kind:
           type: string
-          enum: [contact_loss, cadence_lock]
+          enum: [contact_loss, cadence_lock, hr_model, spike, all]
         segments:
           type: array
           items:
@@ -6707,11 +6782,60 @@ components:
               reference_confirmed:
                 type: boolean
                 description: >-
-                  Always true for kind=contact_loss (both of its detectors already discard
-                  anything they can't confirm). For kind=cadence_lock, false means this segment
-                  was flagged on the cadence correlation alone, with no reference stream to
-                  confirm it - weaker evidence; callers must not present it the same as a
-                  confirmed segment.
+                  Always true for kind=contact_loss (its detectors discard anything they can't
+                  confirm). For cadence_lock, hr_model and spike, false means no reference
+                  stream (or too little of one) confirmed it - weaker evidence; callers must not
+                  present it the same as a confirmed segment.
+              kinds:
+                type: array
+                items:
+                  type: string
+                  enum: [contact_loss, cadence_lock, hr_model, spike]
+                description: >-
+                  Every detector that flagged (part of) this segment, contact_loss first. Only
+                  kind=all can list more than one.
+              multiplier:
+                type: [integer, "null"]
+                enum: [1, 2, null]
+                description: For a cadence lock, the step-rate multiplier HR was locked to.
+        params:
+          type: object
+          description: The thresholds actually used - defaults merged with any overrides.
+          properties:
+            tolerance_bpm: { type: number }
+            lock_min_duration_s: { type: integer }
+            tau_s: { type: integer }
+            residual_bpm: { type: number }
+            model_min_duration_s: { type: integer }
+            window_s: { type: integer }
+            n_sigma: { type: number }
+            max_rate_bpm_per_s: { type: number }
+            lock_max_gap_s: { type: integer }
+            model_max_gap_s: { type: integer }
+            spike_adjacent_s: { type: integer }
+        model:
+          description: The HR-from-power fit hr_model used (kind=hr_model/all), else null.
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                a: { type: number, description: Intercept, bpm. }
+                b: { type: number, description: bpm per watt of smoothed power. }
+                c: { type: number, description: Drift, bpm per minute. }
+                tau_s: { type: integer }
+                r2: { type: number }
+                rmse_bpm: { type: number, description: How closely the fit predicts the trusted seconds. }
+                n_samples: { type: integer }
+                fit_source:
+                  type: string
+                  enum: [activity, recent]
+                  description: >-
+                    "activity" = fitted on this activity; "recent" = pooled over the athlete's
+                    same-sport activities from the previous 30 days.
+        skipped:
+          type: array
+          items: { type: string }
+          description: Kinds that couldn't run (hr_model with no power, no good-enough fit, or on a multisport session; cadence_lock outside runs and walks).
 
     StreamPatchResult:
       type: object
@@ -6719,7 +6843,7 @@ components:
       properties:
         patch_id:
           type: [string, "null"]
-          description: Null when the request was a preview - nothing was created.
+          description: Null when nothing was created - a preview, or no segments to patch.
         field:
           type: string
         from_source:
@@ -6746,9 +6870,13 @@ components:
               type: integer
             kept_original:
               type: integer
-              description: Always 0 here - a patch always applies; there's no "keep original" case.
+              description: >-
+                Seconds inside the requested segments where the source had no reading, so the
+                activity kept its own value. Compare copied against the requested seconds to see
+                where the rest went.
             nulled:
               type: integer
+              description: Always 0 here - a patch never writes a null (the null policy is keep_original).
             dropouts_nulled:
               type: integer
               description: Always 0 here - dropout masking is a merge/attach concept, not a patch one.

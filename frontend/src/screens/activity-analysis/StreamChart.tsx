@@ -5,6 +5,7 @@ import { scaleLinear } from "d3-scale";
 import { area, line } from "d3-shape";
 import { getStreams } from "../../api/activities";
 import type { Activity } from "../../api/types";
+import { segmentToX, type FlaggedSegments } from "./flaggedRanges";
 
 type Metric = "power" | "heartrate" | "cadence";
 
@@ -19,6 +20,7 @@ const HEIGHT = 230;
 const MARGIN = { top: 10, right: 16, bottom: 24, left: 40 };
 
 interface Sample {
+  t: number;
   x: number;
   power: number | null;
   heartrate: number | null;
@@ -26,7 +28,7 @@ interface Sample {
   altitude: number | null;
 }
 
-export function StreamChart({ activity }: { activity: Activity }) {
+export function StreamChart({ activity, flagged }: { activity: Activity; flagged?: FlaggedSegments }) {
   const [metric, setMetric] = useState<Metric>(activity.avg_power ? "power" : "heartrate");
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -42,6 +44,7 @@ export function StreamChart({ activity }: { activity: Activity }) {
     const length = fields.time?.length ?? 0;
     const useDistance = activity.has_gps && fields.distance;
     return Array.from({ length }, (_, i) => ({
+      t: fields.time![i] ?? 0,
       x: useDistance ? (fields.distance![i] ?? 0) : (fields.time![i] ?? 0),
       power: fields.power?.[i] ?? null,
       heartrate: fields.heartrate?.[i] ?? null,
@@ -105,6 +108,9 @@ export function StreamChart({ activity }: { activity: Activity }) {
   }
 
   const activeMetric = METRICS.find((m) => m.key === metric)!;
+  const segments = (metric !== "cadence" && flagged?.[metric]) || [];
+  const times = samples.map((s) => s.t);
+  const xs = samples.map((s) => s.x);
   const hovered = hoverIndex != null ? samples[hoverIndex] : null;
 
   return (
@@ -149,6 +155,22 @@ export function StreamChart({ activity }: { activity: Activity }) {
           ))}
 
           <path d={chart.elevationArea(samples) ?? ""} fill="var(--line)" opacity={0.5} />
+          {segments.map((segment) => {
+            const [from, to] = segmentToX(segment, times, xs).map((v) => chart.x(v));
+            return (
+              <rect
+                key={segment.join("-")}
+                data-testid="flagged-range"
+                x={from}
+                y={0}
+                // A spike of a few seconds would otherwise be too thin to see.
+                width={Math.max(to - from, 2)}
+                height={chart.innerHeight}
+                fill="var(--ember)"
+                opacity={0.18}
+              />
+            );
+          })}
           <path d={chart.metricLine(samples) ?? ""} fill="none" stroke={activeMetric.color} strokeWidth={2} />
 
           {hovered && (
@@ -159,6 +181,10 @@ export function StreamChart({ activity }: { activity: Activity }) {
           )}
         </g>
       </svg>
+
+      {segments.length > 0 && (
+        <div style={{ fontSize: 11, color: "var(--ink3)" }}>Shaded: flagged by the data quality check.</div>
+      )}
 
       {hovered && (
         <div style={{ display: "flex", gap: 18, fontSize: 12, color: "var(--ink2)" }}>

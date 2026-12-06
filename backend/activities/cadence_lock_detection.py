@@ -1,138 +1,68 @@
-"""Issue #540 (phase 6): detects a wrist HR stream correlating with cadence instead of a
-reference strap/pedal stream ("cadence lock" - a known wrist-optical HR failure mode: the sensor
-loses a real pulse signal and the algorithm it runs falls back to arm-swing/cadence rhythm
-instead). Genuinely new - no dropout_detection/implausible_jump_detection precedent to mirror
-structurally; the thresholds below are this module's own proposal, untested against real TICKR
-data (flagged in the PR, see issue #540's own design doc). Mirrors backend_java's
-activities/calc/CadenceLockDetector - keep the two in sync when changing either.
+"""Issue #636 (part 1, replaces #540 phase 6's correlation detector): detects a wrist HR stream
+locked onto step rate ("cadence lock" - the optical sensor loses the pulse and reports arm-swing
+rhythm instead). Detection is by *level*, not correlation: the common real lock is a steady one
+(flat HR sitting on flat cadence), which a correlation test can't see because neither series
+varies. Mirrors backend_java's activities/calc/CadenceLockDetector - keep the two in sync.
 
-Ship behind the same "always computed, never silently trusted" posture dropout_detection already
-established (report confidence/evidence, let the athlete/UI judge) - this module never
-auto-patches anything itself; it only ever reports what it found."""
+Reference-free and pure: it only reports what it found. Confirmation against a second HR source
+is applied by stream_flag_service, uniformly across the reference-free detectors."""
 
 from dataclasses import dataclass
 
-from .stream_comparison import MIN_OVERLAP_SAMPLES, pearson
+from .flag_runs import merge_close_runs, runs_from_seconds
 
-_WINDOW_SECONDS = 60
-_STEP_SECONDS = 10  # sliding window hop
-_LOCK_CORRELATION_THRESHOLD = 0.85  # Pearson r between HR and cadence within a window
-_MIN_WINDOW_SAMPLES = MIN_OVERLAP_SAMPLES  # reuses stream_comparison's own floor, not a new value
-_MIN_CADENCE_CV = 0.02  # coefficient of variation (std/mean) the window's cadence series must
-# reach before its Pearson r is trusted - on a near-constant cadence (steady-state running, the
-# common case) r between two low-variance series is noise-dominated and can spuriously cross the
-# lock threshold, while the actual lock signature requires HR to track cadence *variation*, which
-# needs variation. Untested guess, tuned alongside _LOCK_CORRELATION_THRESHOLD.
+# 5, not 3: on real wrist locks (Chicago 2025, act_inll0uvbuvljov) HR drifts 4-6 bpm off step
+# rate for seconds at a time while still plainly locked, and 3 bpm split one 8-min lock into three.
+DEFAULT_TOLERANCE_BPM = 5.0
+DEFAULT_MIN_DURATION_S = 60
+# Steps per minute = cadence x multiplier: x2 when cadence is stored per leg (Garmin's run
+# cadence), x1 when a device already reports steps/min. Ordered so a tie keeps x2, the common case.
+_MULTIPLIERS = (2, 1)
+# Locked stretches separated by at most this many unlocked (or missing-HR) seconds are one lock - a
+# one-off spike, a dropped sample or a single noisy second shouldn't split a 15-min lock.
+DEFAULT_MAX_GAP_S = 10
 
 
 @dataclass(frozen=True)
 class LockRun:
     start_t: int
-    end_t: int  # note: DropoutRun/ImplausibleRun use start_t+length, not start_t+end_t - callers
-    # assembling a combined streams/flags response normalize both shapes to one [start_t, end_t]
-    # inclusive pair (see stream_flag_service.py).
-    cadence_correlation: float
-    reference_correlation: float | None  # None if no reference stream was available
+    end_t: int  # inclusive
+    multiplier: int  # the step-rate multiplier HR was locked to (1 or 2)
 
 
-def _coefficient_of_variation(values: list[float]) -> float:
-    n = len(values)
-    mean = sum(values) / n
-    if mean == 0:
-        return 0.0
-    variance = sum((v - mean) ** 2 for v in values) / n
-    return (variance**0.5) / mean
-
-
-def _windows(start: int, end: int) -> list[tuple[int, int]]:
-    """Half-open [window_start, window_start + _WINDOW_SECONDS) windows hopping by _STEP_SECONDS,
-    covering [start, end]."""
-    windows = []
-    t = start
-    while t < end:
-        windows.append((t, t + _WINDOW_SECONDS))
-        t += _STEP_SECONDS
-    return windows
-
-
-def _paired(
-    hr: dict[int, int], cadence: dict[int, int], window_start: int, window_end: int
-) -> list[tuple[int, float, float]]:
-    return [(t, float(hr[t]), float(cadence[t])) for t in range(window_start, window_end) if t in hr and t in cadence]
+def _locked_runs(
+    hr: dict[int, int],
+    cadence: dict[int, int],
+    multiplier: int,
+    tolerance_bpm: float,
+    min_duration_s: int,
+    max_gap_s: int,
+) -> list[tuple[int, int]]:
+    """Stretches where |hr - cadence*multiplier| <= tolerance_bpm, with gaps of up to max_gap_s
+    out-of-tolerance or missing-HR seconds bridged, at least min_duration_s long. Bridging comes
+    *before* the length test, so a lock broken into sub-minute pieces by a few dropped samples is
+    still one lock. With max_gap_s=0 this is exactly the centred rolling form
+    `(hr - steps).abs().rolling(min_duration_s, center=True).max() <= tolerance_bpm` expanded back
+    to the seconds its passing windows cover."""
+    within = [t for t in hr if t in cadence and abs(hr[t] - cadence[t] * multiplier) <= tolerance_bpm]
+    bridged = merge_close_runs(runs_from_seconds(within), max_gap_s)
+    return [(s, e) for s, e in bridged if e - s + 1 >= min_duration_s]
 
 
 def detect_cadence_lock(
-    hr_primary: dict[int, int],
+    hr: dict[int, int],
     cadence: dict[int, int],
-    reference_hr: dict[int, int] | None,
+    tolerance_bpm: float = DEFAULT_TOLERANCE_BPM,
+    min_duration_s: int = DEFAULT_MIN_DURATION_S,
+    max_gap_s: int = DEFAULT_MAX_GAP_S,
 ) -> list[LockRun]:
-    """Slides a _WINDOW_SECONDS window (hop _STEP_SECONDS) over hr_primary's overlap with
-    cadence; windows whose cadence coefficient of variation (std/mean) is below _MIN_CADENCE_CV
-    are skipped outright - on a near-constant cadence (steady-state running, the common case)
-    Pearson r between two low-variance series is noise-dominated and can spuriously cross the
-    lock threshold, while the actual lock signature requires HR to track cadence *variation*,
-    which needs variation. For each remaining window with >= _MIN_WINDOW_SAMPLES paired seconds,
-    computes Pearson r between hr_primary and cadence. Flags a window when that correlation >=
-    _LOCK_CORRELATION_THRESHOLD AND, when reference_hr is available, the window's HR-vs-reference
-    correlation is lower than its HR-vs-cadence correlation (HR is tracking the wrist's own
-    cadence sensor better than it's tracking a presumed-truth HR source - the actual lock
-    signature). With no reference_hr, flags on the cadence-correlation threshold alone - weaker
-    evidence, same "no reference, no confirmation" caution as detect_implausible_jumps, so the
-    response/UI must visibly distinguish reference-confirmed flags from reference_hr=None ones
-    rather than presenting both identically. Adjacent/overlapping flagged windows are merged into
-    one LockRun. Mirrors backend_java's CadenceLockDetector - keep in sync."""
-    overlap_ts = sorted(set(hr_primary) & set(cadence))
-    if not overlap_ts:
-        return []
-
-    flagged: list[tuple[int, int, float, float | None]] = []
-    for window_start, window_end in _windows(overlap_ts[0], overlap_ts[-1] + 1):
-        pairs = _paired(hr_primary, cadence, window_start, window_end)
-        if len(pairs) < _MIN_WINDOW_SAMPLES:
-            continue
-        cadence_values = [c for _, _, c in pairs]
-        if _coefficient_of_variation(cadence_values) < _MIN_CADENCE_CV:
-            continue
-        cadence_correlation = pearson([(h, c) for _, h, c in pairs])
-        if cadence_correlation < _LOCK_CORRELATION_THRESHOLD:
-            continue
-
-        reference_correlation: float | None = None
-        if reference_hr is not None:
-            reference_pairs = [(hr_primary[t], reference_hr[t]) for t, _, _ in pairs if t in reference_hr]
-            if len(reference_pairs) < _MIN_WINDOW_SAMPLES:
-                continue
-            reference_correlation = pearson(reference_pairs)
-            if reference_correlation >= cadence_correlation:
-                continue
-
-        window_ts = [t for t, _, _ in pairs]
-        flagged.append((window_ts[0], window_ts[-1], cadence_correlation, reference_correlation))
-
-    return _merge_runs(flagged)
-
-
-def _merge_runs(flagged: list[tuple[int, int, float, float | None]]) -> list[LockRun]:
-    """Adjacent/overlapping flagged windows merge into one LockRun, keeping the strongest
-    (highest) cadence_correlation among the merged windows as the reported value, and the
-    reference_correlation that goes with it - a merged run is "reference-confirmed" overall only
-    if every window that makes it up was (matching this module's own "no reference, no
-    confirmation" caution: a run can't borrow confirmation from a neighboring window)."""
-    if not flagged:
-        return []
-    flagged = sorted(flagged, key=lambda f: f[0])
-    runs: list[LockRun] = []
-    current_start, current_end, best_corr, best_ref_corr = flagged[0]
-    any_unconfirmed = best_ref_corr is None
-    for start, end, corr, ref_corr in flagged[1:]:
-        if start <= current_end:
-            current_end = max(current_end, end)
-            any_unconfirmed = any_unconfirmed or ref_corr is None
-            if corr > best_corr:
-                best_corr, best_ref_corr = corr, ref_corr
-        else:
-            runs.append(LockRun(current_start, current_end, best_corr, None if any_unconfirmed else best_ref_corr))
-            current_start, current_end, best_corr, best_ref_corr = start, end, corr, ref_corr
-            any_unconfirmed = ref_corr is None
-    runs.append(LockRun(current_start, current_end, best_corr, None if any_unconfirmed else best_ref_corr))
-    return runs
+    """Flags runs where HR sits within tolerance_bpm of step rate for at least min_duration_s.
+    Gaps of up to max_gap_s seconds are bridged (see _locked_runs). Tries each multiplier and keeps
+    the one that explains more locked seconds."""
+    best_multiplier, best_runs, best_seconds = _MULTIPLIERS[0], [], 0
+    for multiplier in _MULTIPLIERS:
+        runs = _locked_runs(hr, cadence, multiplier, tolerance_bpm, min_duration_s, max_gap_s)
+        seconds = sum(e - s + 1 for s, e in runs)
+        if seconds > best_seconds:
+            best_multiplier, best_runs, best_seconds = multiplier, runs, seconds
+    return [LockRun(s, e, best_multiplier) for s, e in best_runs]

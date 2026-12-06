@@ -51,7 +51,7 @@ class StreamPatchServiceIntegrationTest extends IntegrationTest {
 	private Activity newActivity(User athlete, String name, String device) {
 		Activity activity = new Activity();
 		activity.setAthlete(athlete);
-		activity.setSport(Sport.BIKE);
+		activity.setSport(Sport.RUN);
 		activity.setName(name);
 		activity.setDevice(device);
 		activity.setStartDate(START);
@@ -115,6 +115,45 @@ class StreamPatchServiceIntegrationTest extends IntegrationTest {
 		assertThat(patch.getSegments()).containsExactly(List.of(4, 5));
 		assertThat(patch.getPreviousValues()).containsOnly(Map.entry("4", 0), Map.entry("5", 0));
 		assertThat(patch.getUndoneAt()).isNull();
+	}
+
+	@Test
+	void patchNeverWritesANullOverAValue() {
+		User athlete = newAthlete("java-patch-keep-original@example.cc");
+		Activity target = newActivity(athlete, "Target", "Edge 530");
+		Activity source = newActivity(athlete, "Source", "Favero Assioma");
+		addConstant(target, 10, "power", 200);
+		addRecordsWith(source, 10, (record, t) -> record.setPower(t == 5 ? null : 220));
+		ActivitySourceService.AttachResult attach = sourceService.attachStream(target.getId(), source.getId(), "power",
+				0, false, null);
+
+		streamPatchService.patchStream(target.getId(), "power", attach.sourceId(), List.of(new Segment(4, 5)), null,
+				null, false);
+
+		assertThat(powerAt(target, 4)).isEqualTo(220);
+		assertThat(powerAt(target, 5)).isEqualTo(200);
+	}
+
+	@Test
+	void flaggedPatchWithAReferenceSkipsUnconfirmedSegments() {
+		User athlete = newAthlete("java-patch-unconfirmed@example.cc");
+		Activity target = newActivity(athlete, "Target", "Epix");
+		Activity source = newActivity(athlete, "Source", "Tickr");
+		addRecordsWith(target, 60, (record, t) -> {
+			record.setHeartrate(160);
+			record.setCadence(80);
+		});
+		// Reference covers under half of the locked stretch, so the segment stays unconfirmed.
+		addRecordsWith(source, 60, (record, t) -> record.setHeartrate(t < 10 ? 120 : null));
+		ActivitySourceService.AttachResult attach = sourceService.attachStream(target.getId(), source.getId(),
+				"heartrate", 0, false, "strap");
+
+		StreamPatchResult result = streamPatchService.patchStream(target.getId(), "heartrate", attach.sourceId(), null,
+				ActivityStreamFlagService.Kind.CADENCE_LOCK, attach.sourceId(), false);
+
+		assertThat(result.segments()).isEmpty();
+		assertThat(result.patchId()).isNull();
+		assertThat(streamPatchRepository.findByActivityId(target.getId())).isEmpty();
 	}
 
 	@Test
@@ -216,19 +255,19 @@ class StreamPatchServiceIntegrationTest extends IntegrationTest {
 	 * that a detector's own run-length cap already bounds it - true for contact_loss's two
 	 * detectors, but CadenceLockDetector's merged runs have no length cap of their own, so a
 	 * long-running lock episode could otherwise patch an unbounded span. The cap is now applied
-	 * to the resolved segments regardless of path; a real 3700s cadence-lock run (continuously
-	 * correlated, so it merges into one run spanning the whole fixture) is long enough to exceed
-	 * the 3600s cap without needing to shrink the constant for the test. */
+	 * to the resolved segments regardless of path; a real 3700s level lock (HR = 2 x cadence
+	 * throughout, which the strap reference disagrees with) is long enough to exceed the 3600s cap
+	 * without needing to shrink the constant for the test. */
 	@Test
 	void flaggedCadenceLockSegmentsAreStillCapped() {
 		User athlete = newAthlete("java-patch-cadence-lock-cap@example.cc");
 		Activity target = newActivity(athlete, "Target", "Epix");
 		Activity source = newActivity(athlete, "Source", "Tickr");
 		addRecordsWith(target, 3700, (record, t) -> {
-			record.setHeartrate(t % 2 == 0 ? 152 : 148);
-			record.setCadence(t % 2 == 0 ? 90 : 70);
+			record.setHeartrate(160);
+			record.setCadence(80);
 		});
-		addConstant(source, 3700, "heartrate", 150);
+		addConstant(source, 3700, "heartrate", 120);
 		ActivitySourceService.AttachResult attach = sourceService.attachStream(target.getId(), source.getId(),
 				"heartrate", 0, false, "strap");
 

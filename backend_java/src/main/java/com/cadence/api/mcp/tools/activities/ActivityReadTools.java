@@ -282,34 +282,68 @@ public class ActivityReadTools {
 				zoneBreakdown != null && zoneBreakdown, excludeDropouts == null || excludeDropouts);
 	}
 
-	@McpTool(name = "detect_stream_flags", description = "Issue #540 (phase 6): detects "
-			+ "contact-loss or cadence-lock runs on one of activityId's streams - read-only, "
-			+ "always recomputed fresh, never persisted, same stance compareStreams' own dropout "
-			+ "detection already takes. kind=contact_loss: field=power re-runs compareStreams' own "
-			+ "dropout detection; field=heartrate or cadence instead detects a "
-			+ "physiologically-impossible second-to-second jump (frozen or garbage sensor value), "
-			+ "confirmed only when reference stays smooth and plausible throughout the run - with "
-			+ "no reference, nothing is confirmed. kind=cadence_lock (field must be heartrate) "
-			+ "detects a wrist HR stream correlating with activityId's own cadence instead of a "
-			+ "true pulse signal; each flagged segment's referenceConfirmed is true only when "
-			+ "reference was given and tracked HR less well than cadence did - with no reference, "
-			+ "segments are flagged on the cadence correlation alone (weaker evidence); don't "
-			+ "treat an unconfirmed segment the same as a confirmed one. reference accepts either "
-			+ "\"primary\" or a real source id from list_activity_sources.",
+	@McpTool(name = "detect_stream_flags", description = "Issues #540/#636: detects bad stretches "
+			+ "in one of activityId's streams - read-only, always recomputed fresh, never persisted. "
+			+ "kind: CONTACT_LOSS (power/heartrate/cadence) - power dropouts, or "
+			+ "physiologically-impossible HR/cadence jumps; needs reference to confirm anything. "
+			+ "CADENCE_LOCK (heartrate) - HR within toleranceBpm (default 5) of step rate (cadence x2, "
+			+ "or x1 for devices that report steps/min) for lockMinDurationS (default 60) or longer, "
+			+ "bridging gaps of up to lockMaxGapS (default 10) off-lock or missing-HR seconds; "
+			+ "each segment's multiplier says which. Runs and walks only; otherwise listed in skipped. HR_MODEL (heartrate, needs power) - HR modelled "
+			+ "as a + b x power smoothed over tauS (default 45) + drift, fitted on this activity's "
+			+ "trusted seconds (or the athlete's recent same-sport activities); flags HR more than "
+			+ "residualBpm (default 15) from the prediction for modelMinDurationS (default 30) or "
+			+ "longer, bridging gaps of up to modelMaxGapS (default 10). The fit is returned as model. SPIKE (heartrate/power) - short glitches: "
+			+ "Hampel filter (windowS default 21, nSigma default 3) plus, for heartrate, a "
+			+ "jump-and-back rate limit (maxRateBpmPerS default 4.5). ALL - every kind that applies "
+			+ "to field, merged; each segment lists its kinds. A spike within spikeAdjacentS "
+			+ "(default 10) of a CADENCE_LOCK/HR_MODEL segment widens that segment instead of being "
+			+ "listed on its own. Kinds that couldn't run are listed in skipped. HR_MODEL is skipped on multisport sessions; run it on the legs. CADENCE_LOCK, HR_MODEL and SPIKE need no reference. When reference "
+			+ "(\"primary\" or a source id from list_activity_sources) is given, segments it "
+			+ "disagrees with are reference_confirmed and segments it agrees with are dropped. "
+			+ "Don't treat an unconfirmed segment the same as a confirmed one. Omitted thresholds "
+			+ "use the defaults; the response's params echoes the values used.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false))
 	public ActivityStreamFlagService.StreamFlagsResult detectStreamFlags(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
-			@McpToolParam(description = "'power', 'heartrate', or 'cadence' for kind=contact_loss; must be "
-					+ "'heartrate' for kind=cadence_lock.", required = true) String field,
-			@McpToolParam(description = "'contact_loss' or 'cadence_lock'.", required = true) Kind kind,
+			@McpToolParam(description = "'power', 'heartrate', or 'cadence' - see kind for which each kind "
+					+ "supports.", required = true) String field,
+			@McpToolParam(description = "'contact_loss', 'cadence_lock', 'hr_model', 'spike' or 'all'.",
+					required = true) Kind kind,
 			@McpToolParam(description = "\"primary\" or a source id from list_activity_sources - the "
 					+ "corroborating stream. Omitting it is allowed but yields weaker (or no) confirmation.",
-					required = false) String reference) {
+					required = false) String reference,
+			@McpToolParam(description = "cadence_lock: max |HR - step rate| in bpm (default 5).",
+					required = false) Double toleranceBpm,
+			@McpToolParam(description = "cadence_lock: minimum lock length in seconds (default 60).",
+					required = false) Integer lockMinDurationS,
+			@McpToolParam(description = "hr_model: power smoothing time constant in seconds (default 45).",
+					required = false) Integer tauS,
+			@McpToolParam(description = "hr_model: bpm from the prediction that counts as wrong (default 15).",
+					required = false) Double residualBpm,
+			@McpToolParam(description = "hr_model: minimum flagged stretch in seconds (default 30).",
+					required = false) Integer modelMinDurationS,
+			@McpToolParam(description = "spike: Hampel window in seconds, odd (default 21).",
+					required = false) Integer windowS,
+			@McpToolParam(description = "spike: Hampel threshold in robust standard deviations (default 3).",
+					required = false) Double nSigma,
+			@McpToolParam(description = "spike (heartrate): fastest plausible HR change in bpm/s (default 4.5).",
+					required = false) Double maxRateBpmPerS,
+			@McpToolParam(description = "cadence_lock: off-lock or missing-HR seconds bridged inside one lock "
+					+ "(default 10; 0 = strict).", required = false) Integer lockMaxGapS,
+			@McpToolParam(description = "hr_model: in-model or missing-HR seconds bridged inside one flagged "
+					+ "stretch (default 10; 0 = strict).", required = false) Integer modelMaxGapS,
+			@McpToolParam(description = "all: a spike within this many seconds of a cadence_lock/hr_model "
+					+ "segment widens it instead of being listed separately (default 10).",
+					required = false) Integer spikeAdjacentS) {
 		authorizer.requireScope(McpScopes.ACTIVITIES_READ);
 		Activity activity = activityService.getActivity(activityId);
 		accessGuard.requireRead(activity.getAthlete().getId());
-		return streamFlagService.detectStreamFlags(activityId, field, kind, reference);
+		ActivityStreamFlagService.FlagParams params = ActivityStreamFlagService.FlagParams.of(toleranceBpm,
+				lockMinDurationS, tauS, residualBpm, modelMinDurationS, windowS, nSigma, maxRateBpmPerS, lockMaxGapS,
+				modelMaxGapS, spikeAdjacentS);
+		return streamFlagService.detectStreamFlags(activityId, field, kind, reference, params);
 	}
 
 	@McpTool(name = "get_merge_rules", description = "Issue #501 (phase 4): the automatic-merge "

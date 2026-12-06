@@ -18,6 +18,7 @@ import type {
   StreamComparison,
   StreamComparisonField,
   StreamFlagKind,
+  StreamFlagParams,
   StreamFlags,
   StreamPatchResult,
   StreamsResponse,
@@ -221,17 +222,19 @@ export function getStreamComparison(
   return apiFetch<StreamComparison>(`/v1/activities/${id}/streams/compare${params}`);
 }
 
-/** Issue #540 (phase 6). Detects contact-loss or cadence-lock runs on one of this activity's
- * streams - read-only, always recomputed fresh, never persisted. reference accepts "primary" or
- * a real source id from listActivitySources; omitting it yields weaker (or, for contact_loss on
- * heartrate/cadence, no) confirmation. */
+/** Issues #540/#636. Detects bad stretches (contact loss, cadence lock, HR-model outliers,
+ * spikes) on one of this activity's streams - read-only, always recomputed fresh, never
+ * persisted. reference accepts "primary" or a real source id from listActivitySources; omitting
+ * it yields weaker (or, for contact_loss on heartrate/cadence, no) confirmation. thresholds
+ * overrides any detector defaults. */
 export function detectStreamFlags(
   id: string,
   field: StreamComparisonField,
   kind: StreamFlagKind,
   reference?: string,
+  thresholds?: Partial<StreamFlagParams>,
 ): Promise<StreamFlags> {
-  const params = toQueryString({ field, kind, reference });
+  const params = toQueryString({ field, kind, reference, ...thresholds });
   return apiFetch<StreamFlags>(`/v1/activities/${id}/streams/flags${params}`);
 }
 
