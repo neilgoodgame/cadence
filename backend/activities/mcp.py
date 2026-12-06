@@ -929,7 +929,7 @@ class ActivityMCPTools(ScopedMCPToolset):
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        normalized_segments = segments if segments == "flagged" else [tuple(s) for s in segments]
+        normalized_segments = _parse_segments(segments)
         result = stream_patch_service.patch_stream(
             activity_id, field, from_source, normalized_segments, kind=kind, reference=reference, preview=preview
         )
