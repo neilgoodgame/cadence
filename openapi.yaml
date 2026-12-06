@@ -6869,9 +6869,13 @@ components:
               type: integer
             kept_original:
               type: integer
-              description: Always 0 here - a patch always applies; there's no "keep original" case.
+              description: >-
+                Seconds inside the requested segments where the source had no reading, so the
+                activity kept its own value. Compare copied against the requested seconds to see
+                where the rest went.
             nulled:
               type: integer
+              description: Always 0 here - a patch never writes a null (the null policy is keep_original).
             dropouts_nulled:
               type: integer
               description: Always 0 here - dropout masking is a merge/attach concept, not a patch one.

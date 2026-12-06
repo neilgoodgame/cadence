@@ -999,9 +999,10 @@ export interface StreamFlags {
   skipped: string[];
 }
 
-/** Same shape as MergeFieldCount, for the one field a patch touches - kept_original/
- * dropouts_nulled are always 0 here (a patch always applies; dropout masking is a merge/attach
- * concept, not a patch one), kept only for shape parity with the merge counts. */
+/** Same shape as MergeFieldCount, for the one field a patch touches. kept_original is the seconds
+ * in the requested segments where the source had no reading, so the activity kept its own value.
+ * nulled and dropouts_nulled are always 0 here (a patch never writes a null, and dropout masking
+ * is a merge/attach concept), kept only for shape parity with the merge counts. */
 export interface StreamPatchFieldCount {
   copied: number;
   kept_original: number;
