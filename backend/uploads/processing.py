@@ -1,6 +1,6 @@
 import logging
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date, timedelta
 
 from django.core.files.storage import default_storage
@@ -872,7 +872,12 @@ def recompute_tss_for_athlete(athlete: User) -> int:
     return updated
 
 
-def recompute_tss_for_athlete_from(athlete: User, start: date, sport: str | None = None) -> int:
+def recompute_tss_for_athlete_from(
+    athlete: User,
+    start: date,
+    sport: str | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> int:
     """As recompute_tss_for_athlete, but only activities dated on/after `start` (issue #545) - a
     duplicate-status change on an activity dated d can only alter the ledger from d onward, so
     earlier activities' stored references (and thus ratings) are untouched. `sport` (issue #616)
@@ -886,18 +891,27 @@ def recompute_tss_for_athlete_from(athlete: User, start: date, sport: str | None
     ).exclude(sport__in=("multisport", "transition"))
     if sport is not None:
         candidates = candidates.filter(sport=sport)
+    activities = list(candidates)
+    total = len(activities)
+    if on_progress is not None:
+        on_progress(0, total)
     updated = 0
-    for activity in candidates:
+    for processed, activity in enumerate(activities, start=1):
         power_series = list(activity.records.order_by("t").values_list("power", flat=True))
         hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
         if rate_activity(activity, athlete, power_series, hr_series):
             activity.save(update_fields=["intensity", "tss"])
             updated += 1
+        if on_progress is not None:
+            on_progress(processed, total)
     return updated
 
 
 def recompute_after_duplicate_change(
-    athlete: User, fields: Iterable[str] | None = None, from_date: date | None = None
+    athlete: User,
+    fields: Iterable[str] | None = None,
+    from_date: date | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> None:
     """Issue #498: shared by mark_duplicate/unmark_duplicate/set_primary (activities/views.py),
     resolve_duplicates_batch/undo_batch (activities/duplicate_batches.py), and the ingest-time and
@@ -919,6 +933,10 @@ def recompute_after_duplicate_change(
     minimum of their dates and rebuild once. Mirrors backend_java's ActivityService
     .recomputeAfterDuplicateChange - keep the two in sync when changing either.
 
+    ``progress(phase, current, total)``, if given, is called as the rebuild goes: ``phase`` is the
+    threshold field while its ledger rebuilds, then "tss" for the re-rate (with from_date only) -
+    athletes/threshold_rebuild.py's job progress.
+
     Lives here rather than in activities/views.py (where it originated) because this module
     needs it too, and activities/views.py already imports recompute_tss_for_athlete from here -
     the reverse import would be circular."""
@@ -928,16 +946,19 @@ def recompute_after_duplicate_change(
     for field in ("ftp", "critical_run_power", "threshold_pace"):
         if field not in selected:
             continue
-        if from_date is None:
-            for _ in rebuild_history_stream(athlete, field):
-                pass
-        else:
-            for _ in rebuild_history_stream_from(athlete, field, from_date):
-                pass
+        stream = (
+            rebuild_history_stream(athlete, field)
+            if from_date is None
+            else rebuild_history_stream_from(athlete, field, from_date)
+        )
+        for current, total in stream:
+            if progress is not None:
+                progress(field, current, total)
     if from_date is None:
         recompute_tss_for_athlete(athlete)
     else:
-        recompute_tss_for_athlete_from(athlete, from_date)
+        on_progress = None if progress is None else (lambda current, total: progress("tss", current, total))
+        recompute_tss_for_athlete_from(athlete, from_date, on_progress=on_progress)
 
 
 def threshold_fields_affected_by_demoted_duplicate(demoted_activity_id: str, sport: str) -> list[str]:

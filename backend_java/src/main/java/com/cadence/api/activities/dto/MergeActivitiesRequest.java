@@ -3,6 +3,7 @@ package com.cadence.api.activities.dto;
 import com.cadence.api.activities.ActivityMergeApplyService.NullPolicy;
 import com.cadence.api.activities.ActivityMergeApplyService.ZeroPolicy;
 import com.cadence.api.activities.MergeCopyMode;
+import com.cadence.api.activities.ThresholdRebuildMode;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -18,10 +19,11 @@ import java.util.List;
  * fields=["heartrate"]} or {@code ["cadence"]} - ignored for {@code ["power"]}, which still
  * classifies by device instead. {@code zeroPolicy} (issue #541) is likewise boxed/optional -
  * omitted means {@code as_null}, the documented default - and only meaningful when "power" is
- * one of {@code fields}. */
+ * one of {@code fields}. {@code thresholdRebuild} is likewise optional - omitted means {@code
+ * queue}: the athlete-wide threshold-ledger/TSS rebuild runs as a job after the merge commits. */
 public record MergeActivitiesRequest(@NotBlank String sourceId, @NotEmpty List<String> fields,
 		@NotNull NullPolicy nullPolicy, Integer offsetSeconds, Boolean hideSource, Boolean preview,
-		MergeCopyMode copyMode, String sourceKind, ZeroPolicy zeroPolicy) {
+		MergeCopyMode copyMode, String sourceKind, ZeroPolicy zeroPolicy, ThresholdRebuildMode thresholdRebuild) {
 
 	public boolean hideSourceOrDefault() {
 		return hideSource != null && hideSource;
@@ -37,5 +39,9 @@ public record MergeActivitiesRequest(@NotBlank String sourceId, @NotEmpty List<S
 
 	public ZeroPolicy zeroPolicyOrDefault() {
 		return zeroPolicy != null ? zeroPolicy : ZeroPolicy.AS_NULL;
+	}
+
+	public ThresholdRebuildMode thresholdRebuildOrDefault() {
+		return thresholdRebuild != null ? thresholdRebuild : ThresholdRebuildMode.QUEUE;
 	}
 }

@@ -1,0 +1,59 @@
+import type { MergeThresholdRebuild, ThresholdRebuildJob } from "../../api/types";
+
+/** How the merge dialog handles the athlete-wide threshold-history/TSS rebuild a merge needs.
+ * "background" and "wait" both queue it on the server; "wait" keeps the dialog open on a progress
+ * bar until it finishes. "skip" leaves it for Preferences > Best efforts. */
+export type RebuildChoice = "background" | "wait" | "skip";
+
+export const REBUILD_CHOICES: { value: RebuildChoice; label: string; hint: string }[] = [
+  {
+    value: "background",
+    label: "In the background",
+    hint: "Thresholds and TSS catch up shortly after the merge.",
+  },
+  {
+    value: "wait",
+    label: "Now, showing progress",
+    hint: "Wait here until thresholds and TSS are rebuilt.",
+  },
+  {
+    value: "skip",
+    label: "Not now",
+    hint: "Rebuild later from Preferences > Best efforts.",
+  },
+];
+
+export function thresholdRebuildParam(choice: RebuildChoice): MergeThresholdRebuild {
+  return choice === "skip" ? "skip" : "queue";
+}
+
+const PHASE_LABELS: Record<NonNullable<ThresholdRebuildJob["phase"]>, string> = {
+  ftp: "Rebuilding FTP history",
+  critical_run_power: "Rebuilding critical run power history",
+  threshold_pace: "Rebuilding threshold pace history",
+  tss: "Re-rating TSS",
+};
+
+export function isRebuildFinished(job: ThresholdRebuildJob | undefined): boolean {
+  return job?.status === "ready" || job?.status === "failed";
+}
+
+/** 0-1 within the running phase, or null while the size of the phase isn't known yet. */
+export function rebuildPhaseFraction(job: ThresholdRebuildJob): number | null {
+  if (job.status === "ready") return 1;
+  if (!job.total_items) return null;
+  return Math.min(1, job.processed_items / job.total_items);
+}
+
+/** e.g. "Re-rating TSS - 40 of 300 activities (step 2 of 2)". */
+export function rebuildProgressLabel(job: ThresholdRebuildJob): string {
+  if (job.status === "queued") return "Waiting to start…";
+  if (job.status === "ready") return "Thresholds and TSS rebuilt.";
+  if (job.status === "failed") return job.error_message || "The rebuild failed.";
+  if (!job.phase) return "Starting…";
+  const steps = [...job.fields, "tss"];
+  const step = steps.indexOf(job.phase) + 1;
+  const counts = job.total_items ? ` - ${job.processed_items} of ${job.total_items} activities` : "";
+  const stepText = step > 0 ? ` (step ${step} of ${steps.length})` : "";
+  return `${PHASE_LABELS[job.phase]}${counts}${stepText}`;
+}

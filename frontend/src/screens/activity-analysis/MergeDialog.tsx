@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { mergeActivity, unmergeActivity } from "../../api/activities";
+import { getThresholdRebuildJob } from "../../api/athletes";
 import {
   ApiError,
   MERGE_ACTIVITY_FIELDS,
@@ -10,8 +11,20 @@ import {
   type MergeNullPolicy,
   type MergeResult,
   type MergeStreamField,
+  type ThresholdRebuildJob,
 } from "../../api/types";
 import { MergeOverlayChart } from "./MergeOverlayChart";
+import {
+  REBUILD_CHOICES,
+  isRebuildFinished,
+  rebuildPhaseFraction,
+  rebuildProgressLabel,
+  thresholdRebuildParam,
+  type RebuildChoice,
+} from "./mergeThresholdRebuild";
+
+// How often the dialog polls a queued rebuild while it's open.
+const REBUILD_POLL_MS = 2000;
 
 function errorMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
@@ -111,6 +124,61 @@ function SummaryRow({ label, before, after, unit }: { label: string; before: num
   );
 }
 
+function RebuildProgress({ job }: { job: ThresholdRebuildJob | undefined }) {
+  if (!job) return <div style={{ fontSize: 13, color: "var(--ink2)" }}>Starting the threshold and TSS rebuild…</div>;
+  const fraction = rebuildPhaseFraction(job);
+  const failed = job.status === "failed";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      <div style={{ fontSize: 13, color: failed ? "var(--danger, #c0392b)" : "var(--ink2)" }}>{rebuildProgressLabel(job)}</div>
+      {!failed && (
+        <div
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={fraction == null ? undefined : Math.round(fraction * 100)}
+          style={{ height: 6, borderRadius: 3, background: "var(--line)", overflow: "hidden" }}
+        >
+          <div
+            style={{
+              height: "100%",
+              width: fraction == null ? "100%" : `${Math.round(fraction * 100)}%`,
+              background: "var(--ember)",
+              opacity: fraction == null ? 0.3 : 1,
+              transition: "width 0.3s",
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** What the applied view says about the rebuild, by choice and server outcome. */
+function RebuildStatus({
+  choice,
+  outcome,
+  job,
+}: {
+  choice: RebuildChoice;
+  outcome: MergeResult["threshold_rebuild"];
+  job: ThresholdRebuildJob | undefined;
+}) {
+  const note: React.CSSProperties = { fontSize: 13, color: "var(--ink2)" };
+  if (outcome === "skipped") {
+    return <div style={note}>Thresholds and TSS weren't rebuilt. Rebuild them from Preferences &gt; Best efforts when you're ready.</div>;
+  }
+  if (outcome !== "queued") return null;
+  if (choice === "wait" || job?.status === "failed") return <RebuildProgress job={job} />;
+  return (
+    <div style={note}>
+      {job?.status === "ready"
+        ? "Thresholds and TSS rebuilt."
+        : "Rebuilding thresholds and TSS in the background - you can close this."}
+    </div>
+  );
+}
+
 /** Issue #501 phase 2. Preview → pick fields/null-policy/offset → merge → undo, for one
  * target/source pair. `target` keeps its id; `source`'s selected fields are copied in. */
 export function MergeDialog({
@@ -130,6 +198,7 @@ export function MergeDialog({
   const [offsetOverride, setOffsetOverride] = useState<number | null>(null);
   const [hideSource, setHideSource] = useState(defaultHideSource);
   const [applied, setApplied] = useState<MergeResult | null>(null);
+  const [rebuildChoice, setRebuildChoice] = useState<RebuildChoice>("background");
 
   const fieldsArray = useMemo(() => Array.from(fields).sort(), [fields]);
 
@@ -155,6 +224,7 @@ export function MergeDialog({
         offset_seconds: offsetOverride,
         hide_source: hideSource,
         preview: false,
+        threshold_rebuild: thresholdRebuildParam(rebuildChoice),
       }),
     onSuccess: (result) => {
       setApplied(result);
@@ -164,6 +234,26 @@ export function MergeDialog({
       queryClient.invalidateQueries({ queryKey: ["duplicates"] });
     },
   });
+
+  const rebuildJobId = applied?.threshold_rebuild_job_id ?? null;
+  const rebuildJobQuery = useQuery({
+    queryKey: ["threshold-rebuild-job", rebuildJobId],
+    queryFn: () => getThresholdRebuildJob(target.athlete_id, rebuildJobId!),
+    enabled: rebuildJobId != null,
+    refetchInterval: (query) => (isRebuildFinished(query.state.data) ? false : REBUILD_POLL_MS),
+  });
+  const rebuildJob = rebuildJobQuery.data;
+  const rebuildRunning = rebuildJobId != null && !isRebuildFinished(rebuildJob);
+
+  // The rebuild re-rates TSS/intensity on every later activity and can move thresholds, so
+  // refresh what shows them once it lands.
+  const rebuildStatus = rebuildJob?.status;
+  useEffect(() => {
+    if (rebuildStatus !== "ready") return;
+    for (const key of ["activity", "activities", "thresholds", "threshold-history", "threshold-suggestions", "fitness"]) {
+      queryClient.invalidateQueries({ queryKey: [key] });
+    }
+  }, [rebuildStatus, queryClient]);
 
   const undoMutation = useMutation({
     mutationFn: () => unmergeActivity(target.id),
@@ -225,6 +315,10 @@ export function MergeDialog({
                 <SummaryRow label="Normalized power" before={applied.before.norm_power} after={applied.after.norm_power} unit="w" />
                 <SummaryRow label="TSS" before={applied.before.tss} after={applied.after.tss} unit="" />
               </div>
+              <RebuildStatus choice={rebuildChoice} outcome={applied.threshold_rebuild} job={rebuildJob} />
+              {rebuildJobQuery.isError && (
+                <div style={{ fontSize: 13, color: "var(--danger, #c0392b)" }}>{errorMessage(rebuildJobQuery.error)}</div>
+              )}
               {undoMutation.isError && <div style={{ fontSize: 13, color: "var(--danger, #c0392b)" }}>{errorMessage(undoMutation.error)}</div>}
             </>
           ) : (
@@ -288,6 +382,27 @@ export function MergeDialog({
                 Hide the source as a duplicate of this activity
               </label>
 
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink3)", marginBottom: 6 }}>
+                  Rebuild thresholds and TSS from this activity onwards
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {REBUILD_CHOICES.map((choice) => (
+                    <label key={choice.value} style={{ display: "flex", alignItems: "baseline", gap: 8, fontSize: 13, cursor: "pointer" }}>
+                      <input
+                        type="radio"
+                        name="merge-threshold-rebuild"
+                        checked={rebuildChoice === choice.value}
+                        onChange={() => setRebuildChoice(choice.value)}
+                      />
+                      <span>
+                        {choice.label} <span style={{ color: "var(--ink3)" }}>- {choice.hint}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
               {fieldsArray.length === 0 && (
                 <div style={{ fontSize: 13, color: "var(--ink3)" }}>Pick at least one field to preview the merge.</div>
               )}
@@ -310,11 +425,17 @@ export function MergeDialog({
         <div style={{ padding: "16px 24px 24px", borderTop: "1px solid var(--line)", display: "flex", gap: 10, justifyContent: "flex-end" }}>
           {applied ? (
             <>
-              <button style={SECONDARY_BUTTON} disabled={undoMutation.isPending} onClick={() => undoMutation.mutate()}>
+              {/* Undo runs its own rebuild, which would race the queued one - wait for it first. */}
+              <button
+                style={{ ...SECONDARY_BUTTON, opacity: rebuildRunning ? 0.6 : 1 }}
+                disabled={undoMutation.isPending || rebuildRunning}
+                title={rebuildRunning ? "Available once the rebuild finishes." : undefined}
+                onClick={() => undoMutation.mutate()}
+              >
                 {undoMutation.isPending ? "Undoing…" : "Undo"}
               </button>
               <button style={PRIMARY_BUTTON} onClick={onClose}>
-                Done
+                {rebuildChoice === "wait" && rebuildRunning ? "Continue in background" : "Done"}
               </button>
             </>
           ) : (

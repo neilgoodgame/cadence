@@ -192,6 +192,10 @@ class MergeActivitiesSerializer(serializers.Serializer):
     # a confirmed power-meter dropout the same as a missing source sample; "keep" preserves the
     # pre-#541 behavior of copying a dropout zero through like any other reading.
     zero_policy = serializers.ChoiceField(choices=[("keep", "Keep"), ("as_null", "As null")], default="as_null")
+    # "queue" (default) runs the athlete-wide threshold-ledger/TSS rebuild as a ThresholdRebuildJob
+    # after the merge; "skip" leaves it for the athlete to run later. See merge_service's
+    # ThresholdRebuildMode - "inline" is internal only and not accepted here.
+    threshold_rebuild = serializers.ChoiceField(choices=[("queue", "Queue"), ("skip", "Skip")], default="queue")
 
 
 class SetPrimarySourceSerializer(serializers.Serializer):

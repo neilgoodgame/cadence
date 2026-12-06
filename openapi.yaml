@@ -1120,10 +1120,14 @@ paths:
         ever created or deleted. Uses offset_seconds if given, otherwise resolves one by
         cross-correlating cadence (falling back to power) over a search window around the
         two activities' start_date delta. Then runs the same shared post-processing chain an
-        upload does (derived stats, decoupling/durability, duration curve, best efforts, the
-        threshold ledger/TSS cascade, workout matching), and optionally hides source_id as a
-        #498 duplicate. preview=true computes and returns the exact same result without
-        writing anything - it can never disagree with a later real merge of the same request.
+        upload does (derived stats, decoupling/durability, duration curve, best efforts,
+        workout matching), and optionally hides source_id as a #498 duplicate. The
+        athlete-wide threshold ledger/TSS cascade that follows - which re-reads every later
+        activity, so from an old activity takes minutes - is not run inside the request:
+        threshold_rebuild chooses whether it is queued as a background job (see GET
+        /v1/athletes/{id}/threshold-rebuild-jobs/{job_id}) or skipped. preview=true computes
+        and returns the exact same result without writing anything - it can never disagree with
+        a later real merge of the same request.
       requestBody:
         required: true
         content:
@@ -1203,6 +1207,18 @@ paths:
                     same as a missing source second, so null_policy's own choice then applies;
                     keep preserves the pre-#541 behavior of copying a dropout zero through
                     unchanged.
+                threshold_rebuild:
+                  type: string
+                  enum: [queue, skip]
+                  default: queue
+                  description: >-
+                    When the athlete-wide threshold ledger/TSS rebuild a real merge needs runs,
+                    from the target's date onwards (the target's own stats are always re-derived
+                    in the request). queue (default) records a ThresholdRebuildJob and runs it in
+                    the background once the merge is saved - the response's
+                    threshold_rebuild_job_id is the job to poll. skip runs nothing; the athlete
+                    rebuilds later (POST .../recompute-threshold-history, then .../recompute-tss).
+                    Ignored for a preview.
       responses:
         "200":
           description: The merge's outcome.
@@ -2794,6 +2810,36 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           description: A running-power-source recompute is already running for this athlete.
+
+  /v1/athletes/{id}/threshold-rebuild-jobs/{job_id}:
+    parameters:
+      - $ref: "#/components/parameters/AthleteId"
+      - name: job_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Athletes & zones]
+      summary: Poll a threshold rebuild job
+      operationId: getThresholdRebuildJob
+      description: >-
+        Progress of the threshold ledger/TSS rebuild a merge queued (MergeResult
+        threshold_rebuild_job_id). Poll while status is queued or processing, honouring
+        Retry-After. A job left unfinished by a server restart is restarted automatically.
+      responses:
+        "200":
+          description: The job's current state.
+          headers:
+            Retry-After:
+              description: Present while queued or processing - seconds to wait before polling again.
+              schema: { type: integer, example: 2 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ThresholdRebuildJob" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/athletes/{id}/threshold-suggestions:
     parameters:
@@ -6583,6 +6629,50 @@ components:
             Issue #503 (phase 1). Set only when copy_mode=attach actually attached a stream
             (never on a preview, which attaches nothing). Null for every overwrite merge.
           example: src_9f2a7c
+        threshold_rebuild:
+          type: [string, "null"]
+          enum: [queued, skipped, not_needed, null]
+          description: >-
+            What happened to the threshold ledger/TSS rebuild: queued (poll
+            threshold_rebuild_job_id), skipped (threshold_rebuild=skip), or not_needed (nothing
+            merged can define a threshold - neither activity is a bike or run, or an attach
+            didn't change the primary stream). Null for a preview.
+        threshold_rebuild_job_id:
+          type: [string, "null"]
+          description: Set only when threshold_rebuild is queued.
+          example: trb_9f2a7c
+
+    ThresholdRebuildJob:
+      type: object
+      properties:
+        id: { type: string, example: trb_9f2a7c }
+        object: { type: string, enum: [threshold_rebuild_job] }
+        status: { type: string, enum: [queued, processing, ready, failed] }
+        phase:
+          type: [string, "null"]
+          enum: [ftp, critical_run_power, threshold_pace, tss, null]
+          description: >-
+            The step running - each of fields' ledgers in turn, then tss (re-rating every
+            activity from from_date). Null until the job starts.
+        processed_items:
+          type: integer
+          description: Activities processed in the current phase - restarts at each phase.
+        total_items:
+          type: [integer, "null"]
+          description: Activities in the current phase. Null until known.
+        error_message:
+          type: string
+          description: Empty unless status is failed.
+        activity_id:
+          type: [string, "null"]
+          description: The merge target the rebuild was queued for. Null if it has since been deleted.
+        fields:
+          type: array
+          items: { type: string, enum: [ftp, critical_run_power, threshold_pace] }
+        from_date: { type: string, format: date }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        completed_at: { type: [string, "null"], format: date-time }
 
     MergeActivitySummary:
       type: object

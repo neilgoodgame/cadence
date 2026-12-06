@@ -203,3 +203,11 @@ def apply_threshold_decay() -> None:
                 resimulate_suffix(athlete, field, today)
             except Exception:
                 logger.exception("Threshold decay daily job failed for athlete %s field %s", athlete.pk, field)
+
+
+@shared_task(max_retries=0)  # type: ignore[untyped-decorator]
+def run_threshold_rebuild(job_id: str) -> None:
+    """See athletes/threshold_rebuild.py."""
+    from .threshold_rebuild import run_job
+
+    run_job(job_id)

@@ -126,6 +126,16 @@ def recompute_after_merge(target_id: str, threshold_fields: Iterable[str] | None
     attempt_workout_match(activity, activity.athlete)
 
 
+def recompute_after_merge_without_cascade(target_id: str) -> None:
+    """recompute_after_merge without the athlete-wide cascade: the target's own stats and its
+    workout-match attempt only. For a merge that queues the cascade as a ThresholdRebuildJob (or
+    skips it) instead of running it inside its own request. Mirrors backend_java's
+    ActivityPostProcessingService.recomputeAfterMergeWithoutCascade."""
+    recompute_activity_level_only(target_id)
+    activity = Activity.objects.get(pk=target_id)
+    attempt_workout_match(activity, activity.athlete)
+
+
 def recompute_activity_level_only(target_id: str) -> None:
     """Issue #503 (phase 2): everything recompute_after_merge does except the athlete-wide
     cascade and the workout-match attempt. A bulk caller re-designating many activities for one

@@ -644,7 +644,12 @@ export interface MergeActivityParams {
   offset_seconds?: number | null;
   hide_source?: boolean;
   preview?: boolean;
+  /** When the athlete-wide threshold-history/TSS rebuild runs: "queue" (the default) as a
+   * background job after the merge is saved, or "skip" - rebuild later from Preferences. */
+  threshold_rebuild?: MergeThresholdRebuild;
 }
+
+export type MergeThresholdRebuild = "queue" | "skip";
 
 export interface MergeFieldCount {
   copied: number;
@@ -671,6 +676,10 @@ export interface MergeResult {
   before: MergeActivitySummary;
   after: MergeActivitySummary;
   source_hidden: boolean;
+  /** What happened to the threshold-history/TSS rebuild - null for a preview. "queued" means
+   * threshold_rebuild_job_id is set; poll it with getThresholdRebuildJob. */
+  threshold_rebuild?: "queued" | "skipped" | "done" | "not_needed" | null;
+  threshold_rebuild_job_id?: string | null;
 }
 
 export interface AthleteUpdate {
@@ -1267,6 +1276,25 @@ export interface BestEffortRecomputeJob {
   processed_items: number;
   error_message: string;
   created_at: string;
+  completed_at: string | null;
+}
+
+/** GET /v1/athletes/{id}/threshold-rebuild-jobs/{job_id} - the rebuild a merge queues. phase is
+ * the step running (each threshold field's ledger, then "tss"); processed_items/total_items count
+ * activities within that step and restart at each phase. */
+export interface ThresholdRebuildJob {
+  id: string;
+  object: "threshold_rebuild_job";
+  status: BestEffortRecomputeJobStatus;
+  phase: ThresholdFieldName | "tss" | null;
+  processed_items: number;
+  total_items: number | null;
+  error_message: string;
+  activity_id: string | null;
+  fields: ThresholdFieldName[];
+  from_date: string;
+  created_at: string;
+  started_at: string | null;
   completed_at: string | null;
 }
 

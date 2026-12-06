@@ -23,12 +23,19 @@ from core.permissions import user_may_read, user_may_write
 
 from . import threshold_exclusions, threshold_suggestions
 from .decay_load import load_by_day_for_athlete
-from .models import BestEffortRecomputeJob, RunningPowerSourceRecomputeJob, ThresholdHistory, ZoneSet
+from .models import (
+    BestEffortRecomputeJob,
+    RunningPowerSourceRecomputeJob,
+    ThresholdHistory,
+    ThresholdRebuildJob,
+    ZoneSet,
+)
 from .serializers import (
     AthleteUpdateSerializer,
     BestEffortRecomputeJobSerializer,
     FitnessPointSerializer,
     RunningPowerSourceRecomputeJobSerializer,
+    ThresholdRebuildJobSerializer,
     ZoneSetReplaceSerializer,
     ZoneSetSerializer,
 )
@@ -1038,6 +1045,21 @@ class BestEffortRecomputeJobDetailView(APIView):
         response = Response(BestEffortRecomputeJobSerializer(job).data)
         if job.status in ("queued", "processing"):
             response["Retry-After"] = "5"
+        return response
+
+
+class ThresholdRebuildJobDetailView(APIView):
+    """Progress of a ThresholdRebuildJob - what the merge dialog polls when the athlete chooses
+    to wait for the rebuild. Retry-After (seconds) while the job is unfinished. Mirrors
+    backend_java's ThresholdRebuildJobController."""
+
+    def get(self, request: Request, id: str, job_id: str) -> Response:
+        job = get_object_or_404(ThresholdRebuildJob, pk=job_id, athlete_id=id)
+        _require_read(request, job.athlete_id)
+
+        response = Response(ThresholdRebuildJobSerializer(job).data)
+        if job.status in ("queued", "processing"):
+            response["Retry-After"] = "2"
         return response
 
 

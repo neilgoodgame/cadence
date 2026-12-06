@@ -19,6 +19,7 @@ import type {
   ThresholdFieldName,
   ThresholdHistoryPoint,
   ThresholdHistoryResponse,
+  ThresholdRebuildJob,
   ThresholdSuggestion,
   ThresholdsSummary,
   Zone,
@@ -288,6 +289,11 @@ export async function* recomputeStatsStream(athleteId: string): AsyncGenerator<R
       else yield { type: "progress", current: parsed.current ?? 0, total: parsed.total ?? 0 };
     } catch { /* ignore malformed */ }
   }
+}
+
+/** The threshold-history/TSS rebuild a merge queued (MergeResult.threshold_rebuild_job_id). */
+export function getThresholdRebuildJob(athleteId: string, jobId: string): Promise<ThresholdRebuildJob> {
+  return apiFetch<ThresholdRebuildJob>(`/v1/athletes/${athleteId}/threshold-rebuild-jobs/${jobId}`);
 }
 
 export function trimBestEfforts(athleteId: string): Promise<void> {

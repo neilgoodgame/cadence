@@ -1,0 +1,250 @@
+package com.cadence.api.athletes;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.cadence.api.activities.Activity;
+import com.cadence.api.activities.ActivityRepository;
+import com.cadence.api.activities.ActivityService;
+import com.cadence.api.activities.Record;
+import com.cadence.api.activities.RecordId;
+import com.cadence.api.activities.RecordRepository;
+import com.cadence.api.common.domain.Sport;
+import com.cadence.api.support.IntegrationTest;
+import com.cadence.api.tokens.AccessTokenService;
+import com.cadence.api.tokens.dto.CreateAccessTokenRequest;
+import com.cadence.api.users.User;
+import com.cadence.api.users.UserRepository;
+import com.jayway.jsonpath.JsonPath;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+
+/**
+ * The merge endpoint's {@code threshold_rebuild} option and the job it queues. Integration tests
+ * run jobs inline (see {@code IntegrationTest}), so a queued job is already finished when the
+ * merge returns; the background path is covered by constructing the service with inline=false.
+ */
+@AutoConfigureMockMvc
+class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
+
+	private static final Instant START = Instant.parse("2026-03-01T09:00:00Z");
+
+	@Autowired
+	private MockMvc mockMvc;
+	@Autowired
+	private ActivityRepository activityRepository;
+	@Autowired
+	private RecordRepository recordRepository;
+	@Autowired
+	private UserRepository userRepository;
+	@Autowired
+	private AccessTokenService accessTokenService;
+	@Autowired
+	private ThresholdRebuildJobRepository jobRepository;
+	@Autowired
+	private ThresholdRebuildJobService inlineJobService;
+	@Autowired
+	private ActivityService activityService;
+	@Autowired
+	private PlatformTransactionManager transactionManager;
+
+	private User newAthlete(String email) {
+		User user = new User();
+		user.setEmail(email);
+		user.setName("Rebuild Job Test");
+		user.setPassword("irrelevant-for-this-test");
+		return userRepository.save(user);
+	}
+
+	private Activity newActivity(User athlete, Sport sport, String name) {
+		Activity activity = new Activity();
+		activity.setAthlete(athlete);
+		activity.setSport(sport);
+		activity.setName(name);
+		activity.setStartDate(START);
+		activity = activityRepository.save(activity);
+		for (int t = 0; t < 10; t++) {
+			Record record = new Record();
+			record.setId(new RecordId(activity.getId(), START.plusSeconds(t)));
+			record.setActivity(activity);
+			record.setT(t);
+			record.setPower(200 + t);
+			record.setCadence(85);
+			recordRepository.save(record);
+		}
+		return activity;
+	}
+
+	private String bearer(User user) {
+		return "Bearer " + accessTokenService.create(user,
+				new CreateAccessTokenRequest("rebuild-job-test", List.of("activities:read", "activities:write"), null,
+						null), Set.of()).secret();
+	}
+
+	private String mergeBody(Activity source, String thresholdRebuild) {
+		return "{\"source_id\":\"" + source.getId() + "\",\"fields\":[\"power\"],\"null_policy\":\"keep_original\","
+				+ "\"offset_seconds\":0" + (thresholdRebuild == null ? "" : ",\"threshold_rebuild\":\"" + thresholdRebuild + "\"")
+				+ "}";
+	}
+
+	private String merge(User athlete, Activity target, Activity source, String thresholdRebuild) throws Exception {
+		return mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge")
+						.header("Authorization", bearer(athlete)).contentType(MediaType.APPLICATION_JSON)
+						.content(mergeBody(source, thresholdRebuild)))
+				.andExpect(status().isOk())
+				.andReturn().getResponse().getContentAsString();
+	}
+
+	private long jobCountFor(User athlete) {
+		return jobRepository.findAll().stream().filter(job -> job.getAthlete().getId().equals(athlete.getId())).count();
+	}
+
+	@Test
+	void mergeQueuesTheRebuildByDefaultAndTheJobReportsItsOutcome() throws Exception {
+		User athlete = newAthlete("rebuild-job-default@example.cc");
+		Activity target = newActivity(athlete, Sport.BIKE, "Target");
+		Activity source = newActivity(athlete, Sport.BIKE, "Source");
+
+		String response = merge(athlete, target, source, null);
+		assertThat((String) JsonPath.read(response, "$.threshold_rebuild")).isEqualTo("queued");
+		String jobId = JsonPath.read(response, "$.threshold_rebuild_job_id");
+		assertThat(jobId).startsWith("trb_");
+
+		mockMvc.perform(get("/v1/athletes/" + athlete.getId() + "/threshold-rebuild-jobs/" + jobId)
+						.header("Authorization", bearer(athlete)))
+				.andExpect(status().isOk())
+				.andExpect(header().doesNotExist("Retry-After"))
+				.andExpect(jsonPath("$.status").value("ready"))
+				.andExpect(jsonPath("$.fields[0]").value("ftp"))
+				.andExpect(jsonPath("$.activity_id").value(target.getId()))
+				.andExpect(jsonPath("$.from_date").value("2026-03-01"))
+				.andExpect(jsonPath("$.phase").value("tss"))
+				.andExpect(jsonPath("$.error_message").value(""))
+				.andExpect(jsonPath("$.completed_at").exists());
+	}
+
+	@Test
+	void skipSavesTheMergeWithoutQueuingAJob() throws Exception {
+		User athlete = newAthlete("rebuild-job-skip@example.cc");
+		Activity target = newActivity(athlete, Sport.BIKE, "Target");
+		Activity source = newActivity(athlete, Sport.BIKE, "Source");
+
+		String response = merge(athlete, target, source, "skip");
+
+		assertThat((String) JsonPath.read(response, "$.merge_id")).isNotNull();
+		assertThat((String) JsonPath.read(response, "$.threshold_rebuild")).isEqualTo("skipped");
+		assertThat((Object) JsonPath.read(response, "$.threshold_rebuild_job_id")).isNull();
+		assertThat(jobCountFor(athlete)).isZero();
+		// The target's own stats are still re-derived straight away.
+		assertThat(activityRepository.findById(target.getId()).orElseThrow().getAvgPower()).isNotNull();
+	}
+
+	@Test
+	void aMergeOfSportsWithNoThresholdNeedsNoRebuild() throws Exception {
+		User athlete = newAthlete("rebuild-job-not-needed@example.cc");
+		Activity target = newActivity(athlete, Sport.SWIM, "Target");
+		Activity source = newActivity(athlete, Sport.SWIM, "Source");
+
+		String response = merge(athlete, target, source, null);
+
+		assertThat((String) JsonPath.read(response, "$.threshold_rebuild")).isEqualTo("not_needed");
+		assertThat(jobCountFor(athlete)).isZero();
+	}
+
+	@Test
+	void previewReportsNoRebuildAndQueuesNothing() throws Exception {
+		User athlete = newAthlete("rebuild-job-preview@example.cc");
+		Activity target = newActivity(athlete, Sport.BIKE, "Target");
+		Activity source = newActivity(athlete, Sport.BIKE, "Source");
+		String body = mergeBody(source, null).replace("}", ",\"preview\":true}");
+
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.threshold_rebuild").doesNotExist());
+		assertThat(jobCountFor(athlete)).isZero();
+	}
+
+	@Test
+	void inlineIsNotAcceptedFromTheApi() throws Exception {
+		User athlete = newAthlete("rebuild-job-inline-rejected@example.cc");
+		Activity target = newActivity(athlete, Sport.BIKE, "Target");
+		Activity source = newActivity(athlete, Sport.BIKE, "Source");
+
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(mergeBody(source, "inline")))
+				.andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void anotherAthletesJobIsNotFound() throws Exception {
+		User owner = newAthlete("rebuild-job-owner@example.cc");
+		User other = newAthlete("rebuild-job-other@example.cc");
+		Activity target = newActivity(owner, Sport.BIKE, "Target");
+		Activity source = newActivity(owner, Sport.BIKE, "Source");
+		String jobId = JsonPath.read(merge(owner, target, source, null), "$.threshold_rebuild_job_id");
+
+		mockMvc.perform(get("/v1/athletes/" + other.getId() + "/threshold-rebuild-jobs/" + jobId)
+						.header("Authorization", bearer(other)))
+				.andExpect(status().isNotFound());
+	}
+
+	@Test
+	void aBackgroundJobRunsAfterQueueReturns() throws Exception {
+		User athlete = newAthlete("rebuild-job-background@example.cc");
+		Activity activity = newActivity(athlete, Sport.BIKE, "Ride");
+		ThresholdRebuildJobService backgroundService = new ThresholdRebuildJobService(jobRepository, userRepository,
+				activityService, transactionManager, false);
+
+		String jobId = backgroundService.queue(athlete, activity, EnumSet.of(ThresholdField.FTP),
+				LocalDate.of(2026, 3, 1)).getId();
+
+		ThresholdRebuildJob job = awaitFinished(jobId, Duration.ofSeconds(30));
+		assertThat(job.getStatus()).isEqualTo(ThresholdRebuildJobStatus.READY);
+		assertThat(job.getStartedAt()).isNotNull();
+	}
+
+	@Test
+	void resumeRestartsAJobAPreviousProcessLeftUnfinished() {
+		User athlete = newAthlete("rebuild-job-resume@example.cc");
+		ThresholdRebuildJob orphan = new ThresholdRebuildJob();
+		orphan.setAthlete(athlete);
+		orphan.setFields(List.of("ftp"));
+		orphan.setFromDate(LocalDate.of(2026, 3, 1));
+		orphan.setStatus(ThresholdRebuildJobStatus.PROCESSING);
+		orphan.setProcessedItems(5);
+		orphan = jobRepository.save(orphan);
+
+		inlineJobService.resumeUnfinished();
+
+		ThresholdRebuildJob resumed = jobRepository.findById(orphan.getId()).orElseThrow();
+		assertThat(resumed.getStatus()).isEqualTo(ThresholdRebuildJobStatus.READY);
+		assertThat(resumed.getCompletedAt()).isNotNull();
+	}
+
+	private ThresholdRebuildJob awaitFinished(String jobId, Duration timeout) throws InterruptedException {
+		Instant deadline = Instant.now().plus(timeout);
+		while (Instant.now().isBefore(deadline)) {
+			ThresholdRebuildJob job = jobRepository.findById(jobId).orElseThrow();
+			if (job.getStatus().isFinished()) {
+				return job;
+			}
+			Thread.sleep(100);
+		}
+		throw new AssertionError("Job " + jobId + " did not finish within " + timeout);
+	}
+}

@@ -531,16 +531,36 @@ public class ActivityService {
 	 * several activities (a batch, a setPrimary's re-pointed siblings) pass the MINIMUM of
 	 * their dates and rebuild once. */
 	public void recomputeAfterDuplicateChange(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate) {
+		recomputeAfterDuplicateChange(athlete, fields, fromDate, RebuildProgress.NONE);
+	}
+
+	/** Progress for {@link #recomputeAfterDuplicateChange(User, java.util.Set, LocalDate,
+	 * RebuildProgress)}: {@code phase} is a {@link ThresholdField} wire value while that field's
+	 * ledger rebuilds, then {@code "tss"} for the re-rate. */
+	@FunctionalInterface
+	public interface RebuildProgress {
+		RebuildProgress NONE = (phase, current, total) -> { };
+
+		void report(String phase, int current, int total);
+	}
+
+	/** As {@link #recomputeAfterDuplicateChange(User, java.util.Set, LocalDate)}, reporting
+	 * progress - {@code ThresholdRebuildJobService} runs the post-merge cascade through here. */
+	public void recomputeAfterDuplicateChange(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate,
+			RebuildProgress progress) {
 		if (fields.isEmpty()) {
 			return;
 		}
 		for (ThresholdField field : ThresholdField.values()) {
 			if (fields.contains(field)) {
+				String phase = field.wireValue();
 				if (fromDate == null) {
-					thresholdHistoryService.rebuildHistory(athlete, field, (current, total) -> { });
+					thresholdHistoryService.rebuildHistory(athlete, field,
+							(current, total) -> progress.report(phase, current, total));
 				}
 				else {
-					thresholdHistoryService.rebuildHistoryFrom(athlete, field, fromDate, (current, total) -> { });
+					thresholdHistoryService.rebuildHistoryFrom(athlete, field, fromDate,
+							(current, total) -> progress.report(phase, current, total));
 				}
 			}
 		}
@@ -548,7 +568,9 @@ public class ActivityService {
 			tssRecomputeService.recomputeForAthlete(athlete);
 		}
 		else {
-			tssRecomputeService.recomputeForAthleteFrom(athlete, fromDate.atStartOfDay(ZoneOffset.UTC).toInstant());
+			tssRecomputeService.recomputeForAthleteFromWithProgress(athlete,
+					fromDate.atStartOfDay(ZoneOffset.UTC).toInstant(),
+					(current, total) -> progress.report("tss", current, total));
 		}
 	}
 

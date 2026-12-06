@@ -141,6 +141,15 @@ public class ActivityPostProcessingService {
 		workoutAutoMatchService.attemptMatch(targetId);
 	}
 
+	/** {@link #recomputeAfterMerge} without the athlete-wide cascade: the target's own stats and
+	 * its workout-match attempt only. For a merge that queues the cascade as a {@code
+	 * ThresholdRebuildJob} (or skips it) instead of running it inside its own request. */
+	@Transactional
+	public void recomputeAfterMergeWithoutCascade(String targetId) {
+		recomputeActivityLevelOnly(targetId);
+		workoutAutoMatchService.attemptMatch(targetId);
+	}
+
 	/** Issue #503 (phase 2): everything {@link #recomputeAfterMerge} does except the athlete-wide
 	 * cascade and the workout-match attempt. A bulk caller re-designating many activities for one
 	 * athlete (e.g. {@code RunningPowerSourceRecomputeService}) calls this per activity, then

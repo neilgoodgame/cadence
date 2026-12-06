@@ -20,7 +20,7 @@ from athletes.zones import get_or_create_zone_set, reference_for
 from core.exceptions import ConflictError
 
 from . import stream_comparison
-from .activity_post_processing import recompute_after_merge
+from .activity_post_processing import recompute_after_merge, recompute_after_merge_without_cascade
 from .dropout_detection import DropoutRun, build_reference, detect_dropouts
 from .merge_alignment import align
 from .merge_apply import ZeroPolicy
@@ -148,6 +148,7 @@ def attach_stream(
     preview: bool = False,
     source_kind: str | None = None,
     zero_policy: ZeroPolicy = "as_null",
+    run_cascade: bool = True,
 ) -> AttachResult:
     """Attaches source's field stream onto target as a non-primary ActivityStream, aligned to
     target's own timeline using the same cross-correlation ``run_merge`` uses for ``overwrite``
@@ -160,7 +161,9 @@ def attach_stream(
     classify()). zero_policy (issue #541) is likewise only meaningful for field="power".
     preview=True computes and returns the result without writing anything (no
     transaction-rollback trick needed here, unlike ``overwrite`` - nothing is written unless
-    preview is False, so there's nothing to undo)."""
+    preview is False, so there's nothing to undo). run_cascade=False skips the athlete-wide
+    threshold-ledger/TSS rebuild after an auto-swap (the target's own stats are still
+    re-derived) - merge_service queues or skips it itself, per the merge's threshold_rebuild."""
     validate_field(field)
     _validate_source_kind(field, source_kind)
     target = get_object_or_404(Activity, pk=target_id)
@@ -230,7 +233,10 @@ def attach_stream(
             # for the Merge row merge_service._run_attach is about to create - see
             # AttachResult.demoted_source_id's own docstring.
             _, demoted_source_id = _swap_primary_stream(target_id, field, activity_source.id)
-            recompute_after_merge(target_id)
+            if run_cascade:
+                recompute_after_merge(target_id)
+            else:
+                recompute_after_merge_without_cascade(target_id)
             became_primary = True
 
     return AttachResult(

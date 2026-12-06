@@ -10,17 +10,20 @@ hand-simulated computation. Mirrors backend_java's ActivityMergeService - keep t
 when changing either.
 """
 
-from typing import TypedDict
+from datetime import date
+from typing import Literal, TypedDict
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import ValidationError
 
+from athletes.threshold_rebuild import THRESHOLD_FIELDS, queue_threshold_rebuild
 from gear.mileage import apply_duplicate_change
 
 from .activity_post_processing import (
     recompute_activity_level_only,
     recompute_after_merge,
+    recompute_after_merge_without_cascade,
     threshold_fields_for_sports,
 )
 from .activity_source_service import VALID_FIELDS as ATTACHABLE_FIELDS
@@ -58,6 +61,37 @@ class MergeResult(TypedDict):
     # Issue #503 (phase 1): set only when copy_mode="attach" actually attached a stream (never
     # on a preview, which attaches nothing). None for every "overwrite" merge.
     attached_source_id: str | None
+    # What happened to the athlete-wide threshold-ledger/TSS rebuild: "queued" (poll
+    # threshold_rebuild_job_id), "skipped", "done" (ran inline) or "not_needed" (nothing merged
+    # can define a threshold). None for a preview.
+    threshold_rebuild: str | None
+    threshold_rebuild_job_id: str | None
+
+
+# When a real merge runs the athlete-wide threshold-ledger/TSS rebuild that follows it (the
+# target's own stats are always re-derived straight away): "queue" as a ThresholdRebuildJob after
+# the merge commits - the API default, since inline it can outlast CloudFront's 120s origin
+# timeout; "skip" not at all - the athlete rebuilds later from Preferences; "inline" inside the
+# merge's own transaction - internal only, for ingest-time auto-merge, which must finish its
+# rebuild before the upload's next step. Not accepted from the API. Mirrors backend_java's
+# ThresholdRebuildMode.
+ThresholdRebuildMode = Literal["queue", "skip", "inline"]
+API_THRESHOLD_REBUILD_MODES = ("queue", "skip")
+
+
+def _rebuild_outcome(
+    target: Activity, fields: list[str] | tuple[str, ...], mode: ThresholdRebuildMode
+) -> tuple[str, str | None]:
+    """Call after the merge's transaction has committed - a queued job's task must see it."""
+    if not fields:
+        return "not_needed", None
+    if mode == "inline":
+        return "done", None
+    if mode == "skip":
+        return "skipped", None
+    start_date: date = target.start_date.date()
+    job = queue_threshold_rebuild(target.athlete, target, fields, start_date)
+    return ("queued", job.id) if job else ("not_needed", None)
 
 
 def _is_multisport_linked(activity: Activity) -> bool:
@@ -135,6 +169,7 @@ def _run_attach(
     preview: bool,
     source_kind: str | None,
     zero_policy: ZeroPolicy,
+    threshold_rebuild: ThresholdRebuildMode,
 ) -> MergeResult:
     """Issue #503 (phases 1-3): copy_mode="attach" - never touches the target's existing primary
     stream for fields; delegates the actual computation/writing to activity_source_service
@@ -156,7 +191,16 @@ def _run_attach(
     merge_row: Merge | None = None
 
     with transaction.atomic():
-        result = attach_stream(target_id, source_id, field, offset_seconds, preview, source_kind, zero_policy)
+        result = attach_stream(
+            target_id,
+            source_id,
+            field,
+            offset_seconds,
+            preview,
+            source_kind,
+            zero_policy,
+            run_cascade=threshold_rebuild == "inline",
+        )
         counts = {
             field: FieldRewriteCounts(
                 copied=result.copied, kept_original=0, nulled=result.nulled, dropouts_nulled=result.dropouts_nulled
@@ -189,6 +233,12 @@ def _run_attach(
                 source_hidden=apply_hide,
             )
 
+    rebuild: tuple[str | None, str | None] = (None, None)
+    if not preview:
+        # The rebuild only follows an auto-swap - attach_stream's own trigger - and covers every
+        # field, as attach_stream's inline recompute_after_merge(target_id) does.
+        rebuild = _rebuild_outcome(target, THRESHOLD_FIELDS if result.became_primary else (), threshold_rebuild)
+
     return {
         "merge_id": merge_row.id if merge_row else None,
         "offset_seconds": result.offset_seconds,
@@ -198,6 +248,8 @@ def _run_attach(
         "after": after,
         "source_hidden": hide_source and not preview,
         "attached_source_id": result.source_id,
+        "threshold_rebuild": rebuild[0],
+        "threshold_rebuild_job_id": rebuild[1],
     }
 
 
@@ -212,7 +264,11 @@ def run_merge(
     copy_mode: CopyMode = "overwrite",
     source_kind: str | None = None,
     zero_policy: ZeroPolicy = "as_null",
+    threshold_rebuild: ThresholdRebuildMode = "inline",
 ) -> MergeResult:
+    """threshold_rebuild chooses when the athlete-wide threshold-ledger/TSS rebuild runs - see
+    ThresholdRebuildMode. Defaults to "inline", the behaviour before this option existed (ingest-
+    time auto-merge relies on it); the REST view and MCP tool pass "queue" or "skip"."""
     if copy_mode == "attach":
         return _run_attach(
             target_id,
@@ -223,6 +279,7 @@ def run_merge(
             preview=preview,
             source_kind=source_kind,
             zero_policy=zero_policy,
+            threshold_rebuild=threshold_rebuild,
         )
 
     target = get_object_or_404(Activity, pk=target_id)
@@ -265,7 +322,13 @@ def run_merge(
             # Only the fields the merged activities' sports can define - a bike merge can't
             # change run thresholds. The source is included because hiding it removes its own
             # best efforts from its sport's ledger.
-            recompute_after_merge(target_id, threshold_fields_for_sports(target.sport, source.sport))
+            # A queued rebuild starts only once this transaction has committed (see
+            # _rebuild_outcome below), so it sees the hide too.
+            threshold_fields = threshold_fields_for_sports(target.sport, source.sport)
+            if threshold_rebuild == "inline":
+                recompute_after_merge(target_id, threshold_fields)
+            else:
+                recompute_after_merge_without_cascade(target_id)
 
         target.refresh_from_db()
         after = _summarize(target)
@@ -287,6 +350,10 @@ def run_merge(
                 source_hidden=apply_hide,
             )
 
+    rebuild: tuple[str | None, str | None] = (None, None)
+    if not preview:
+        rebuild = _rebuild_outcome(target, threshold_fields, threshold_rebuild)
+
     return {
         "merge_id": merge_row.id if merge_row else None,
         "offset_seconds": resolved_offset,
@@ -296,4 +363,6 @@ def run_merge(
         "after": after,
         "source_hidden": hide_source,
         "attached_source_id": None,
+        "threshold_rebuild": rebuild[0],
+        "threshold_rebuild_job_id": rebuild[1],
     }
