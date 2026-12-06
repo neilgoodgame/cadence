@@ -11,7 +11,7 @@ This part writes data. It depends on Part 2's proposal function.
 - **Reuse `StreamPatch`.** One table keeps the "no overlapping active patch on activity+field" rule and the order-independent undo across all modes.
 
 ## Schema
-Flyway `V111__stream_patch_modes.sql` and Django `backend/activities/migrations/0038_streampatch_modes.py`. The two must describe the same Postgres shape.
+Flyway `V112__stream_patch_modes.sql` (V111 is taken on main; use the next free number when writing it) and Django `backend/activities/migrations/0038_streampatch_modes.py`. The two must describe the same Postgres shape.
 
 ```sql
 ALTER TABLE stream_patch ALTER COLUMN from_source_id DROP NOT NULL;   -- FK stays, no ON DELETE (PROTECT) for non-null
@@ -49,7 +49,7 @@ ALTER TABLE stream_patch ADD CONSTRAINT stream_patch_source_matches_mode
 ## Part 3b: `excludeFromHrMetrics` (optional; may land separately)
 The user wants the option to keep repaired seconds out of HR-based metrics, even after filling them.
 
-- Add `hr_excluded boolean NOT NULL DEFAULT false` on `Record` (same migrations as above, or a follow-up V112/0039).
+- Add `hr_excluded boolean NOT NULL DEFAULT false` on `Record` (same migrations as above, or a follow-up V113/0039).
 - The flag is set on the patched seconds at apply time and cleared on unpatch, with the prior values kept in `previousValues`.
 - **Only HR-derived stats honour it:** avg/max HR, time in HR zones, TRIMP/hrTSS, HR duration curves and best efforts, and decoupling.
   - These live in `processing.py`, `DerivedStatsRecomputeService.java`, `TssRecomputeService.java` and the curve/best-effort calculators in both stacks.
