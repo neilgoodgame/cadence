@@ -82,7 +82,7 @@ public class ActivityStreamPatchService {
 		this.postProcessingService = postProcessingService;
 	}
 
-	private static void validateSegments(List<Segment> segments) {
+	static void validateSegments(List<Segment> segments) {
 		for (Segment segment : segments) {
 			if (segment.endT() < segment.startT()) {
 				throw new ValidationException(
@@ -179,7 +179,7 @@ public class ActivityStreamPatchService {
 	 * would snapshot the first patch's already-patched values and unpatch order would matter
 	 * (LIFO restores correctly; the reverse writes stale values over a still-active patch).
 	 * Rejecting overlaps up front makes unpatch order-independent. */
-	private void rejectOverlap(String activityId, String field, List<Segment> segments) {
+	void rejectOverlap(String activityId, String field, List<Segment> segments) {
 		for (StreamPatch existing : streamPatchRepository.findByActivityIdAndField(activityId, field)) {
 			if (existing.getUndoneAt() != null) {
 				continue;

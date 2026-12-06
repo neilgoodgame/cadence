@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { segmentToX } from "./flaggedRanges";
+import { segmentToX, timeToX } from "./flaggedRanges";
+
+describe("timeToX", () => {
+  it("interpolates between samples and clamps outside them", () => {
+    expect(timeToX(15, [0, 10, 20], [0, 1, 3])).toBe(2);
+    expect(timeToX(-5, [0, 10, 20], [0, 1, 3])).toBe(0);
+    expect(timeToX(99, [0, 10, 20], [0, 1, 3])).toBe(3);
+  });
+});
 
 describe("segmentToX", () => {
   const times = [0, 10, 20, 30];

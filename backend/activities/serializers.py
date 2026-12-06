@@ -239,6 +239,34 @@ class StreamPatchSerializer(serializers.Serializer):
         return [tuple(seg) for seg in value]
 
 
+class RepairProposalSerializer(serializers.Serializer):
+    """POST /v1/activities/{id}/streams/repair-proposal request body (issue #636, part 2). A POST
+    only because the body can be large; the endpoint is read-only. kind and params only apply when
+    segments is "flagged" (kind is then required)."""
+
+    field = serializers.CharField()
+    segments = serializers.JSONField()
+    kind = serializers.ChoiceField(
+        choices=[(k, k) for k in ("contact_loss", "cadence_lock", "hr_model", "spike", "all")],
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    params = serializers.DictField(required=False, allow_null=True, default=None)
+    method = serializers.ChoiceField(choices=["auto", "interpolate", "model"], required=False, default="auto")
+    interpolate_max_s = serializers.IntegerField(required=False, default=30)
+
+    def validate_segments(self, value):
+        if value == "flagged":
+            return value
+        malformed = not isinstance(value, list) or not all(
+            isinstance(seg, list) and len(seg) == 2 and all(isinstance(x, int) for x in seg) for seg in value
+        )
+        if malformed:
+            raise serializers.ValidationError("segments must be 'flagged' or a list of [start_t, end_t] pairs.")
+        return [tuple(seg) for seg in value]
+
+
 class StreamUnpatchSerializer(serializers.Serializer):
     """POST /v1/activities/{id}/streams/unpatch request body (issue #540, phase 6). patch_id is
     optional, same "required only if more than one active" rule as POST .../unmerge's merge_id."""

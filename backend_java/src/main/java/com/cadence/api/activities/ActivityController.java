@@ -8,6 +8,7 @@ import com.cadence.api.activities.dto.DetachSourceResponse;
 import com.cadence.api.activities.dto.MergeActivitiesRequest;
 import com.cadence.api.activities.dto.OverlapPairResponse;
 import com.cadence.api.activities.dto.SetPrimarySourceRequest;
+import com.cadence.api.activities.dto.RepairProposalRequest;
 import com.cadence.api.activities.dto.StreamPatchRequest;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.ValidationException;
@@ -43,6 +44,7 @@ public class ActivityController {
 	private final ActivitySourceService activitySourceService;
 	private final ActivityStreamFlagService activityStreamFlagService;
 	private final ActivityStreamPatchService activityStreamPatchService;
+	private final ActivityStreamRepairProposalService activityStreamRepairProposalService;
 	private final AccessGuard accessGuard;
 
 	public ActivityController(ActivityService activityService, TssRecomputeService tssRecomputeService,
@@ -50,7 +52,7 @@ public class ActivityController {
 			ActivityOverlapService activityOverlapService, ActivityMergeService activityMergeService,
 			ActivityUnmergeService activityUnmergeService, ActivitySourceService activitySourceService,
 			ActivityStreamFlagService activityStreamFlagService, ActivityStreamPatchService activityStreamPatchService,
-			AccessGuard accessGuard) {
+			ActivityStreamRepairProposalService activityStreamRepairProposalService, AccessGuard accessGuard) {
 		this.activityService = activityService;
 		this.tssRecomputeService = tssRecomputeService;
 		this.derivedStatsRecomputeService = derivedStatsRecomputeService;
@@ -61,6 +63,7 @@ public class ActivityController {
 		this.activitySourceService = activitySourceService;
 		this.activityStreamFlagService = activityStreamFlagService;
 		this.activityStreamPatchService = activityStreamPatchService;
+		this.activityStreamRepairProposalService = activityStreamRepairProposalService;
 		this.accessGuard = accessGuard;
 	}
 
@@ -262,6 +265,17 @@ public class ActivityController {
 				lockMinDurationS, tauS, residualBpm, modelMinDurationS, windowS, nSigma, maxRateBpmPerS, lockMaxGapS,
 				modelMaxGapS, spikeAdjacentS);
 		return activityStreamFlagService.detectStreamFlags(id, field, kind, reference, params);
+	}
+
+	/** Issue #636 (part 2): proposes replacement values for flagged stretches. Read-only - a POST
+	 * only because the body can be large. See {@link ActivityStreamRepairProposalService#propose}. */
+	@PostMapping("/v1/activities/{id}/streams/repair-proposal")
+	public ActivityStreamRepairProposalService.RepairProposal proposeStreamRepair(@PathVariable String id,
+			@Valid @RequestBody RepairProposalRequest request) {
+		Activity activity = activityService.getActivity(id);
+		accessGuard.requireRead(activity.getAthlete().getId());
+		return activityStreamRepairProposalService.propose(id, request.field(), request.segments(), request.kind(),
+				request.params(), request.method(), request.interpolateMaxS());
 	}
 
 	/** Issue #540 (phase 6): applies (or previews) a {@link StreamPatch}. See {@link

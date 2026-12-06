@@ -18,6 +18,8 @@ import type {
   StreamComparison,
   StreamComparisonField,
   StreamFlagKind,
+  RepairMethod,
+  RepairProposal,
   StreamFlagParams,
   StreamFlags,
   StreamPatchResult,
@@ -236,6 +238,22 @@ export function detectStreamFlags(
 ): Promise<StreamFlags> {
   const params = toQueryString({ field, kind, reference, ...thresholds });
   return apiFetch<StreamFlags>(`/v1/activities/${id}/streams/flags${params}`);
+}
+
+export interface ProposeStreamRepairParams {
+  field: "heartrate" | "power";
+  /** Explicit [start_t, end_t] pairs, or "flagged" to detect now (kind then required). */
+  segments: [number, number][] | "flagged";
+  kind?: StreamFlagKind;
+  params?: Partial<StreamFlagParams>;
+  method?: RepairMethod;
+  interpolate_max_s?: number;
+}
+
+/** Issue #636 (part 2). Proposes replacement values for flagged stretches without changing
+ * anything - review the result before any apply step. */
+export function proposeStreamRepair(id: string, params: ProposeStreamRepairParams): Promise<RepairProposal> {
+  return apiFetch<RepairProposal>(`/v1/activities/${id}/streams/repair-proposal`, { method: "POST", body: params });
 }
 
 export interface PatchStreamParams {

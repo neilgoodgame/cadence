@@ -28,6 +28,7 @@ from .views import (
     StreamComparisonView,
     StreamFlagsView,
     StreamPatchView,
+    StreamRepairProposalView,
     StreamsView,
     StreamUnpatchView,
     TagDetailView,
@@ -87,6 +88,11 @@ urlpatterns = [
         "v1/activities/<str:id>/streams/flags",
         StreamFlagsView.as_view(),
         name="activity-streams-flags",
+    ),
+    path(
+        "v1/activities/<str:id>/streams/repair-proposal",
+        StreamRepairProposalView.as_view(),
+        name="activity-streams-repair-proposal",
     ),
     path(
         "v1/activities/<str:id>/streams/patch",
