@@ -757,7 +757,18 @@ class StreamPatch(PrefixedIDModel):
     # redefining a same-named constant here - merge_service.py already hit this exact collision
     # risk and resolved it by importing VALID_FIELDS aliased (`as ATTACHABLE_FIELDS`).
     field = models.CharField(max_length=20)  # activity_source_service.VALID_FIELDS
-    from_source = models.ForeignKey(ActivitySource, on_delete=models.PROTECT, related_name="+")
+    # Only set for mode="from_source" (the DB CHECK enforces that pairing). The PROTECT - and the
+    # permanently-undeletable-source consequence described above - therefore applies only to
+    # from_source patches; interpolate/model repairs reference no source at all.
+    from_source = models.ForeignKey(ActivitySource, on_delete=models.PROTECT, related_name="+", null=True, blank=True)
+    # Issue #636 part 3: how the patched values were produced - "from_source" (copied from
+    # from_source), "interpolate" or "model" (clean_stream's own fills). Under method=auto each
+    # segment can resolve differently; this is the dominant one by seconds and the per-segment
+    # truth is params["segments"][i]["method_used"].
+    mode = models.CharField(max_length=20, default="from_source")
+    # clean_stream only: the requested method, interpolate_max_s, the HR model fit and each
+    # segment's own method_used/fallback. Null for from_source patches.
+    params = models.JSONField(null=True, blank=True)
     # Issue #540/#636: a stream_flag_service.KINDS value when segments came from detect_stream_flags'
     # live detector output at patch time; null when the caller passed explicit segments instead -
     # the detector's own flags are never persisted (recomputed live, same as dropout_detection's
@@ -773,6 +784,13 @@ class StreamPatch(PrefixedIDModel):
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(models.Q(mode="from_source", from_source__isnull=False))
+                | (~models.Q(mode="from_source") & models.Q(from_source__isnull=True)),
+                name="stream_patch_source_matches_mode",
+            )
+        ]
 
     def __str__(self) -> str:
         return f"{self.id}: {self.activity_id} {self.field}"

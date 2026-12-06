@@ -87,3 +87,20 @@ The user wants the option to keep repaired seconds out of HR-based metrics, even
 - `cd backend_java && ./gradlew unitTest && ./gradlew integrationTest`, `pytest backend/activities`, `cd frontend && npm test && npm run build`.
 - Run `docker compose up -d --build` locally, then the full detect → propose → apply → undo flow in the browser.
 - Staging, **only with the user's OK**: `clean_stream(act_8qqwz4grl6kdfa, heartrate, segments="flagged", kind="all", preview=true)`, review, then `preview=false`. Check that avg HR, zones and HR best efforts updated, and that `list_stream_patches` shows the patch.
+
+## Part 3a as built
+Landed: schema (Flyway `V112__stream_patch_modes.sql`, Django `0038_streampatch_modes`), `POST streams/clean`, `GET streams/patches`, MCP `clean_stream` / `list_stream_patches`, and the Apply / Undo UI, in both backends. Differences from the plan above:
+- **No `excludeFromHrMetrics` yet.** Part 3b changes stats code in both stacks, so it is left for its own PR. The request has no such field and `Record` has no `hr_excluded`.
+- **Apply sends `proposal_stats` instead of running a preview first.** The "Propose fix" panel already shows what would be written, so Apply commits straight away and sends the stats of the proposal on screen. The server recomputes the values and returns 409 if the stats differ, which also catches the data changing while the panel was open. `preview` still exists on the endpoint (and defaults to true for MCP).
+- **`proposal_stats`** is a list of `{mean_delta, max_abs_delta}`, one per segment in time order, compared for exact equality.
+- **`params`** stores `method`, `interpolate_max_s`, the detector thresholds sent (`flag_params`), the HR model fit and each segment's `method_used` / `fallback`. `mode` is the method that filled the most seconds, with a tie going to `interpolate`.
+- **`unpatch` needed no code change.** It already restored `previous_values` without touching `from_source`; only its documentation changed.
+- **`previous_values`** holds the current value at every second that has a `Record` row; a second with no row is never written, so undo is byte-identical.
+- **Locking:** the advisory lock is taken before the proposal's own overlap check, in the same transaction as the write.
+- **Java rollback signal:** `StreamPatchPreviewRollbackSignal` now carries any result type, so `cleanStream` reuses it.
+- **UI:** the card's applied rows come from `GET streams/patches` (active patches for the field) in place of session state, so Undo survives a reload. After a write it invalidates the activity, chart, curve, sections and best-efforts queries.
+
+## Verification done (3a)
+- Django: full suite (1859), ruff, no migration drift. Java: unit and integration suites. Frontend: `tsc -b`, lint, 374 tests.
+- The round trip is checked in both backends: clean, `max_hr` recomputed (200 → 130), unpatch, records identical and `max_hr` 200 again.
+- Not yet checked: the flow in a browser against the rebuilt local backend, and staging (needs a deploy and your OK).

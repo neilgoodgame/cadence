@@ -30,6 +30,7 @@ from core.units import parse_distance_meters
 from . import (
     activity_source_service,
     merge_rule_service,
+    stream_clean_service,
     stream_flag_service,
     stream_patch_service,
     stream_repair_proposal,
@@ -902,6 +903,76 @@ class ActivityMCPTools(ScopedMCPToolset):
                     segment[key] = segment[key][::_PROPOSAL_DOWNSAMPLE_STEP_S]
         return response
 
+    def clean_stream(
+        self,
+        activity_id: str,
+        field: str,
+        segments: list[list[int]] | str,
+        kind: str | None = None,
+        method: str = "auto",
+        interpolate_max_s: int = 30,
+        preview: bool = True,
+        tolerance_bpm: float | None = None,
+        lock_min_duration_s: int | None = None,
+        tau_s: int | None = None,
+        residual_bpm: float | None = None,
+        model_min_duration_s: int | None = None,
+        window_s: int | None = None,
+        n_sigma: float | None = None,
+        max_rate_bpm_per_s: float | None = None,
+        lock_max_gap_s: int | None = None,
+        model_max_gap_s: int | None = None,
+        spike_adjacent_s: int | None = None,
+    ) -> dict[str, Any]:
+        """Issue #636 (part 3): repairs bad stretches of activity_id's heartrate or power in a
+        single-source stream - writes the values propose_stream_repair would propose (same
+        segments/kind/method/interpolate_max_s and threshold params; see it for what they mean)
+        into the activity's own stream, then recomputes every stat. Use this when there is no
+        second source to copy from (otherwise patch_stream). The values are recomputed here, never
+        taken from you. Returns the segments actually applied, each with the method used and its
+        mean and largest change; segments="flagged" is detected live, so a preview and a later
+        commit can differ if the data changed. preview defaults to true - call again with
+        preview=false to apply. Rejected (409-equivalent) if a segment overlaps another active
+        patch on this activity/field. Undo with unpatch_stream; list_stream_patches shows what is
+        applied."""
+        self._require_scope(ACTIVITIES_WRITE)
+        activity = get_object_or_404(Activity, pk=activity_id)
+        self._require_write(activity.athlete_id)
+        params = {
+            "tolerance_bpm": tolerance_bpm,
+            "lock_min_duration_s": lock_min_duration_s,
+            "tau_s": tau_s,
+            "residual_bpm": residual_bpm,
+            "model_min_duration_s": model_min_duration_s,
+            "window_s": window_s,
+            "n_sigma": n_sigma,
+            "max_rate_bpm_per_s": max_rate_bpm_per_s,
+            "lock_max_gap_s": lock_max_gap_s,
+            "model_max_gap_s": model_max_gap_s,
+            "spike_adjacent_s": spike_adjacent_s,
+        }
+        result = stream_clean_service.clean_stream(
+            activity_id,
+            field,
+            _parse_segments(segments),
+            kind,
+            params,
+            method,
+            interpolate_max_s,
+            preview=preview,
+        )
+        return stream_clean_service.stream_clean_response(result)
+
+    def list_stream_patches(self, activity_id: str, field: str | None = None) -> dict[str, Any]:
+        """Issue #636 (part 3): every stream patch on activity_id (newest first), applied or
+        already undone - id, field, mode ("from_source", "interpolate" or "model"), segments,
+        created_at and undone_at (null while applied). Use it to find a patch_id for
+        unpatch_stream, or to check what a repair left in place."""
+        self._require_scope(ACTIVITIES_READ)
+        activity = get_object_or_404(Activity, pk=activity_id)
+        self._require_read(activity.athlete_id)
+        return {"object": "list", "data": stream_clean_service.list_patches(activity_id, field)}
+
     def patch_stream(
         self,
         activity_id: str,
@@ -925,7 +996,8 @@ class ActivityMCPTools(ScopedMCPToolset):
         reference_confirmed segments. Seconds from_source lacks keep their original value.
         Rejected (409-equivalent) if segments overlap another active patch on this activity/
         field - keeps undo order-independent. preview defaults to true here (the opposite of the
-        web app's own default) - call again with preview=false once you're happy with it."""
+        web app's own default) - call again with preview=false once you're happy with it. With no
+        second source to copy from, use clean_stream instead."""
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)

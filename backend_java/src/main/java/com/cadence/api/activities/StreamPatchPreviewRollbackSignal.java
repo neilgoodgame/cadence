@@ -10,14 +10,16 @@ package com.cadence.api.activities;
  * recover the payload. */
 public final class StreamPatchPreviewRollbackSignal extends RuntimeException {
 
-	private final ActivityStreamPatchService.StreamPatchResult result;
+	// Issue #636 (part 3): also carries ActivityStreamCleanService's own result, hence Object.
+	private final Object result;
 
-	StreamPatchPreviewRollbackSignal(ActivityStreamPatchService.StreamPatchResult result) {
+	StreamPatchPreviewRollbackSignal(Object result) {
 		super(null, null, false, false);
 		this.result = result;
 	}
 
-	public ActivityStreamPatchService.StreamPatchResult result() {
-		return result;
+	@SuppressWarnings("unchecked")
+	public <T> T result() {
+		return (T) result;
 	}
 }

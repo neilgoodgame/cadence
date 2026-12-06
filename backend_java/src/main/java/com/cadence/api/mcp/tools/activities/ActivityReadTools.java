@@ -8,6 +8,7 @@ import com.cadence.api.activities.ActivitySourceService;
 import com.cadence.api.activities.ActivitySplitsService;
 import com.cadence.api.activities.ActivityStreamFlagService;
 import com.cadence.api.activities.ActivityStreamFlagService.Kind;
+import com.cadence.api.activities.ActivityStreamCleanService;
 import com.cadence.api.activities.ActivityStreamRepairProposalService;
 import com.cadence.api.activities.Environment;
 import com.cadence.api.activities.LapMapper;
@@ -57,6 +58,7 @@ public class ActivityReadTools {
 	private final ActivitySourceService sourceService;
 	private final ActivityStreamFlagService streamFlagService;
 	private final ActivityStreamRepairProposalService repairProposalService;
+	private final ActivityStreamCleanService streamCleanService;
 	private final AccessGuard accessGuard;
 	private final McpToolAuthorizer authorizer;
 
@@ -64,6 +66,7 @@ public class ActivityReadTools {
 			TagService tagService, ActivitySplitsService splitsService, ActivityOverlapService overlapService,
 			ActivityMergeService mergeService, MergeRuleService mergeRuleService, ActivitySourceService sourceService,
 			ActivityStreamFlagService streamFlagService, ActivityStreamRepairProposalService repairProposalService,
+			ActivityStreamCleanService streamCleanService,
 			AccessGuard accessGuard, McpToolAuthorizer authorizer) {
 		this.activityService = activityService;
 		this.lapRepository = lapRepository;
@@ -76,6 +79,7 @@ public class ActivityReadTools {
 		this.sourceService = sourceService;
 		this.streamFlagService = streamFlagService;
 		this.repairProposalService = repairProposalService;
+		this.streamCleanService = streamCleanService;
 		this.accessGuard = accessGuard;
 		this.authorizer = authorizer;
 	}
@@ -429,6 +433,22 @@ public class ActivityReadTools {
 				.toList();
 		return new ActivityStreamRepairProposalService.RepairProposal(proposal.field(), proposal.method(),
 				proposal.model(), thinned);
+	}
+
+	@McpTool(name = "list_stream_patches", description = "Issue #636 (part 3): every stream patch on "
+			+ "activityId (newest first), applied or already undone - id, field, mode (\"from_source\", "
+			+ "\"interpolate\" or \"model\"), segments, createdAt and undoneAt (null while applied). Use it "
+			+ "to find a patchId for unpatch_stream, or to check what a repair left in place.",
+			annotations = @McpTool.McpAnnotations(
+					readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false))
+	public Map<String, Object> listStreamPatches(
+			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
+			@McpToolParam(description = "Only patches of this field: 'heartrate', 'power' or 'cadence'.",
+					required = false) String field) {
+		authorizer.requireScope(McpScopes.ACTIVITIES_READ);
+		Activity activity = activityService.getActivity(activityId);
+		accessGuard.requireRead(activity.getAthlete().getId());
+		return Map.of("object", "list", "data", streamCleanService.listPatches(activityId, field));
 	}
 
 	private static void putIfPresent(Map<String, Number> params, String key, Number value) {

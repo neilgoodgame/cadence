@@ -1053,6 +1053,36 @@ export interface StreamPatchResult {
   counts: StreamPatchFieldCount;
 }
 
+/** Issue #636 (part 3). How a patch's values were produced. */
+export type StreamPatchMode = "from_source" | "interpolate" | "model";
+
+/** POST /v1/activities/{id}/streams/clean. */
+export interface StreamCleanResult {
+  /** Null for a preview, or when there was nothing to repair. */
+  patch_id: string | null;
+  field: "heartrate" | "power";
+  mode: "interpolate" | "model" | null;
+  detected_kind: StreamFlagKind | null;
+  segments: {
+    start_t: number;
+    end_t: number;
+    method_used: "interpolate" | "model";
+    fallback: "no_power" | "no_model" | null;
+    stats: { mean_delta: number | null; max_abs_delta: number | null };
+  }[];
+}
+
+/** One row of GET /v1/activities/{id}/streams/patches. undone_at is null while applied. */
+export interface StreamPatchSummary {
+  id: string;
+  field: StreamComparisonField;
+  mode: StreamPatchMode;
+  detected_kind: StreamFlagKind | null;
+  segments: [number, number][];
+  created_at: string;
+  undone_at: string | null;
+}
+
 /** POST /v1/activities/{id}/streams/unpatch. */
 export interface StreamUnpatchResult {
   patch_id: string;
