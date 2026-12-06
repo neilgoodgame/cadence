@@ -33,7 +33,7 @@ from workouts.inference import infer_workout
 from workouts.match_scan import DURATION_TOLERANCE_SECONDS, rank_workouts_for_activity
 from workouts.models import Workout
 
-from . import activity_source_service, stream_flag_service, stream_patch_service
+from . import activity_source_service, stream_flag_service, stream_patch_service, stream_repair_proposal
 from .comments import resolve_parent_comment
 from .elevation import SECTION_SPORTS, ensure_elevation, rebuild_elevation, sections_payload
 from .lap_derivation import replace_laps_with_derived
@@ -50,6 +50,7 @@ from .serializers import (
     DurationCurveSerializer,
     LapSerializer,
     MergeActivitiesSerializer,
+    RepairProposalSerializer,
     SetPrimarySourceSerializer,
     StreamPatchSerializer,
     StreamUnpatchSerializer,
@@ -712,6 +713,33 @@ class StreamFlagsView(APIView):
         params = {name: request.query_params.get(name) for name in stream_flag_service.PARAM_NAMES}
         result = stream_flag_service.detect_stream_flags(id, field, kind, reference, params)
         return Response(stream_flag_service.stream_flags_response(result))
+
+
+class StreamRepairProposalView(APIView):
+    """Issue #636 (part 2): POST .../streams/repair-proposal - proposes replacement values for
+    flagged stretches. Read-only (a POST only because the body can be large). See
+    stream_repair_proposal.propose_repair."""
+
+    def post(self, request: Request, id: str) -> Response:
+        activity = get_object_or_404(Activity, pk=id)
+        sub, _ = get_effective_athlete_id(request)
+        if not user_may_read(sub, activity.athlete_id):
+            raise PermissionDenied("You do not have read access to that athlete's data.")
+
+        serializer = RepairProposalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        result = stream_repair_proposal.propose_repair(
+            id,
+            data["field"],
+            data["segments"],
+            kind=data["kind"],
+            params=data["params"],
+            method=data["method"],
+            interpolate_max_s=data["interpolate_max_s"],
+        )
+        return Response(stream_repair_proposal.repair_proposal_response(result))
 
 
 class StreamPatchView(APIView):

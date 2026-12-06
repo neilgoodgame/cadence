@@ -4,8 +4,8 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../../test/renderWithProviders";
 import { StreamFlagsCard } from "./StreamFlagsCard";
-import { detectStreamFlags, patchStream, unpatchStream } from "../../api/activities";
-import type { StreamFlags, StreamPatchResult } from "../../api/types";
+import { detectStreamFlags, patchStream, proposeStreamRepair, unpatchStream } from "../../api/activities";
+import type { RepairProposal, StreamFlags, StreamPatchResult } from "../../api/types";
 
 vi.mock("../../api/activities");
 
@@ -43,6 +43,28 @@ function patchResult(overrides: Partial<StreamPatchResult> = {}): StreamPatchRes
     detected_kind: null,
     segments: [[100, 105]],
     counts: { copied: 6, kept_original: 0, nulled: 0, dropouts_nulled: 0 },
+    ...overrides,
+  };
+}
+
+function proposal(overrides: Partial<RepairProposal> = {}): RepairProposal {
+  return {
+    field: "heartrate",
+    method: "auto",
+    model: null,
+    segments: [
+      {
+        start_t: 100,
+        end_t: 105,
+        method_used: "interpolate",
+        fallback: null,
+        anchors: { left: 130, right: 134 },
+        t: [100, 101, 102, 103, 104, 105],
+        original: [178, 178, 178, 178, 178, 178],
+        proposed: [131, 131, 132, 133, 133, 134],
+        stats: { mean_delta: -46.3, max_abs_delta: 47 },
+      },
+    ],
     ...overrides,
   };
 }
@@ -304,5 +326,85 @@ describe("StreamFlagsCard", () => {
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
 
     await waitFor(() => expect(onSegmentsChange).toHaveBeenCalledWith([[100, 105]]));
+  });
+
+  it("proposes a fix for a segment, shows what it would do and reports it up, without writing anything", async () => {
+    const user = userEvent.setup();
+    const onProposalChange = vi.fn();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags());
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal());
+    renderWithProviders(
+      <StreamFlagsCard activityId="act_1" field="heartrate" onProposalChange={onProposalChange} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    await user.click(await screen.findByRole("button", { name: "Propose fix" }));
+
+    expect(await screen.findByText("Matched to 130 → 134 bpm")).toBeInTheDocument();
+    expect(screen.getByText(/Changes the existing values by -46.3 bpm on average, at most 47 bpm/)).toBeInTheDocument();
+    expect(screen.getByText("Nothing has been changed.")).toBeInTheDocument();
+    expect(proposeStreamRepair).toHaveBeenCalledWith("act_1", {
+      field: "heartrate",
+      segments: [[100, 105]],
+      method: "auto",
+    });
+    await waitFor(() => expect(onProposalChange).toHaveBeenLastCalledWith(proposal().segments));
+    expect(patchStream).not.toHaveBeenCalled();
+  });
+
+  it("asks again when the fill method changes, and clears the overlay on Close", async () => {
+    const user = userEvent.setup();
+    const onProposalChange = vi.fn();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags());
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal());
+    renderWithProviders(
+      <StreamFlagsCard activityId="act_1" field="heartrate" onProposalChange={onProposalChange} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+    await user.click(await screen.findByRole("button", { name: "Propose fix" }));
+    await screen.findByText("Nothing has been changed.");
+
+    await user.selectOptions(screen.getByRole("combobox"), "interpolate");
+
+    await waitFor(() =>
+      expect(proposeStreamRepair).toHaveBeenLastCalledWith("act_1", {
+        field: "heartrate",
+        segments: [[100, 105]],
+        method: "interpolate",
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(onProposalChange).toHaveBeenLastCalledWith([]));
+    expect(screen.getByRole("button", { name: "Propose fix" })).toBeInTheDocument();
+  });
+
+  it("says why a fill fell back to a straight line, and offers the power model for heart rate only", async () => {
+    const user = userEvent.setup();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags());
+    vi.mocked(proposeStreamRepair).mockResolvedValue(
+      proposal({
+        segments: [{ ...proposal().segments[0], fallback: "no_power", anchors: { left: null, right: 134 } }],
+      }),
+    );
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+    await user.click(await screen.findByRole("button", { name: "Propose fix" }));
+
+    expect(await screen.findByText(/no power stream, so interpolated instead/)).toBeInTheDocument();
+    expect(screen.getByText("Matched to start of stream → 134 bpm")).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "From power model" })).toBeInTheDocument();
+  });
+
+  it("does not offer the power model when fixing power", async () => {
+    const user = userEvent.setup();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags({ field: "power", kind: "spike" }));
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal({ field: "power" }));
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="power" />);
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+    await user.click(await screen.findByRole("button", { name: "Propose fix" }));
+
+    await screen.findByText("Nothing has been changed.");
+    expect(screen.queryByRole("option", { name: "From power model" })).not.toBeInTheDocument();
+    expect(screen.getByText(/Changes the existing values by .* W on average/)).toBeInTheDocument();
   });
 });

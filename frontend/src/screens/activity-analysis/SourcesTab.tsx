@@ -1,4 +1,5 @@
-import type { FlaggedSegments } from "./flaggedRanges";
+import type { RepairProposalSegment } from "../../api/types";
+import type { FlaggedSegments, ProposedSegments } from "./flaggedRanges";
 import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getStreamComparison, listActivitySources, setActivityPrimarySource } from "../../api/activities";
@@ -217,18 +218,34 @@ function FieldSourcesCard({
 function DataQualityCard({
   activityId,
   onFlagged,
+  onProposed,
 }: {
   activityId: string;
   onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
+  onProposed?: (field: keyof ProposedSegments, segments: RepairProposalSegment[]) => void;
 }) {
   // Stable, because StreamFlagsCard reports from an effect keyed on the callback.
   const onHeartrate = useCallback((s: [number, number][]) => onFlagged?.("heartrate", s), [onFlagged]);
   const onPower = useCallback((s: [number, number][]) => onFlagged?.("power", s), [onFlagged]);
+  const onHeartrateProposal = useCallback((s: RepairProposalSegment[]) => onProposed?.("heartrate", s), [onProposed]);
+  const onPowerProposal = useCallback((s: RepairProposalSegment[]) => onProposed?.("power", s), [onProposed]);
 
   return (
     <div style={{ background: "var(--card)", border: "1px solid var(--line)", borderRadius: 14, padding: "6px 22px 20px" }}>
-      <StreamFlagsCard activityId={activityId} field="heartrate" title="HEART RATE QUALITY" onSegmentsChange={onHeartrate} />
-      <StreamFlagsCard activityId={activityId} field="power" title="POWER QUALITY" onSegmentsChange={onPower} />
+      <StreamFlagsCard
+        activityId={activityId}
+        field="heartrate"
+        title="HEART RATE QUALITY"
+        onSegmentsChange={onHeartrate}
+        onProposalChange={onHeartrateProposal}
+      />
+      <StreamFlagsCard
+        activityId={activityId}
+        field="power"
+        title="POWER QUALITY"
+        onSegmentsChange={onPower}
+        onProposalChange={onPowerProposal}
+      />
     </div>
   );
 }
@@ -239,9 +256,11 @@ function DataQualityCard({
 export function SourcesTab({
   activity,
   onFlagged,
+  onProposed,
 }: {
   activity: Activity;
   onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
+  onProposed?: (field: keyof ProposedSegments, segments: RepairProposalSegment[]) => void;
 }) {
   const sourcesQuery = useQuery({
     queryKey: ["activity-sources", activity.id],
@@ -255,7 +274,7 @@ export function SourcesTab({
   if (sources.length === 0) {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <DataQualityCard activityId={activity.id} onFlagged={onFlagged} />
+        <DataQualityCard activityId={activity.id} onFlagged={onFlagged} onProposed={onProposed} />
         <div style={{ color: "var(--ink3)", fontSize: 13 }}>
           No alternate sensor streams stored for this activity - nothing has been attached onto it from another
           activity, and no second power candidate was found at parse time.
@@ -266,7 +285,7 @@ export function SourcesTab({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <DataQualityCard activityId={activity.id} onFlagged={onFlagged} />
+      <DataQualityCard activityId={activity.id} onFlagged={onFlagged} onProposed={onProposed} />
       {FIELDS.map((f) => (
         <FieldSourcesCard
           key={f.key}

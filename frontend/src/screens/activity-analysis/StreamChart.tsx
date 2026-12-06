@@ -5,7 +5,7 @@ import { scaleLinear } from "d3-scale";
 import { area, line } from "d3-shape";
 import { getStreams } from "../../api/activities";
 import type { Activity } from "../../api/types";
-import { segmentToX, type FlaggedSegments } from "./flaggedRanges";
+import { segmentToX, timeToX, type FlaggedSegments, type ProposedSegments } from "./flaggedRanges";
 
 type Metric = "power" | "heartrate" | "cadence";
 
@@ -28,7 +28,15 @@ interface Sample {
   altitude: number | null;
 }
 
-export function StreamChart({ activity, flagged }: { activity: Activity; flagged?: FlaggedSegments }) {
+export function StreamChart({
+  activity,
+  flagged,
+  proposed,
+}: {
+  activity: Activity;
+  flagged?: FlaggedSegments;
+  proposed?: ProposedSegments;
+}) {
   const [metric, setMetric] = useState<Metric>(activity.avg_power ? "power" : "heartrate");
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -111,6 +119,7 @@ export function StreamChart({ activity, flagged }: { activity: Activity; flagged
   const segments = (metric !== "cadence" && flagged?.[metric]) || [];
   const times = samples.map((s) => s.t);
   const xs = samples.map((s) => s.x);
+  const proposals = (metric !== "cadence" && proposed?.[metric]) || [];
   const hovered = hoverIndex != null ? samples[hoverIndex] : null;
 
   return (
@@ -172,6 +181,17 @@ export function StreamChart({ activity, flagged }: { activity: Activity; flagged
             );
           })}
           <path d={chart.metricLine(samples) ?? ""} fill="none" stroke={activeMetric.color} strokeWidth={2} />
+          {proposals.map((proposal) => (
+            <path
+              key={proposal.start_t}
+              data-testid="proposed-fill"
+              d={proposal.t.map((t, i) => `${i === 0 ? "M" : "L"}${chart.x(timeToX(t, times, xs))},${chart.y(proposal.proposed[i])}`).join("")}
+              fill="none"
+              stroke={activeMetric.color}
+              strokeWidth={2}
+              strokeDasharray="5,3"
+            />
+          ))}
 
           {hovered && (
             <g>
@@ -183,7 +203,9 @@ export function StreamChart({ activity, flagged }: { activity: Activity; flagged
       </svg>
 
       {segments.length > 0 && (
-        <div style={{ fontSize: 11, color: "var(--ink3)" }}>Shaded: flagged by the data quality check.</div>
+        <div style={{ fontSize: 11, color: "var(--ink3)" }}>
+          Shaded: flagged by the data quality check.{proposals.length > 0 && " Dashed: proposed replacement (nothing changed yet)."}
+        </div>
       )}
 
       {hovered && (

@@ -1452,6 +1452,92 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/activities/{id}/streams/repair-proposal:
+    parameters:
+      - $ref: "#/components/parameters/ActivityId"
+    post:
+      tags: [Activities]
+      summary: Propose replacement values for flagged stretches of a heart rate or power stream
+      operationId: proposeActivityStreamRepair
+      description: >-
+        Issue #636 (part 2). Read-only: nothing is persisted (a POST only because the body can be
+        large). For each stretch it returns the original values and the values that would replace
+        them, so they can be reviewed before anything is applied. "interpolate" draws a straight
+        line between the trusted values just outside each end (the median of the five nearest
+        seconds not inside any requested stretch); a stretch at the very start or end of the
+        stream has one side only and is held flat at the median of the ten nearest trusted
+        seconds. "model" fills heartrate from the power-to-HR model (see GET .../streams/flags),
+        shifted so it meets both anchors without a step. "auto" interpolates stretches shorter than
+        interpolate_max_s and uses the model for longer ones; with no power stream, or no
+        trustworthy fit, it interpolates and says why in fallback. An explicit method=model with no
+        usable model is a 400. power supports interpolation only. Heart rate is clamped to the
+        athlete's resting and max heart rate (40-210 bpm if unset); power to 0-2.5 x FTP (critical
+        run power for runs). segments="flagged" detects live with kind and params, so it can
+        differ between calls. The 3600 s total cap and the active-patch overlap rule (409) are the
+        same as for POST .../streams/patch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [field, segments]
+              properties:
+                field:
+                  type: string
+                  enum: [heartrate, power]
+                segments:
+                  oneOf:
+                    - type: array
+                      items:
+                        type: array
+                        items: { type: integer }
+                        minItems: 2
+                        maxItems: 2
+                      description: "[[start_t, end_t], ...] inclusive, non-overlapping second ranges."
+                    - type: string
+                      enum: [flagged]
+                      description: Detect now, as GET .../streams/flags would, using kind and params.
+                kind:
+                  type: string
+                  enum: [contact_loss, cadence_lock, hr_model, spike, all]
+                  nullable: true
+                  description: Required when segments="flagged"; ignored otherwise.
+                params:
+                  type: object
+                  nullable: true
+                  description: >-
+                    Detector thresholds for segments="flagged", named as on GET .../streams/flags
+                    (tolerance_bpm, residual_bpm, tau_s, ...). Omitted ones use the defaults.
+                  additionalProperties: { type: number }
+                method:
+                  type: string
+                  enum: [auto, interpolate, model]
+                  default: auto
+                interpolate_max_s:
+                  type: integer
+                  minimum: 1
+                  maximum: 600
+                  default: 30
+                  description: Under method=auto, stretches shorter than this are interpolated.
+      responses:
+        "200":
+          description: The proposal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StreamRepairProposal" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: A requested stretch overlaps an active StreamPatch on this activity/field.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /v1/activities/{id}/streams/patch:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
@@ -6836,6 +6922,62 @@ components:
           type: array
           items: { type: string }
           description: Kinds that couldn't run (hr_model with no power, no good-enough fit, or on a multisport session; cadence_lock outside runs and walks).
+
+    StreamRepairProposal:
+      type: object
+      description: Issue #636 (part 2). See POST /v1/activities/{id}/streams/repair-proposal.
+      properties:
+        field:
+          type: string
+          enum: [heartrate, power]
+        method:
+          type: string
+          enum: [auto, interpolate, model]
+          description: The method that was asked for.
+        model:
+          nullable: true
+          description: The HR-from-power fit a model fill used (or would have); null when none applied.
+          allOf:
+            - $ref: "#/components/schemas/StreamFlags/properties/model"
+        segments:
+          type: array
+          items:
+            type: object
+            properties:
+              start_t: { type: integer }
+              end_t: { type: integer }
+              method_used:
+                type: string
+                enum: [interpolate, model]
+              fallback:
+                type: string
+                enum: [no_power, no_model]
+                nullable: true
+                description: Why method_used isn't what auto asked for. Null when it is.
+              anchors:
+                type: object
+                description: The trusted values the fill was matched to; null on a side with none (start or end of the stream).
+                properties:
+                  left: { type: number, nullable: true }
+                  right: { type: number, nullable: true }
+              t:
+                type: array
+                items: { type: integer }
+                description: Seconds covered, start_t to end_t. The MCP tool thins this to every 15th second for a stretch over 120 s; REST never does.
+              original:
+                type: array
+                items: { type: integer, nullable: true }
+                description: The stream's current value per second; null where it has no reading.
+              proposed:
+                type: array
+                items: { type: integer }
+                description: The replacement per second, rounded and clamped.
+              stats:
+                type: object
+                description: Over every second that has an original value, even where the MCP tool thins the arrays.
+                properties:
+                  mean_delta: { type: number, nullable: true, description: Mean of proposed minus original. }
+                  max_abs_delta: { type: integer, nullable: true }
 
     StreamPatchResult:
       type: object

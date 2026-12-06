@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { detectStreamFlags, patchStream, unpatchStream } from "../../api/activities";
+import { detectStreamFlags, patchStream, proposeStreamRepair, unpatchStream } from "../../api/activities";
 import {
   ApiError,
+  type RepairMethod,
+  type RepairProposalSegment,
   type StreamComparisonField,
   type StreamFlagDetector,
   type StreamFlagKind,
@@ -96,6 +98,54 @@ const CHIP: React.CSSProperties = {
   color: "var(--ink2)",
 };
 
+const METHOD_LABELS: Record<RepairMethod, string> = {
+  auto: "Auto",
+  interpolate: "Interpolate",
+  model: "From power model",
+};
+
+const FALLBACK_NOTES: Record<NonNullable<RepairProposalSegment["fallback"]>, string> = {
+  no_power: "no power stream, so interpolated instead",
+  no_model: "no trustworthy power model for this activity, so interpolated instead",
+};
+
+function signed(value: number): string {
+  return `${value > 0 ? "+" : ""}${value}`;
+}
+
+/** What a proposed fix would do, for review. Nothing here has been written. */
+function ProposalPanel({
+  segment,
+  unit,
+  modelRmse,
+}: {
+  segment: RepairProposalSegment;
+  unit: string;
+  modelRmse: number | null;
+}) {
+  const { stats, anchors } = segment;
+  return (
+    <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", display: "flex", flexDirection: "column", gap: 2 }}>
+      <span>
+        Proposed: {segment.method_used === "model" ? "from the power model" : "straight line"}
+        {segment.fallback && ` (${FALLBACK_NOTES[segment.fallback]})`}
+      </span>
+      <span>
+        Matched to {anchors.left ?? "start of stream"} → {anchors.right ?? "end of stream"} {unit}
+      </span>
+      {stats.mean_delta != null && stats.max_abs_delta != null ? (
+        <span>
+          Changes the existing values by {signed(stats.mean_delta)} {unit} on average, at most {stats.max_abs_delta} {unit}
+        </span>
+      ) : (
+        <span>There were no readings in this stretch to compare with.</span>
+      )}
+      {segment.method_used === "model" && modelRmse != null && <span>Model fit RMSE {modelRmse.toFixed(1)} bpm</span>}
+      <span>Nothing has been changed.</span>
+    </div>
+  );
+}
+
 function segmentKey(startT: number, endT: number): string {
   return `${startT}-${endT}`;
 }
@@ -163,6 +213,7 @@ export function StreamFlagsCard({
   referenceLabel,
   title = "DATA QUALITY",
   onSegmentsChange,
+  onProposalChange,
 }: {
   activityId: string;
   field: StreamComparisonField;
@@ -170,6 +221,9 @@ export function StreamFlagsCard({
   referenceLabel?: string;
   title?: string;
   onSegmentsChange?: (segments: [number, number][]) => void;
+  /** The proposed replacement for the segment being reviewed (empty when none is). Same
+   * stable-callback requirement as onSegmentsChange. */
+  onProposalChange?: (segments: RepairProposalSegment[]) => void;
 }) {
   const queryClient = useQueryClient();
   const kindOptions = kindsFor(field, referenceSourceId != null);
@@ -181,6 +235,8 @@ export function StreamFlagsCard({
   // half-typed number is never sent.
   const [applied, setApplied] = useState<Partial<StreamFlagParams>>({});
   const [previewingKey, setPreviewingKey] = useState<string | null>(null);
+  // The segment whose proposed fix is open, and how it's being filled. Only one at a time.
+  const [proposing, setProposing] = useState<{ key: string; method: RepairMethod } | null>(null);
   // Session-local only - see this component's own docstring for why. Keyed by segmentKey so a
   // just-applied patch keeps rendering (see Row's own docstring) even once flagsQuery no longer
   // reports it.
@@ -262,6 +318,23 @@ export function StreamFlagsCard({
     enabled: previewingRow != null && referenceSourceId != null,
   });
 
+  const proposingRow = rows.find((r) => r.key === proposing?.key) ?? null;
+  const proposalQuery = useQuery({
+    queryKey: ["stream-repair-proposal", activityId, field, proposing?.key, proposing?.method],
+    queryFn: () =>
+      proposeStreamRepair(activityId, {
+        field: field as "heartrate" | "power",
+        segments: [[proposingRow!.startT, proposingRow!.endT]],
+        method: proposing!.method,
+      }),
+    enabled: proposingRow != null && (field === "heartrate" || field === "power"),
+  });
+  const proposalSegments = proposalQuery.data?.segments;
+
+  useEffect(() => {
+    onProposalChange?.(proposingRow ? (proposalSegments ?? []) : []);
+  }, [proposingRow, proposalSegments, onProposalChange]);
+
   function invalidateAfterWrite() {
     queryClient.invalidateQueries({ queryKey: ["stream-comparison", activityId, field] });
     queryClient.invalidateQueries({ queryKey: ["stream-flags", activityId, field] });
@@ -279,6 +352,7 @@ export function StreamFlagsCard({
     onSuccess: (result, row) => {
       setAppliedPatches((prev) => ({ ...prev, [row.key]: { startT: row.startT, endT: row.endT, patchId: result.patch_id! } }));
       setPreviewingKey(null);
+      setProposing(null);
       invalidateAfterWrite();
     },
   });
@@ -429,12 +503,59 @@ export function StreamFlagsCard({
                         {undoMutation.isPending ? "Undoing…" : "Undo"}
                       </button>
                     </>
-                  ) : isPreviewing || referenceSourceId == null ? null : (
-                    <button style={SMALL_BUTTON} onClick={() => setPreviewingKey(row.key)}>
-                      Patch from {referenceLabel ?? "reference"}
-                    </button>
+                  ) : (
+                    <>
+                      {(field === "heartrate" || field === "power") && proposing?.key !== row.key && (
+                        <button style={SMALL_BUTTON} onClick={() => setProposing({ key: row.key, method: "auto" })}>
+                          Propose fix
+                        </button>
+                      )}
+                      {!isPreviewing && referenceSourceId != null && (
+                        <button style={SMALL_BUTTON} onClick={() => setPreviewingKey(row.key)}>
+                          Patch from {referenceLabel ?? "reference"}
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
+
+                {proposing?.key === row.key && !row.appliedPatchId && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 11 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <label style={{ color: "var(--ink3)" }}>
+                        Fill{" "}
+                        <select
+                          value={proposing.method}
+                          onChange={(e) => setProposing({ key: row.key, method: e.target.value as RepairMethod })}
+                          style={{ fontSize: 11, padding: "2px 4px", background: "var(--card)", color: "var(--ink)" }}
+                        >
+                          {(Object.keys(METHOD_LABELS) as RepairMethod[])
+                            .filter((m) => m !== "model" || field === "heartrate")
+                            .map((m) => (
+                              <option key={m} value={m}>
+                                {METHOD_LABELS[m]}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <div style={{ flex: 1 }} />
+                      <button style={SMALL_BUTTON} onClick={() => setProposing(null)}>
+                        Close
+                      </button>
+                    </div>
+                    {proposalQuery.isLoading && <span style={{ color: "var(--ink3)" }}>Working out a fix…</span>}
+                    {proposalQuery.isError && (
+                      <span style={{ color: "var(--danger, #c0392b)" }}>{errorMessage(proposalQuery.error)}</span>
+                    )}
+                    {proposalSegments?.[0] && (
+                      <ProposalPanel
+                        segment={proposalSegments[0]}
+                        unit={field === "power" ? "W" : "bpm"}
+                        modelRmse={proposalQuery.data?.model?.rmse_bpm ?? null}
+                      />
+                    )}
+                  </div>
+                )}
 
                 {isPreviewing && !row.appliedPatchId && (
                   <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11 }}>
