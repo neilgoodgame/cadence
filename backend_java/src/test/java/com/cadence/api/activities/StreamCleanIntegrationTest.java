@@ -128,7 +128,7 @@ class StreamCleanIntegrationTest extends IntegrationTest {
 	private StreamCleanResult clean(Activity activity, Object segments, boolean preview) {
 		try {
 			return cleanService.cleanStream(activity.getId(), "heartrate", segments, null, null, null, null, null,
-					preview);
+					preview, false);
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
 			return signal.result();
@@ -183,7 +183,7 @@ class StreamCleanIntegrationTest extends IntegrationTest {
 		StreamCleanResult result;
 		try {
 			result = cleanService.cleanStream(activity.getId(), "heartrate", "flagged", Kind.SPIKE, null, null, null,
-					null, false);
+					null, false, false);
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
 			throw new AssertionError(signal);
@@ -240,12 +240,12 @@ class StreamCleanIntegrationTest extends IntegrationTest {
 		List<StreamCleanRequest.ProposalStat> wrong = List.of(new StreamCleanRequest.ProposalStat(1.0, 2));
 
 		assertThatThrownBy(() -> cleanService.cleanStream(activity.getId(), "heartrate", List.of(List.of(100, 109)),
-				null, null, null, null, wrong, false)).isInstanceOf(ConflictException.class);
+				null, null, null, null, wrong, false, false)).isInstanceOf(ConflictException.class);
 		assertThat(heartrates(activity)).isEqualTo(before);
 
 		List<StreamCleanRequest.ProposalStat> right = List.of(new StreamCleanRequest.ProposalStat(-70.0, 70));
 		StreamCleanResult result = cleanService.cleanStream(activity.getId(), "heartrate",
-				List.of(List.of(100, 109)), null, null, null, null, right, false);
+				List.of(List.of(100, 109)), null, null, null, null, right, false, false);
 		assertThat(result.patchId()).isNotNull();
 	}
 
@@ -343,24 +343,24 @@ class StreamCleanIntegrationTest extends IntegrationTest {
 
 		StreamCleanResult previewed = activityWriteTools.cleanStream(activity.getId(), "heartrate",
 				List.of(List.of(100, 109)), null, null, null, null, null, null, null, null, null, null, null, null,
-				null, null, null);
+				null, null, null, null);
 		assertThat(previewed.patchId()).isNull();
 		assertThat(heartrates(activity).subList(100, 110)).containsOnly(200);
 
 		StreamCleanResult applied = activityWriteTools.cleanStream(activity.getId(), "heartrate",
-				List.of(List.of(100, 109)), null, null, null, false, null, null, null, null, null, null, null, null,
+				List.of(List.of(100, 109)), null, null, null, false, null, null, null, null, null, null, null, null, null,
 				null, null, null);
 		assertThat(applied.patchId()).isNotNull();
 		assertThat(activityReadTools.listStreamPatches(activity.getId(), null).get("data")).asList().hasSize(1);
 
 		assertThatThrownBy(() -> activityWriteTools.cleanStream(activity.getId(), "heartrate", "garbage", null, null,
-				null, null, null, null, null, null, null, null, null, null, null, null, null))
+				null, null, null, null, null, null, null, null, null, null, null, null, null, null))
 						.isInstanceOf(ValidationException.class);
 
 		AuthContextHolder.set(AuthContext.self(athlete.getId(), Set.of("activities:read"),
 				AuthContext.CredentialKind.PERSONAL_ACCESS_TOKEN));
 		assertThatThrownBy(() -> activityWriteTools.cleanStream(activity.getId(), "heartrate",
 				List.of(List.of(100, 109)), null, null, null, null, null, null, null, null, null, null, null, null,
-				null, null, null)).isInstanceOf(ForbiddenException.class);
+				null, null, null, null)).isInstanceOf(ForbiddenException.class);
 	}
 }

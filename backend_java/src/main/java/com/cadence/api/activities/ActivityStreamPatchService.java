@@ -356,8 +356,17 @@ public class ActivityStreamPatchService {
 				continue;
 			}
 			Integer originalValue = coerceToInteger(entry.getValue());
+			boolean changed = false;
 			if (!Objects.equals(ActivityMergeApplyService.getRecordFieldValue(row, patch.getField()), originalValue)) {
 				ActivityMergeApplyService.setRecordFieldValue(row, patch.getField(), originalValue);
+				changed = true;
+			}
+			if (patch.isExcludeFromHrMetrics() && row.isHrExcluded()) {
+				// Issue #636 part 3b. The overlap rule means no other active patch can hold these seconds.
+				row.setHrExcluded(false);
+				changed = true;
+			}
+			if (changed) {
 				changedRows.add(row);
 			}
 		}

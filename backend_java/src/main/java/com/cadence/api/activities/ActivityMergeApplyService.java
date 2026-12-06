@@ -152,6 +152,11 @@ public class ActivityMergeApplyService {
 		RecordFieldAccessor accessor = RECORD_FIELDS.get(field);
 		if (accessor != null) {
 			accessor.setter().accept(record, value);
+			if (field.equals("heartrate")) {
+				// Issue #636 part 3b: a rewritten heart-rate second is no longer the repaired value
+				// that was kept out of HR stats. clean_stream sets the flag again after this call.
+				record.setHrExcluded(false);
+			}
 		}
 	}
 

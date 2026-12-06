@@ -65,6 +65,11 @@ public class StreamPatch extends PrefixedIdEntity {
 	@JdbcTypeCode(SqlTypes.JSON)
 	private Map<String, Object> params;
 
+	/** Issue #636 part 3b: this patch also set {@link Record#isHrExcluded} on its seconds (heartrate
+	 * patches only); unpatch clears it again. */
+	@Column(nullable = false)
+	private boolean excludeFromHrMetrics;
+
 	/** "contact_loss" or "cadence_lock" when segments came from a live streams/flags detector
 	 * result at patch time; null when the caller passed explicit segments instead - the
 	 * detector's own flags are never persisted (recomputed live, same as DropoutDetector's
@@ -124,6 +129,14 @@ public class StreamPatch extends PrefixedIdEntity {
 
 	public void setFromSource(ActivitySource fromSource) {
 		this.fromSource = fromSource;
+	}
+
+	public boolean isExcludeFromHrMetrics() {
+		return excludeFromHrMetrics;
+	}
+
+	public void setExcludeFromHrMetrics(boolean excludeFromHrMetrics) {
+		this.excludeFromHrMetrics = excludeFromHrMetrics;
 	}
 
 	public String getMode() {

@@ -386,6 +386,10 @@ public class ActivityWriteTools {
 					+ "interpolated (default 30).", required = false) Integer interpolateMaxS,
 			@McpToolParam(description = "Compute and return the result without writing anything, default true "
 					+ "(opposite of the REST/web default)", required = false) Boolean preview,
+			@McpToolParam(description = "heartrate only, default false: keep the repaired seconds out of every "
+					+ "HR-based stat (avg/max HR, HR zones, TRIMP, HR TSS, HR curves and best efforts, "
+					+ "decoupling) instead of counting the filled-in values. The values stay on the stream; "
+					+ "undo gives the seconds back.", required = false) Boolean excludeFromHrMetrics,
 			@McpToolParam(description = "flagged detection, cadence_lock: max |HR - step rate| in bpm "
 					+ "(default 5).", required = false) Double toleranceBpm,
 			@McpToolParam(description = "flagged detection, cadence_lock: minimum lock length in seconds "
@@ -428,7 +432,7 @@ public class ActivityWriteTools {
 		ActivityStreamPatchService.parseSegments(segments);
 		try {
 			return streamCleanService.cleanStream(activityId, field, segments, kind, params, method, interpolateMaxS,
-					null, effectivePreview);
+					null, effectivePreview, excludeFromHrMetrics != null && excludeFromHrMetrics);
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
 			return signal.result();

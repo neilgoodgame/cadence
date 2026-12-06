@@ -1169,7 +1169,7 @@ def _rerate_activities_from(
     if not persist and not collect_diff:
         return 0, []
 
-    from uploads.processing import rate_activity
+    from uploads.processing import hr_series_for, rate_activity
 
     candidates = Activity.objects.filter(
         athlete=athlete, sport=FIELD_SPORT[field], parent_activity__isnull=True, start_date__date__gte=effective_from
@@ -1179,7 +1179,7 @@ def _rerate_activities_from(
     for activity in candidates:
         old_intensity, old_tss = activity.intensity, activity.tss
         power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
+        hr_series = hr_series_for(activity)
         if not rate_activity(activity, athlete, power_series, hr_series):
             continue
         if collect_diff:

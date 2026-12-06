@@ -88,6 +88,7 @@ function summary(overrides: Partial<StreamPatchSummary> = {}): StreamPatchSummar
     field: "heartrate",
     mode: "from_source",
     detected_kind: null,
+    exclude_from_hr_metrics: false,
     segments: [[100, 105]],
     created_at: "2026-12-06T10:00:00Z",
     undone_at: null,
@@ -452,6 +453,7 @@ describe("StreamFlagsCard", () => {
         field: "heartrate",
         mode: "interpolate",
         detected_kind: null,
+        exclude_from_hr_metrics: false,
         segments: [],
       });
     });
@@ -523,5 +525,47 @@ describe("StreamFlagsCard", () => {
 
     await waitFor(() => expect(listStreamPatches).toHaveBeenCalledWith("act_1", "heartrate"));
     expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("sends exclude_from_hr_metrics when the box is ticked, and says so once applied", async () => {
+    const user = userEvent.setup();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags());
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal());
+    vi.mocked(cleanStream).mockImplementation(() => {
+      serverPatches = [summary({ mode: "interpolate", exclude_from_hr_metrics: true })];
+      return Promise.resolve({
+        patch_id: "pat_1",
+        field: "heartrate",
+        mode: "interpolate",
+        detected_kind: null,
+        exclude_from_hr_metrics: true,
+        segments: [],
+      });
+    });
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+    await user.click(await screen.findByRole("button", { name: "Propose fix" }));
+    await screen.findByText("Nothing has been changed yet.");
+
+    await user.click(screen.getByRole("checkbox", { name: "Exclude from HR metrics" }));
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(cleanStream).toHaveBeenCalledWith(
+      "act_1",
+      expect.objectContaining({ exclude_from_hr_metrics: true, preview: false }),
+    );
+    expect(await screen.findByText(/Repaired \(straight line\) ✓ · kept out of HR stats/)).toBeInTheDocument();
+  });
+
+  it("does not offer the HR exclusion when fixing power", async () => {
+    const user = userEvent.setup();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags({ field: "power", kind: "spike" }));
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal({ field: "power" }));
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="power" />);
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+    await user.click(await screen.findByRole("button", { name: "Propose fix" }));
+
+    await screen.findByText("Nothing has been changed yet.");
+    expect(screen.queryByRole("checkbox", { name: "Exclude from HR metrics" })).not.toBeInTheDocument();
   });
 });

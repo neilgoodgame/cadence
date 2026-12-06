@@ -912,6 +912,7 @@ class ActivityMCPTools(ScopedMCPToolset):
         method: str = "auto",
         interpolate_max_s: int = 30,
         preview: bool = True,
+        exclude_from_hr_metrics: bool = False,
         tolerance_bpm: float | None = None,
         lock_min_duration_s: int | None = None,
         tau_s: int | None = None,
@@ -933,8 +934,11 @@ class ActivityMCPTools(ScopedMCPToolset):
         mean and largest change; segments="flagged" is detected live, so a preview and a later
         commit can differ if the data changed. preview defaults to true - call again with
         preview=false to apply. Rejected (409-equivalent) if a segment overlaps another active
-        patch on this activity/field. Undo with unpatch_stream; list_stream_patches shows what is
-        applied."""
+        patch on this activity/field. exclude_from_hr_metrics (heartrate only, default false) keeps the
+        repaired seconds out of every HR-based stat - avg/max HR, HR zones, TRIMP, HR TSS, HR
+        curves and best efforts, decoupling - instead of counting the filled-in values; the values
+        stay on the stream, and undo gives the seconds back. Undo with unpatch_stream;
+        list_stream_patches shows what is applied."""
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
@@ -960,6 +964,7 @@ class ActivityMCPTools(ScopedMCPToolset):
             method,
             interpolate_max_s,
             preview=preview,
+            exclude_from_hr_metrics=exclude_from_hr_metrics,
         )
         return stream_clean_service.stream_clean_response(result)
 

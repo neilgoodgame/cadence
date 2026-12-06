@@ -292,10 +292,29 @@ def compute_normalized_power(power_series: Sequence[float | None], window: int =
     return float(mean_fourth**0.25)
 
 
-def _sliding_window_best_avg(values: Sequence[float], window: int) -> float | None:
+def _sliding_window_best_avg(
+    values: Sequence[float], window: int, excluded: Sequence[bool] | None = None
+) -> float | None:
+    """Highest mean over any `window` consecutive values. With `excluded` (issue #636 part 3b), a
+    window that contains any excluded second is skipped outright - those seconds are not
+    zero-filled and no window spanning one counts - and None is returned if no window is left."""
     n = len(values)
     if window > n or window <= 0:
         return None
+    if excluded is not None and any(excluded):
+        value_prefix = [0.0]
+        bad_prefix = [0]
+        for value, is_excluded in zip(values, excluded, strict=True):
+            value_prefix.append(value_prefix[-1] + value)
+            bad_prefix.append(bad_prefix[-1] + (1 if is_excluded else 0))
+        best_masked: float | None = None
+        for start in range(n - window + 1):
+            if bad_prefix[start + window] - bad_prefix[start]:
+                continue
+            avg = (value_prefix[start + window] - value_prefix[start]) / window
+            if best_masked is None or avg > best_masked:
+                best_masked = avg
+        return best_masked
     window_sum = sum(values[:window])
     best = window_sum / window
     for i in range(window, n):
@@ -349,11 +368,16 @@ def _best_pace_seconds_per_km(
     return best
 
 
-def compute_duration_curve(series: Sequence[float | None], durations: Sequence[int]) -> dict[str, float]:
+def compute_duration_curve(
+    series: Sequence[float | None], durations: Sequence[int], excluded: Sequence[bool] | None = None
+) -> dict[str, float]:
+    """`excluded` (issue #636 part 3b) marks seconds kept out of the stat: no window containing one
+    counts. The final whole-activity point is then the mean over the seconds that remain, as the
+    activity's own average is."""
     values = [v if v is not None else 0 for v in series]
     points: dict[str, float] = {}
     for duration in durations:
-        best = _sliding_window_best_avg(values, duration)
+        best = _sliding_window_best_avg(values, duration, excluded)
         if best is not None:
             points[str(duration)] = round(best, 1)
     # The contract documents that a curve extends to the full activity length when it
@@ -362,7 +386,11 @@ def compute_duration_curve(series: Sequence[float | None], durations: Sequence[i
     # whole series" sliding window has exactly one position, so this is just its one value.
     n = len(values)
     if durations and n > max(durations):
-        whole_activity_avg = _sliding_window_best_avg(values, n)
+        if excluded is not None and any(excluded):
+            kept = [v for v, is_excluded in zip(values, excluded, strict=True) if not is_excluded]
+            whole_activity_avg = sum(kept) / len(kept) if kept else None
+        else:
+            whole_activity_avg = _sliding_window_best_avg(values, n)
         if whole_activity_avg is not None:
             points[str(n)] = round(whole_activity_avg, 1)
     return points
@@ -701,12 +729,14 @@ def compute_decoupling_and_durability_for_activity(activity: Activity, athlete: 
     _write_duration_curves' update_or_create for the Activity-level decoupling fields.
     """
     records = list(
-        activity.records.order_by("t").values("t", "power", "heartrate", "air_temp", "core_temp", "skin_temp")
+        activity.records.order_by("t").values(
+            "t", "power", "heartrate", "hr_excluded", "air_temp", "core_temp", "skin_temp"
+        )
     )
     power_series = [r["power"] for r in records]
     if activity.sport == "run" and not activity.matches_running_power_preference(athlete):
         power_series = [None] * len(power_series)
-    hr_series = [r["heartrate"] for r in records]
+    hr_series = [None if r["hr_excluded"] else r["heartrate"] for r in records]
     t_series = [r["t"] for r in records]
     air_temp_series = [r["air_temp"] for r in records]
     core_temp_series = [r["core_temp"] for r in records]
@@ -728,6 +758,14 @@ def compute_decoupling_and_durability_for_activity(activity: Activity, athlete: 
                 for row in durability_rows
             ]
         )
+
+
+def hr_series_for(activity: Activity) -> list[float | None]:
+    """The activity's heart rate per second, with seconds excluded from HR metrics (issue #636
+    part 3b - see Record.hr_excluded) as None, which every HR stat skips. Use this, not a raw
+    Record.heartrate read, anywhere a stat is derived from heart rate."""
+    rows = activity.records.order_by("t").values_list("heartrate", "hr_excluded")
+    return [None if excluded else heartrate for heartrate, excluded in rows]
 
 
 def compute_time_in_zone_seconds(athlete: User, heartrate_series: Sequence[float | None]) -> dict[str, int] | None:
@@ -865,7 +903,7 @@ def recompute_tss_for_athlete(athlete: User) -> int:
     updated = 0
     for activity in candidates:
         power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
+        hr_series = hr_series_for(activity)
         if rate_activity(activity, athlete, power_series, hr_series):
             activity.save(update_fields=["intensity", "tss"])
             updated += 1
@@ -889,7 +927,7 @@ def recompute_tss_for_athlete_from(athlete: User, start: date, sport: str | None
     updated = 0
     for activity in candidates:
         power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
+        hr_series = hr_series_for(activity)
         if rate_activity(activity, athlete, power_series, hr_series):
             activity.save(update_fields=["intensity", "tss"])
             updated += 1
@@ -1012,6 +1050,7 @@ def backfill_extended_stats(activity: Activity, athlete: User, avg_left_balance_
             "speed",
             "altitude",
             "heartrate",
+            "hr_excluded",
             "air_temp",
             "humidity",
             "heat_strain",
@@ -1029,7 +1068,7 @@ def backfill_extended_stats(activity: Activity, athlete: User, avg_left_balance_
     cadence_series = [r["cadence"] for r in records]
     speed_series = [r["speed"] for r in records]
     altitude_series = [r["altitude"] for r in records]
-    hr_series = [r["heartrate"] for r in records]
+    hr_series = [None if r["hr_excluded"] else r["heartrate"] for r in records]
 
     update_fields = []
 
@@ -1152,7 +1191,10 @@ def training_effect_label(aerobic_training_effect: float | None) -> str:
 
 
 def _write_duration_curves(
-    activity: Activity, power_series: Sequence[float | None], hr_series: Sequence[float | None]
+    activity: Activity,
+    power_series: Sequence[float | None],
+    hr_series: Sequence[float | None],
+    hr_excluded: Sequence[bool] | None = None,
 ) -> None:
     n = len(power_series)
     if any(p is not None for p in power_series):
@@ -1162,7 +1204,7 @@ def _write_duration_curves(
                 activity=activity, metric="power", defaults={"extends_to": n, "points": points}
             )
     if any(h is not None for h in hr_series):
-        points = compute_duration_curve(hr_series, HR_CURVE_DURATIONS)
+        points = compute_duration_curve(hr_series, HR_CURVE_DURATIONS, hr_excluded)
         if points:
             DurationCurve.objects.update_or_create(
                 activity=activity, metric="heartrate", defaults={"extends_to": n, "points": points}
@@ -1237,13 +1279,19 @@ def _update_power_best_efforts(
         _trim_kind_window(athlete.id, kind, window_label, False, top_n)
 
 
-def _update_hr_best_efforts(activity: Activity, athlete: User, kind: str, hr_series: Sequence[float | None]) -> None:
+def _update_hr_best_efforts(
+    activity: Activity,
+    athlete: User,
+    kind: str,
+    hr_series: Sequence[float | None],
+    hr_excluded: Sequence[bool] | None = None,
+) -> None:
     values = [h if h is not None else 0 for h in hr_series]
     top_n = athlete.best_effort_top_n_for_kind(kind)
     for window_label, seconds in HR_BEST_EFFORT_WINDOWS:
         if seconds > len(values):
             continue
-        best_avg = _sliding_window_best_avg(values, seconds)
+        best_avg = _sliding_window_best_avg(values, seconds, hr_excluded)
         if best_avg is None:
             continue
         BestEffort.objects.update_or_create(
@@ -1290,6 +1338,7 @@ def compute_kind_best_efforts(
     t_series: Sequence[int],
     distance_km_series: Sequence[float | None],
     hr_series: Sequence[float | None] | None = None,
+    hr_excluded: Sequence[bool] | None = None,
 ) -> None:
     if hr_series is None:
         hr_series = []
@@ -1299,7 +1348,7 @@ def compute_kind_best_efforts(
             _update_power_best_efforts(activity, athlete, "cycling_power", power_series)
     elif kind == "cycling_hr":
         if activity.sport == "bike" and has_hr:
-            _update_hr_best_efforts(activity, athlete, "cycling_hr", hr_series)
+            _update_hr_best_efforts(activity, athlete, "cycling_hr", hr_series, hr_excluded)
     elif kind == "running_power":
         if (
             activity.sport == "run"
@@ -1313,7 +1362,7 @@ def compute_kind_best_efforts(
             _update_pace_best_efforts(activity, athlete, t_series, distance_km_series)
     elif kind == "running_hr":
         if activity.sport == "run" and has_hr:
-            _update_hr_best_efforts(activity, athlete, "running_hr", hr_series)
+            _update_hr_best_efforts(activity, athlete, "running_hr", hr_series, hr_excluded)
 
 
 def trim_best_efforts(athlete: User) -> None:
@@ -1346,6 +1395,7 @@ def update_best_efforts(
     t_series: Sequence[int],
     distance_km_series: Sequence[float | None],
     hr_series: Sequence[float | None] | None = None,
+    hr_excluded: Sequence[bool] | None = None,
 ) -> None:
     if hr_series is None:
         hr_series = []
@@ -1354,7 +1404,7 @@ def update_best_efforts(
         if athlete.ftp:
             _update_power_best_efforts(activity, athlete, "cycling_power", power_series)
         if has_hr:
-            _update_hr_best_efforts(activity, athlete, "cycling_hr", hr_series)
+            _update_hr_best_efforts(activity, athlete, "cycling_hr", hr_series, hr_excluded)
     elif activity.sport == "run":
         if (
             athlete.critical_run_power
@@ -1364,7 +1414,7 @@ def update_best_efforts(
             _update_power_best_efforts(activity, athlete, "running_power", power_series)
         _update_pace_best_efforts(activity, athlete, t_series, distance_km_series)
         if has_hr:
-            _update_hr_best_efforts(activity, athlete, "running_hr", hr_series)
+            _update_hr_best_efforts(activity, athlete, "running_hr", hr_series, hr_excluded)
 
 
 def _resolve_workout_match_candidate(candidates: list[ScheduledWorkout], activity: Activity) -> ScheduledWorkout | None:

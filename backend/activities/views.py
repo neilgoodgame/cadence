@@ -799,6 +799,7 @@ class StreamCleanView(APIView):
             interpolate_max_s=data["interpolate_max_s"],
             proposal_stats=data["proposal_stats"],
             preview=data["preview"],
+            exclude_from_hr_metrics=data["exclude_from_hr_metrics"],
         )
         return Response(stream_clean_service.stream_clean_response(result))
 

@@ -436,6 +436,9 @@ public class ActivitySourceService {
 			changedRows.add(row);
 		}
 		recordRepository.saveAll(changedRows);
+		if (field.equals("heartrate")) {
+			recordRepository.clearHrExcluded(activityId);
+		}
 		streamPatchRepository.invalidateActiveForField(activityId, field, Instant.now());
 
 		stampActivityAfterSwap(activity, field, newPrimaryStream.getSource());

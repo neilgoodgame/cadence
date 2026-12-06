@@ -180,6 +180,8 @@ interface Row {
   appliedPatchId: string | null;
   /** How an applied row was filled; null for a detected one. */
   appliedMode: StreamPatchMode | null;
+  /** An applied row whose repaired seconds are kept out of HR-based stats. */
+  appliedExcludedFromHr: boolean;
 }
 
 function ModelSummary({ data }: { data: StreamFlags }) {
@@ -253,6 +255,8 @@ export function StreamFlagsCard({
   const [previewingKey, setPreviewingKey] = useState<string | null>(null);
   // The segment whose proposed fix is open, and how it's being filled. Only one at a time.
   const [proposing, setProposing] = useState<{ key: string; method: RepairMethod } | null>(null);
+  // Whether Apply keeps the repaired seconds out of HR-based stats (heart rate only).
+  const [excludeFromHr, setExcludeFromHr] = useState(false);
   // Applied patches for this field, from the server - keyed by segmentKey below so an applied
   // patch keeps rendering (see Row's own docstring) even once flagsQuery no longer reports it.
   const patchesQuery = useQuery({
@@ -260,11 +264,20 @@ export function StreamFlagsCard({
     queryFn: () => listStreamPatches(activityId, field),
   });
   const appliedPatches = useMemo(() => {
-    const result: Record<string, { startT: number; endT: number; patchId: string; mode: StreamPatchMode }> = {};
+    const result: Record<
+      string,
+      { startT: number; endT: number; patchId: string; mode: StreamPatchMode; excludedFromHr: boolean }
+    > = {};
     for (const patch of patchesQuery.data?.data ?? []) {
       if (patch.undone_at != null || patch.field !== field) continue;
       for (const [startT, endT] of patch.segments) {
-        result[segmentKey(startT, endT)] = { startT, endT, patchId: patch.id, mode: patch.mode };
+        result[segmentKey(startT, endT)] = {
+          startT,
+          endT,
+          patchId: patch.id,
+          mode: patch.mode,
+          excludedFromHr: patch.exclude_from_hr_metrics,
+        };
       }
     }
     return result;
@@ -312,6 +325,7 @@ export function StreamFlagsCard({
           multiplier: s.multiplier ?? null,
           appliedPatchId: null,
           appliedMode: null,
+          appliedExcludedFromHr: false,
         }),
       );
     const applied = Object.entries(appliedPatches).map(
@@ -324,6 +338,7 @@ export function StreamFlagsCard({
         multiplier: null,
         appliedPatchId: v.patchId,
         appliedMode: v.mode,
+        appliedExcludedFromHr: v.excludedFromHr,
       }),
     );
     return [...detected, ...applied].sort((a, b) => a.startT - b.startT);
@@ -401,9 +416,11 @@ export function StreamFlagsCard({
         method: proposing!.method,
         proposal_stats: proposalSegments?.map((s) => s.stats),
         preview: false,
+        ...(field === "heartrate" && excludeFromHr ? { exclude_from_hr_metrics: true } : {}),
       }),
     onSuccess: () => {
       setProposing(null);
+      setExcludeFromHr(false);
       invalidateAfterWrite();
     },
   });
@@ -532,7 +549,9 @@ export function StreamFlagsCard({
                   <div style={{ flex: 1 }} />
                   {row.appliedPatchId ? (
                     <>
-                      <span style={{ color: "var(--ink3)" }}>{APPLIED_LABELS[row.appliedMode ?? "from_source"]}</span>
+                      <span style={{ color: "var(--ink3)" }}>{APPLIED_LABELS[row.appliedMode ?? "from_source"]}
+                        {row.appliedExcludedFromHr && " · kept out of HR stats"}
+                      </span>
                       <button
                         style={SMALL_BUTTON}
                         disabled={undoMutation.isPending}
@@ -581,6 +600,16 @@ export function StreamFlagsCard({
                         </select>
                       </label>
                       <div style={{ flex: 1 }} />
+                      {field === "heartrate" && (
+                        <label style={{ color: "var(--ink3)", display: "flex", alignItems: "center", gap: 4 }}>
+                          <input
+                            type="checkbox"
+                            checked={excludeFromHr}
+                            onChange={(e) => setExcludeFromHr(e.target.checked)}
+                          />
+                          Exclude from HR metrics
+                        </label>
+                      )}
                       <button style={SMALL_BUTTON} onClick={() => setProposing(null)}>
                         Close
                       </button>

@@ -244,6 +244,11 @@ def unpatch_stream(activity_id: str, patch_id: str | None = None) -> StreamPatch
                 changed_rows.append(row)
         if changed_rows:
             Record.objects.bulk_update(changed_rows, [patch.field])
+        if patch.exclude_from_hr_metrics:
+            # Issue #636 part 3b. The overlap rule means no other active patch can hold these seconds.
+            Record.objects.filter(activity_id=activity_id, t__in=[int(t) for t in patch.previous_values]).update(
+                hr_excluded=False
+            )
         patch.undone_at = timezone.now()
         patch.save(update_fields=["undone_at"])
         recompute_after_merge(activity_id)

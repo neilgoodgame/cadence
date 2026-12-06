@@ -24,16 +24,23 @@ public class DurationCurveComputeService {
 
 	/** Computes and persists whichever of power/HR curves the activity has data for. */
 	public void computeForActivity(Activity activity, List<Integer> powerSeries, List<Integer> hrSeries) {
+		computeForActivity(activity, powerSeries, hrSeries, null);
+	}
+
+	/** {@code hrExcluded} (issue #636 part 3b) marks seconds kept out of the heart-rate curve. */
+	public void computeForActivity(Activity activity, List<Integer> powerSeries, List<Integer> hrSeries,
+			List<Boolean> hrExcluded) {
 		if (powerSeries.stream().anyMatch(Objects::nonNull)) {
-			writeCurve(activity, DurationCurveMetric.POWER, powerSeries, BestEffortWindows.POWER_CURVE_DURATIONS);
+			writeCurve(activity, DurationCurveMetric.POWER, powerSeries, BestEffortWindows.POWER_CURVE_DURATIONS, null);
 		}
 		if (hrSeries.stream().anyMatch(Objects::nonNull)) {
-			writeCurve(activity, DurationCurveMetric.HEARTRATE, hrSeries, BestEffortWindows.HR_CURVE_DURATIONS);
+			writeCurve(activity, DurationCurveMetric.HEARTRATE, hrSeries, BestEffortWindows.HR_CURVE_DURATIONS, hrExcluded);
 		}
 	}
 
-	private void writeCurve(Activity activity, DurationCurveMetric metric, List<Integer> series, List<Integer> durations) {
-		Map<Integer, Double> points = DurationCurveCalculator.compute(series, durations);
+	private void writeCurve(Activity activity, DurationCurveMetric metric, List<Integer> series, List<Integer> durations,
+			List<Boolean> excluded) {
+		Map<Integer, Double> points = DurationCurveCalculator.compute(series, durations, excluded);
 		if (points.isEmpty()) {
 			return;
 		}

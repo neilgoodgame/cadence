@@ -57,7 +57,7 @@ public class ActivityDecouplingService {
 		if (activity.getSport() == Sport.RUN && !activity.matchesRunningPowerPreference(athlete)) {
 			powerSeries = java.util.Collections.nCopies(powerSeries.size(), null);
 		}
-		List<Integer> hrSeries = records.stream().map(Record::getHeartrate).toList();
+		List<Integer> hrSeries = records.stream().map(Record::getHeartrateForStats).toList();
 		List<Integer> tSeries = records.stream().map(Record::getT).toList();
 		List<Double> airTempSeries = records.stream().map(Record::getAirTemp).toList();
 		List<Double> coreTempSeries = records.stream().map(Record::getCoreTemp).toList();

@@ -122,9 +122,17 @@ public interface RecordRepository extends JpaRepository<Record, RecordId> {
 		Integer getPower();
 
 		Integer getHeartrate();
+
+		Boolean getHrExcluded();
+
+		/** The heart rate to derive stats from: null for a second excluded from HR metrics (issue
+		 * #636 part 3b). */
+		default Integer getHeartrateForStats() {
+			return Boolean.TRUE.equals(getHrExcluded()) ? null : getHeartrate();
+		}
 	}
 
-	@Query("select r.power as power, r.heartrate as heartrate from Record r"
+	@Query("select r.power as power, r.heartrate as heartrate, r.hrExcluded as hrExcluded from Record r"
 			+ " where r.id.activityId = :activityId order by r.t")
 	List<PowerHeartrate> findPowerHeartrateByActivityIdOrderByT(@Param("activityId") String activityId);
 
@@ -139,6 +147,13 @@ public interface RecordRepository extends JpaRepository<Record, RecordId> {
 	@Query("select r.distanceKm as distanceKm, r.altitude as altitude from Record r"
 			+ " where r.id.activityId = :activityId and r.distanceKm is not null order by r.t")
 	List<DistanceAltitude> findDistanceAltitudeByActivityIdOrderByT(@Param("activityId") String activityId);
+
+	/** Issue #636 part 3b: gives every second of the activity back to HR-based stats. Called when
+	 * the heart-rate stream is replaced wholesale (see StreamPatchRepository#invalidateActiveForField),
+	 * which ends every active heartrate patch at once - and only those patches ever set the flag. */
+	@Modifying(flushAutomatically = true)
+	@Query("update Record r set r.hrExcluded = false where r.id.activityId = :activityId and r.hrExcluded = true")
+	void clearHrExcluded(@Param("activityId") String activityId);
 
 	@Query("select min(r.t) from Record r where r.id.activityId = :activityId")
 	Integer findMinTByActivityId(@Param("activityId") String activityId);

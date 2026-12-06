@@ -260,6 +260,9 @@ export function proposeStreamRepair(id: string, params: ProposeStreamRepairParam
 
 export interface CleanStreamParams extends ProposeStreamRepairParams {
   preview?: boolean;
+  /** heartrate only: keep the repaired seconds out of HR-based stats (avg/max HR, zones, TRIMP, TSS,
+   * HR curves and best efforts, decoupling). The values stay on the stream. */
+  exclude_from_hr_metrics?: boolean;
   /** The stats of the proposal the caller reviewed, per segment in order; the request is refused
    * (409) if the data has changed so that they no longer match. */
   proposal_stats?: { mean_delta: number | null; max_abs_delta: number | null }[];

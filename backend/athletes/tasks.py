@@ -56,13 +56,16 @@ def recompute_best_efforts(
         records = list(activity.records.order_by("t"))
         if records:
             power_series = [r.power for r in records]
-            hr_series = [r.heartrate for r in records]
+            hr_series = [None if r.hr_excluded else r.heartrate for r in records]
+            hr_excluded = [r.hr_excluded for r in records]
             t_series = [r.t for r in records]
             distance_series = [r.distance_km for r in records]
             if kind:
-                compute_kind_best_efforts(activity, athlete, kind, power_series, t_series, distance_series, hr_series)
+                compute_kind_best_efforts(
+                    activity, athlete, kind, power_series, t_series, distance_series, hr_series, hr_excluded
+                )
             else:
-                update_best_efforts(activity, athlete, power_series, t_series, distance_series, hr_series)
+                update_best_efforts(activity, athlete, power_series, t_series, distance_series, hr_series, hr_excluded)
         on_progress(i + 1)
 
     return total
