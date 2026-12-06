@@ -47,9 +47,23 @@ public class StreamPatch extends PrefixedIdEntity {
 	 * deliberately (see the design doc's own "accepted consequence" note) - if this ever
 	 * actually bites, delete the stale StreamPatch row then (admin/manual) rather than weakening
 	 * this constraint. */
-	@ManyToOne(fetch = FetchType.LAZY, optional = false)
-	@JoinColumn(name = "from_source_id", nullable = false)
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "from_source_id")
 	private ActivitySource fromSource;
+
+	/** Issue #636 part 3: how the patched values were produced - {@code "from_source"} (copied
+	 * from {@link #fromSource}, the only mode that sets it - the DB CHECK enforces the pairing, so
+	 * the delete-blocking note above applies to those patches only), or {@code "interpolate"} /
+	 * {@code "model"} for clean_stream's own fills. Under method=auto each segment can resolve
+	 * differently: this is the dominant one by seconds, and the per-segment truth is
+	 * {@code params.segments[i].method_used}. */
+	@Column(nullable = false, length = 20)
+	private String mode = "from_source";
+
+	/** clean_stream only: requested method, interpolate_max_s, the HR model fit and each
+	 * segment's own method_used/fallback. Null for from_source patches. */
+	@JdbcTypeCode(SqlTypes.JSON)
+	private Map<String, Object> params;
 
 	/** "contact_loss" or "cadence_lock" when segments came from a live streams/flags detector
 	 * result at patch time; null when the caller passed explicit segments instead - the
@@ -110,6 +124,22 @@ public class StreamPatch extends PrefixedIdEntity {
 
 	public void setFromSource(ActivitySource fromSource) {
 		this.fromSource = fromSource;
+	}
+
+	public String getMode() {
+		return mode;
+	}
+
+	public void setMode(String mode) {
+		this.mode = mode;
+	}
+
+	public Map<String, Object> getParams() {
+		return params;
+	}
+
+	public void setParams(Map<String, Object> params) {
+		this.params = params;
 	}
 
 	public String getDetectedKind() {

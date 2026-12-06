@@ -267,6 +267,15 @@ class RepairProposalSerializer(serializers.Serializer):
         return [tuple(seg) for seg in value]
 
 
+class StreamCleanSerializer(RepairProposalSerializer):
+    """POST /v1/activities/{id}/streams/clean request body (issue #636, part 3): the proposal body
+    plus preview, and optionally the stats of the proposal the caller reviewed - if the data has
+    since changed so that they no longer match, the request is refused (409)."""
+
+    preview = serializers.BooleanField(required=False, default=False)
+    proposal_stats = serializers.ListField(child=serializers.DictField(), required=False, allow_null=True, default=None)
+
+
 class StreamUnpatchSerializer(serializers.Serializer):
     """POST /v1/activities/{id}/streams/unpatch request body (issue #540, phase 6). patch_id is
     optional, same "required only if more than one active" rule as POST .../unmerge's merge_id."""

@@ -1618,6 +1618,135 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /v1/activities/{id}/streams/clean:
+    parameters:
+      - $ref: "#/components/parameters/ActivityId"
+    post:
+      tags: [Activities]
+      summary: Repair flagged stretches of a single-source heart rate or power stream
+      operationId: cleanActivityStream
+      description: >-
+        Issue #636 (part 3). Writes the values POST .../streams/repair-proposal would propose
+        (same segments, kind, params, method and interpolate_max_s, with the same meaning) into the
+        activity's own stream, then re-runs the recompute cascade so every stat that depends on it
+        updates. The values are recomputed on the server from the request, never taken from the
+        client. Recorded as a StreamPatch with mode "interpolate" or "model" (the method that
+        filled the most seconds) and no from_source, so it is undone with POST .../streams/unpatch
+        and listed by GET .../streams/patches. Use patch instead when a second source has real
+        readings to copy. With preview=true everything runs and is rolled back. segments="flagged"
+        is detected live, so a preview and its commit can differ if the data changed; pass
+        proposal_stats (the stats of the proposal that was reviewed) to have the request refused
+        with 409 if they no longer match. The 3600 s total cap and the active-patch overlap rule
+        (409, across every mode) are the same as for patch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [field, segments]
+              properties:
+                field:
+                  type: string
+                  enum: [heartrate, power]
+                segments:
+                  oneOf:
+                    - type: array
+                      items:
+                        type: array
+                        items: { type: integer }
+                        minItems: 2
+                        maxItems: 2
+                      description: "[[start_t, end_t], ...] inclusive, non-overlapping second ranges."
+                    - type: string
+                      enum: [flagged]
+                kind:
+                  type: string
+                  enum: [contact_loss, cadence_lock, hr_model, spike, all]
+                  nullable: true
+                  description: Required when segments="flagged"; ignored otherwise.
+                params:
+                  type: object
+                  nullable: true
+                  additionalProperties: { type: number }
+                  description: Detector thresholds for segments="flagged", as on the repair-proposal endpoint.
+                method:
+                  type: string
+                  enum: [auto, interpolate, model]
+                  default: auto
+                interpolate_max_s:
+                  type: integer
+                  minimum: 1
+                  maximum: 600
+                  default: 30
+                preview:
+                  type: boolean
+                  default: false
+                  description: Compute and return the result, then roll back; nothing is written.
+                proposal_stats:
+                  type: array
+                  nullable: true
+                  description: >-
+                    The stats of each segment of the proposal the caller reviewed, in order. If
+                    the segments now produced differ, the request is refused with 409.
+                  items:
+                    type: object
+                    properties:
+                      mean_delta: { type: number, nullable: true }
+                      max_abs_delta: { type: integer, nullable: true }
+      responses:
+        "200":
+          description: What was (or, for a preview, would be) applied.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StreamCleanResult" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            A segment overlaps an active StreamPatch on this activity/field, or proposal_stats no
+            longer match.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/activities/{id}/streams/patches:
+    parameters:
+      - $ref: "#/components/parameters/ActivityId"
+    get:
+      tags: [Activities]
+      summary: List the stream patches on an activity
+      operationId: listActivityStreamPatches
+      description: >-
+        Issue #636 (part 3). Every StreamPatch on the activity, newest first, applied (undone_at
+        null) or already undone, whatever its mode - so undo survives a page reload and a client
+        can check state across sessions.
+      parameters:
+        - name: field
+          in: query
+          required: false
+          schema: { type: string, enum: [heartrate, power, cadence] }
+      responses:
+        "200":
+          description: The patches.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { type: string, enum: [list] }
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/StreamPatchSummary" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /v1/activities/{id}/streams/unpatch:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
@@ -1628,8 +1757,9 @@ paths:
       description: >-
         Issue #540 (phase 6). Restores Record's field values at the patch's segments from the
         patch's own previous_values snapshot, marks it undone, and re-runs the recompute cascade.
-        patch_id is required only if more than one active patch exists on this activity, same
-        rule as POST .../unmerge's merge_id.
+        Works the same for every patch mode (from_source, interpolate, model). patch_id is
+        required only if more than one active patch exists on this activity, same rule as POST
+        .../unmerge's merge_id.
       requestBody:
         required: false
         content:
@@ -7022,6 +7152,63 @@ components:
             dropouts_nulled:
               type: integer
               description: Always 0 here - dropout masking is a merge/attach concept, not a patch one.
+
+    StreamCleanResult:
+      type: object
+      description: Issue #636 (part 3). See POST /v1/activities/{id}/streams/clean.
+      properties:
+        patch_id:
+          type: [string, "null"]
+          description: Null when nothing was created - a preview, or no segments to repair.
+        field:
+          type: string
+          enum: [heartrate, power]
+        mode:
+          type: [string, "null"]
+          enum: [interpolate, model, null]
+          description: The method that filled the most seconds; null when no segment was repaired.
+        detected_kind:
+          type: [string, "null"]
+          description: The request's kind when segments="flagged" was used; null otherwise.
+        segments:
+          type: array
+          description: The segments actually applied, in time order.
+          items:
+            type: object
+            properties:
+              start_t: { type: integer }
+              end_t: { type: integer }
+              method_used: { type: string, enum: [interpolate, model] }
+              fallback:
+                type: [string, "null"]
+                enum: [no_power, no_model, null]
+              stats:
+                type: object
+                properties:
+                  mean_delta: { type: [number, "null"] }
+                  max_abs_delta: { type: [integer, "null"] }
+    StreamPatchSummary:
+      type: object
+      description: Issue #636 (part 3). One StreamPatch, as listed by GET .../streams/patches.
+      properties:
+        id: { type: string }
+        field: { type: string, enum: [heartrate, power, cadence] }
+        mode:
+          type: string
+          enum: [from_source, interpolate, model]
+        detected_kind: { type: [string, "null"] }
+        segments:
+          type: array
+          items:
+            type: array
+            items: { type: integer }
+            minItems: 2
+            maxItems: 2
+        created_at: { type: string, format: date-time }
+        undone_at:
+          type: [string, "null"]
+          format: date-time
+          description: Null while the patch is applied.
 
     DeviceAgreementTrend:
       type: object

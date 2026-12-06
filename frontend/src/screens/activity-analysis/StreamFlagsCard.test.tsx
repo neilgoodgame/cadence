@@ -1,11 +1,20 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../../test/renderWithProviders";
 import { StreamFlagsCard } from "./StreamFlagsCard";
-import { detectStreamFlags, patchStream, proposeStreamRepair, unpatchStream } from "../../api/activities";
-import type { RepairProposal, StreamFlags, StreamPatchResult } from "../../api/types";
+import {
+  cleanStream,
+  detectStreamFlags,
+  listStreamPatches,
+  patchStream,
+  proposeStreamRepair,
+  unpatchStream,
+} from "../../api/activities";
+import type { PatchStreamParams } from "../../api/activities";
+import { ApiError } from "../../api/types";
+import type { RepairProposal, StreamFlags, StreamPatchResult, StreamPatchSummary } from "../../api/types";
 
 vi.mock("../../api/activities");
 
@@ -69,7 +78,38 @@ function proposal(overrides: Partial<RepairProposal> = {}): RepairProposal {
   };
 }
 
+// What the server's patch list holds. A write adds to it and an undo marks it undone, as the
+// real endpoints do, so the card's refetch after a write sees the new state.
+let serverPatches: StreamPatchSummary[] = [];
+
+function summary(overrides: Partial<StreamPatchSummary> = {}): StreamPatchSummary {
+  return {
+    id: "pat_1",
+    field: "heartrate",
+    mode: "from_source",
+    detected_kind: null,
+    segments: [[100, 105]],
+    created_at: "2026-12-06T10:00:00Z",
+    undone_at: null,
+    ...overrides,
+  };
+}
+
+function fakePatch(params: PatchStreamParams): Promise<StreamPatchResult> {
+  if (!params.preview) serverPatches = [summary()];
+  return Promise.resolve(patchResult({ patch_id: params.preview ? null : "pat_1" }));
+}
+
 describe("StreamFlagsCard", () => {
+  beforeEach(() => {
+    serverPatches = [];
+    vi.mocked(listStreamPatches).mockImplementation(() => Promise.resolve({ data: serverPatches }));
+    vi.mocked(unpatchStream).mockImplementation(() => {
+      serverPatches = serverPatches.map((p) => ({ ...p, undone_at: "2026-12-06T11:00:00Z" }));
+      return Promise.resolve({ patch_id: "pat_1", undone_at: "2026-12-06T11:00:00Z" });
+    });
+  });
+
   it("detects and lists a flagged segment", async () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags());
@@ -220,9 +260,7 @@ describe("StreamFlagsCard", () => {
   it("previews then applies a patch, replacing the button with Patched + Undo", async () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags());
-    vi.mocked(patchStream).mockImplementation((_id, params) =>
-      Promise.resolve(patchResult({ patch_id: params.preview ? null : "pat_1" })),
-    );
+    vi.mocked(patchStream).mockImplementation((_id, params) => fakePatch(params));
     renderWithProviders(
       <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
     );
@@ -264,9 +302,7 @@ describe("StreamFlagsCard", () => {
     vi.mocked(detectStreamFlags)
       .mockResolvedValueOnce(flags())
       .mockResolvedValueOnce(flags({ segments: [] }));
-    vi.mocked(patchStream).mockImplementation((_id, params) =>
-      Promise.resolve(patchResult({ patch_id: params.preview ? null : "pat_1" })),
-    );
+    vi.mocked(patchStream).mockImplementation((_id, params) => fakePatch(params));
     renderWithProviders(
       <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
     );
@@ -288,10 +324,7 @@ describe("StreamFlagsCard", () => {
     const user = userEvent.setup();
     vi.spyOn(window, "confirm").mockReturnValue(true);
     vi.mocked(detectStreamFlags).mockResolvedValue(flags());
-    vi.mocked(patchStream).mockImplementation((_id, params) =>
-      Promise.resolve(patchResult({ patch_id: params.preview ? null : "pat_1" })),
-    );
-    vi.mocked(unpatchStream).mockResolvedValue({ patch_id: "pat_1", undone_at: "2026-11-24T00:00:00Z" });
+    vi.mocked(patchStream).mockImplementation((_id, params) => fakePatch(params));
     renderWithProviders(
       <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
     );
@@ -342,7 +375,7 @@ describe("StreamFlagsCard", () => {
 
     expect(await screen.findByText("Matched to 130 → 134 bpm")).toBeInTheDocument();
     expect(screen.getByText(/Changes the existing values by -46.3 bpm on average, at most 47 bpm/)).toBeInTheDocument();
-    expect(screen.getByText("Nothing has been changed.")).toBeInTheDocument();
+    expect(screen.getByText("Nothing has been changed yet.")).toBeInTheDocument();
     expect(proposeStreamRepair).toHaveBeenCalledWith("act_1", {
       field: "heartrate",
       segments: [[100, 105]],
@@ -362,7 +395,7 @@ describe("StreamFlagsCard", () => {
     );
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await user.click(await screen.findByRole("button", { name: "Propose fix" }));
-    await screen.findByText("Nothing has been changed.");
+    await screen.findByText("Nothing has been changed yet.");
 
     await user.selectOptions(screen.getByRole("combobox"), "interpolate");
 
@@ -403,8 +436,92 @@ describe("StreamFlagsCard", () => {
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await user.click(await screen.findByRole("button", { name: "Propose fix" }));
 
-    await screen.findByText("Nothing has been changed.");
+    await screen.findByText("Nothing has been changed yet.");
     expect(screen.queryByRole("option", { name: "From power model" })).not.toBeInTheDocument();
     expect(screen.getByText(/Changes the existing values by .* W on average/)).toBeInTheDocument();
+  });
+
+  it("applies the proposal on screen, sending the stats it reviewed, and shows it as repaired with Undo", async () => {
+    const user = userEvent.setup();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags());
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal());
+    vi.mocked(cleanStream).mockImplementation(() => {
+      serverPatches = [summary({ mode: "interpolate" })];
+      return Promise.resolve({
+        patch_id: "pat_1",
+        field: "heartrate",
+        mode: "interpolate",
+        detected_kind: null,
+        segments: [],
+      });
+    });
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+    await user.click(await screen.findByRole("button", { name: "Propose fix" }));
+    await screen.findByText("Nothing has been changed yet.");
+
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(cleanStream).toHaveBeenCalledWith("act_1", {
+      field: "heartrate",
+      segments: [[100, 105]],
+      method: "auto",
+      proposal_stats: [{ mean_delta: -46.3, max_abs_delta: 47 }],
+      preview: false,
+    });
+    expect(await screen.findByText("Repaired (straight line) ✓")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Propose fix" })).not.toBeInTheDocument();
+  });
+
+  it("shows why Apply was refused, and leaves the proposal open to try again", async () => {
+    const user = userEvent.setup();
+    vi.mocked(detectStreamFlags).mockResolvedValue(flags());
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal());
+    vi.mocked(cleanStream).mockRejectedValue(
+      new ApiError(409, {
+        error: {
+          type: "conflict",
+          code: "conflict",
+          message: "The data changed since this proposal was made - propose again before applying.",
+          param: null,
+        },
+      }),
+    );
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    await user.click(screen.getByRole("button", { name: "Detect issues" }));
+    await user.click(await screen.findByRole("button", { name: "Propose fix" }));
+    await screen.findByText("Nothing has been changed yet.");
+
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+
+    expect(await screen.findByText(/The data changed since this proposal was made/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeInTheDocument();
+  });
+
+  it("lists patches already applied before the user does anything, and undoes one by id", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    serverPatches = [summary({ id: "pat_9", mode: "model", segments: [[300, 400]] })];
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+
+    expect(await screen.findByText("t=300–400 (101s)")).toBeInTheDocument();
+    expect(screen.getByText("Repaired (power model) ✓")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_9"));
+    await waitFor(() => expect(screen.queryByText("t=300–400 (101s)")).not.toBeInTheDocument());
+  });
+
+  it("ignores patches that were undone or belong to another field", async () => {
+    serverPatches = [
+      summary({ id: "pat_2", undone_at: "2026-12-06T09:00:00Z" }),
+      summary({ id: "pat_3", field: "power", segments: [[10, 20]] }),
+    ];
+    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+
+    await waitFor(() => expect(listStreamPatches).toHaveBeenCalledWith("act_1", "heartrate"));
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
   });
 });

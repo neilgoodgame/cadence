@@ -33,7 +33,13 @@ from workouts.inference import infer_workout
 from workouts.match_scan import DURATION_TOLERANCE_SECONDS, rank_workouts_for_activity
 from workouts.models import Workout
 
-from . import activity_source_service, stream_flag_service, stream_patch_service, stream_repair_proposal
+from . import (
+    activity_source_service,
+    stream_clean_service,
+    stream_flag_service,
+    stream_patch_service,
+    stream_repair_proposal,
+)
 from .comments import resolve_parent_comment
 from .elevation import SECTION_SPORTS, ensure_elevation, rebuild_elevation, sections_payload
 from .lap_derivation import replace_laps_with_derived
@@ -52,6 +58,7 @@ from .serializers import (
     MergeActivitiesSerializer,
     RepairProposalSerializer,
     SetPrimarySourceSerializer,
+    StreamCleanSerializer,
     StreamPatchSerializer,
     StreamUnpatchSerializer,
     TagAttachSerializer,
@@ -766,6 +773,46 @@ class StreamPatchView(APIView):
             preview=data["preview"],
         )
         return Response(stream_patch_service.stream_patch_response(result))
+
+
+class StreamCleanView(APIView):
+    """Issue #636 (part 3): POST .../streams/clean - applies (or previews) a repair of a single-source
+    stream. See stream_clean_service.clean_stream."""
+
+    def post(self, request: Request, id: str) -> Response:
+        activity = get_object_or_404(Activity, pk=id)
+        sub, _ = get_effective_athlete_id(request)
+        if not user_may_write(sub, activity.athlete_id):
+            raise PermissionDenied("You do not have write access to that athlete's data.")
+
+        serializer = StreamCleanSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        result = stream_clean_service.clean_stream(
+            id,
+            data["field"],
+            data["segments"],
+            kind=data["kind"],
+            params=data["params"],
+            method=data["method"],
+            interpolate_max_s=data["interpolate_max_s"],
+            proposal_stats=data["proposal_stats"],
+            preview=data["preview"],
+        )
+        return Response(stream_clean_service.stream_clean_response(result))
+
+
+class StreamPatchListView(APIView):
+    """Issue #636 (part 3): GET .../streams/patches - every patch on the activity, applied or undone."""
+
+    def get(self, request: Request, id: str) -> Response:
+        activity = get_object_or_404(Activity, pk=id)
+        sub, _ = get_effective_athlete_id(request)
+        if not user_may_read(sub, activity.athlete_id):
+            raise PermissionDenied("You do not have read access to that athlete's data.")
+        patches = stream_clean_service.list_patches(id, request.query_params.get("field") or None)
+        return Response({"object": "list", "data": patches})
 
 
 class StreamUnpatchView(APIView):

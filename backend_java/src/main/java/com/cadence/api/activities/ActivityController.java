@@ -9,6 +9,7 @@ import com.cadence.api.activities.dto.MergeActivitiesRequest;
 import com.cadence.api.activities.dto.OverlapPairResponse;
 import com.cadence.api.activities.dto.SetPrimarySourceRequest;
 import com.cadence.api.activities.dto.RepairProposalRequest;
+import com.cadence.api.activities.dto.StreamCleanRequest;
 import com.cadence.api.activities.dto.StreamPatchRequest;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.ValidationException;
@@ -45,6 +46,7 @@ public class ActivityController {
 	private final ActivityStreamFlagService activityStreamFlagService;
 	private final ActivityStreamPatchService activityStreamPatchService;
 	private final ActivityStreamRepairProposalService activityStreamRepairProposalService;
+	private final ActivityStreamCleanService activityStreamCleanService;
 	private final AccessGuard accessGuard;
 
 	public ActivityController(ActivityService activityService, TssRecomputeService tssRecomputeService,
@@ -52,7 +54,8 @@ public class ActivityController {
 			ActivityOverlapService activityOverlapService, ActivityMergeService activityMergeService,
 			ActivityUnmergeService activityUnmergeService, ActivitySourceService activitySourceService,
 			ActivityStreamFlagService activityStreamFlagService, ActivityStreamPatchService activityStreamPatchService,
-			ActivityStreamRepairProposalService activityStreamRepairProposalService, AccessGuard accessGuard) {
+			ActivityStreamRepairProposalService activityStreamRepairProposalService,
+			ActivityStreamCleanService activityStreamCleanService, AccessGuard accessGuard) {
 		this.activityService = activityService;
 		this.tssRecomputeService = tssRecomputeService;
 		this.derivedStatsRecomputeService = derivedStatsRecomputeService;
@@ -64,6 +67,7 @@ public class ActivityController {
 		this.activityStreamFlagService = activityStreamFlagService;
 		this.activityStreamPatchService = activityStreamPatchService;
 		this.activityStreamRepairProposalService = activityStreamRepairProposalService;
+		this.activityStreamCleanService = activityStreamCleanService;
 		this.accessGuard = accessGuard;
 	}
 
@@ -297,6 +301,32 @@ public class ActivityController {
 			// returned.
 			return signal.result();
 		}
+	}
+
+	/** Issue #636 (part 3): applies (or previews) a repair of a single-source stream. See {@link
+	 * ActivityStreamCleanService#cleanStream}. */
+	@PostMapping("/v1/activities/{id}/streams/clean")
+	public ActivityStreamCleanService.StreamCleanResult cleanStream(@PathVariable String id,
+			@Valid @RequestBody StreamCleanRequest request) {
+		Activity activity = activityService.getActivity(id);
+		accessGuard.requireWrite(activity.getAthlete().getId());
+		try {
+			return activityStreamCleanService.cleanStream(id, request.field(), request.segments(), request.kind(),
+					request.params(), request.method(), request.interpolateMaxS(), request.proposalStats(),
+					request.previewOrDefault());
+		}
+		catch (StreamPatchPreviewRollbackSignal signal) {
+			return signal.result();
+		}
+	}
+
+	/** Issue #636 (part 3): every stream patch on the activity, applied or undone. */
+	@GetMapping("/v1/activities/{id}/streams/patches")
+	public Map<String, Object> listStreamPatches(@PathVariable String id,
+			@RequestParam(required = false) String field) {
+		Activity activity = activityService.getActivity(id);
+		accessGuard.requireRead(activity.getAthlete().getId());
+		return Map.of("object", "list", "data", activityStreamCleanService.listPatches(id, field));
 	}
 
 	/** Issue #540 (phase 6): undoes an active {@link StreamPatch}. {@code patch_id} is required

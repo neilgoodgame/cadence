@@ -25,8 +25,10 @@ from .views import (
     RecomputeActivityStatsView,
     RecomputeActivityTssView,
     RegenerateActivityLapsView,
+    StreamCleanView,
     StreamComparisonView,
     StreamFlagsView,
+    StreamPatchListView,
     StreamPatchView,
     StreamRepairProposalView,
     StreamsView,
@@ -98,6 +100,16 @@ urlpatterns = [
         "v1/activities/<str:id>/streams/patch",
         StreamPatchView.as_view(),
         name="activity-streams-patch",
+    ),
+    path(
+        "v1/activities/<str:id>/streams/clean",
+        StreamCleanView.as_view(),
+        name="activity-streams-clean",
+    ),
+    path(
+        "v1/activities/<str:id>/streams/patches",
+        StreamPatchListView.as_view(),
+        name="activity-streams-patches",
     ),
     path(
         "v1/activities/<str:id>/streams/unpatch",

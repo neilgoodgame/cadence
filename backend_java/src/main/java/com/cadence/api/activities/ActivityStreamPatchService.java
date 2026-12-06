@@ -168,7 +168,7 @@ public class ActivityStreamPatchService {
 	 * does the overlap check and the write - {@link #patchStream} is {@code @Transactional} for
 	 * its entire body, so this just needs to run before {@link #rejectOverlap}, not in any
 	 * separately-opened transaction. */
-	private void acquirePatchLock(String activityId, String field) {
+	void acquirePatchLock(String activityId, String field) {
 		entityManager.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(?1, 0))")
 				.setParameter(1, activityId + ":" + field)
 				.getSingleResult();
