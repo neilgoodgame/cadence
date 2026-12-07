@@ -23,7 +23,7 @@ ThresholdRebuildJobService otherwise - keep the two in sync.
 import logging
 import time
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, timedelta
 
 from django.conf import settings
 from django.db import DEFAULT_DB_ALIAS, connections
@@ -55,6 +55,11 @@ TSS_BATCH_SIZE = 50
 
 # A job that gave up waiting for the athlete's rebuild lock is tried again after this.
 LOCK_RETRY_DELAY_SECONDS = 60
+
+# ...but not once it is this old: by then the lock is held by something stuck (or leaked), not a
+# rebuild that will finish, so the job is marked failed rather than retried forever. As
+# backend_java's LOCK_RETRY_DEADLINE.
+LOCK_RETRY_DEADLINE = timedelta(hours=2)
 
 
 def queue_threshold_rebuild(
@@ -164,7 +169,7 @@ def _run_job(job_id: str) -> None:
                 progress("tss", 0, total)
                 for offset in range(0, total, TSS_BATCH_SIZE):
                     batch = ids[offset : offset + TSS_BATCH_SIZE]
-                    rerate_tss_batch(job.athlete, batch)
+                    rerate_tss_batch(job.athlete, job.from_date, batch)
                     progress("tss", offset + len(batch), total)
             # The final progress too - the progress connection's last write may have been
             # throttled away.
@@ -203,6 +208,17 @@ def _run_job(job_id: str) -> None:
 
 
 def _retry_later(job_id: str) -> None:
+    created_at = ThresholdRebuildJob.objects.filter(pk=job_id).values_list("created_at", flat=True).first()
+    if created_at is None:
+        return
+    if created_at < timezone.now() - LOCK_RETRY_DEADLINE:
+        logger.error(
+            "Threshold rebuild job %s could not get the athlete's rebuild lock within %s; marking it failed",
+            job_id,
+            LOCK_RETRY_DEADLINE,
+        )
+        _mark_failed(job_id)
+        return
     if settings.CELERY_TASK_ALWAYS_EAGER:
         # Tests: a countdown would run straight away, and a test holding the lock wants the job
         # left alone - as backend_java's inline mode.

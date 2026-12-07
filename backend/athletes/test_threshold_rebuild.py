@@ -9,9 +9,10 @@ from unittest.mock import patch
 
 from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
 
 from accounts.models import User
-from activities.models import Record
+from activities.models import Activity, Record
 from activities.tests.helpers import _bearer_client, _make_activity
 from core.exceptions import ConflictError
 from uploads.processing import recompute_tss_for_athlete
@@ -327,10 +328,24 @@ class ThresholdRebuildJobTests(TestCase):
         ):
             run_job(job.id)
 
-        self.assertEqual([len(call.args[1]) for call in rerate.call_args_list], [2, 2, 1])
+        self.assertEqual([len(call.args[2]) for call in rerate.call_args_list], [2, 2, 1])
         job.refresh_from_db()
         self.assertEqual(job.status, "ready")
         self.assertEqual((job.phase, job.processed_items, job.total_items), ("tss", 5, 5))
+
+    def test_a_tss_batch_skips_an_activity_hidden_since_its_ids_were_read(self):
+        from uploads.processing import rerate_tss_batch, tss_candidate_ids_from
+
+        kept = self._activity(name="Kept")
+        hidden = self._activity(name="Hidden")
+        ids = tss_candidate_ids_from(self.athlete, date(2026, 3, 1))
+        self.assertIn(hidden.id, ids)
+        Activity.objects.filter(pk=hidden.id).update(primary_activity=kept)
+
+        with patch("uploads.processing.rate_activity", return_value=True) as rate:
+            rerate_tss_batch(self.athlete, date(2026, 3, 1), ids)
+
+        self.assertEqual([call.args[0].id for call in rate.call_args_list], [kept.id])
 
     def test_a_broker_failure_still_returns_the_merge_and_fails_the_job(self):
         target = self._activity(name="Target")
@@ -546,6 +561,23 @@ class AthleteRebuildLockTests(TransactionTestCase):
 
         job.refresh_from_db()
         self.assertEqual(job.status, "processing")
+        self._release()
+
+    def test_a_run_that_gives_up_on_the_lock_past_the_retry_deadline_fails_the_job(self):
+        """Issue #648 review: a lock that never comes free (stuck or leaked) doesn't keep the job
+        queued forever."""
+        from athletes.threshold_rebuild import LOCK_RETRY_DEADLINE
+
+        job = ThresholdRebuildJob.objects.create(athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1))
+        ThresholdRebuildJob.objects.filter(pk=job.id).update(
+            created_at=timezone.now() - LOCK_RETRY_DEADLINE - timedelta(minutes=1)
+        )
+
+        with patch.object(rebuild_lock, "BACKGROUND_WAIT_SECONDS", 0.5):
+            run_job(job.id)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, "failed")
         self._release()
 
     def test_the_history_stream_reports_an_error_if_it_loses_the_lock_after_the_check(self):

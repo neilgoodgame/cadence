@@ -10,6 +10,7 @@ import com.cadence.api.common.error.ConflictException;
 import com.cadence.api.common.error.NotFoundException;
 import com.cadence.api.users.User;
 import com.cadence.api.users.UserRepository;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -77,10 +78,11 @@ public class ThresholdRebuildJobService {
 	 * of each phase), so a rebuild over thousands of activities isn't also thousands of commits. */
 	private static final long PROGRESS_WRITE_INTERVAL_MS = 1000;
 
-	/** At most this many jobs run at once; the rest wait their turn. Each running job holds one
-	 * database connection for its rebuild transaction and briefly takes a second for every
-	 * progress write, so an unbounded number (say, every job a restart left unfinished, resumed
-	 * together) could drain Hikari's pool and stall ordinary requests. */
+	/** At most this many jobs run at once; the rest wait their turn. Each running job holds two
+	 * database connections - the rebuild lock's own, which its progress writes also go through,
+	 * and one for whichever transaction is open - so an unbounded number (say, every job a restart
+	 * left unfinished, resumed together) could drain Hikari's pool (10 by default) and stall
+	 * ordinary requests. */
 	static final int MAX_CONCURRENT_JOBS = 2;
 
 	/** Activities re-rated per transaction - small enough that a merge made meanwhile, which
@@ -89,6 +91,10 @@ public class ThresholdRebuildJobService {
 
 	/** A job that gave up waiting for the athlete's rebuild lock is tried again after this. */
 	static final long LOCK_RETRY_DELAY_SECONDS = 60;
+
+	/** ...but not once it is this old: by then the lock is held by something stuck (or leaked),
+	 * not a rebuild that will finish, so the job is marked failed rather than retried forever. */
+	static final Duration LOCK_RETRY_DEADLINE = Duration.ofHours(2);
 
 	/** Shown to the athlete; the real cause is logged. An exception message can carry SQL or
 	 * internal ids, so it isn't passed through. */
@@ -272,7 +278,7 @@ public class ThresholdRebuildJobService {
 			Claimed claimed = claim(jobId);
 			log.info("Threshold rebuild job {} started: athlete {}, fields {}, from {}", jobId, athleteId,
 					claimed.fields(), claimed.fromDate());
-			ProgressWriter progress = new ProgressWriter(jobId);
+			ProgressWriter progress = new ProgressWriter(jobId, hold);
 			newTransaction.executeWithoutResult(status -> {
 				User athlete = userRepository.findById(athleteId)
 						.orElseThrow(() -> new NotFoundException("No such athlete."));
@@ -293,7 +299,9 @@ public class ThresholdRebuildJobService {
 
 	/** The TSS half of the rebuild, {@link #TSS_BATCH_SIZE} activities per transaction - the
 	 * activities TssRecomputeService.recomputeForAthleteFromWithProgress re-rates, in date order.
-	 * The rebuild lock is held by the caller throughout. */
+	 * The rebuild lock is held by the caller throughout. {@code fromDate} is never null: the
+	 * job's from_date column is NOT NULL, as Django's. Each batch applies the candidate criteria
+	 * again, so an activity hidden as a duplicate since the ids were read is left alone. */
 	private void rerateTssInBatches(String athleteId, LocalDate fromDate, ProgressWriter progress) {
 		Instant start = fromDate.atStartOfDay(ZoneOffset.UTC).toInstant();
 		List<String> ids = newTransaction.execute(
@@ -305,7 +313,7 @@ public class ThresholdRebuildJobService {
 			newTransaction.executeWithoutResult(status -> {
 				User athlete = userRepository.findById(athleteId)
 						.orElseThrow(() -> new NotFoundException("No such athlete."));
-				for (Activity activity : activityRepository.findAllById(batch)) {
+				for (Activity activity : activityRepository.findRecomputeCandidatesAfterIn(athleteId, start, batch)) {
 					if (tssRecomputeService.rate(activity, athlete)) {
 						activityRepository.save(activity);
 					}
@@ -316,6 +324,17 @@ public class ThresholdRebuildJobService {
 	}
 
 	private void retryLater(String jobId, String athleteId) {
+		Instant createdAt = newTransaction.execute(status -> jobRepository.findById(jobId)
+				.map(ThresholdRebuildJob::getCreatedAt).orElse(null));
+		if (createdAt == null) {
+			return;
+		}
+		if (createdAt.isBefore(Instant.now().minus(LOCK_RETRY_DEADLINE))) {
+			log.error("Threshold rebuild job {} could not get athlete {}'s rebuild lock within {}; marking it failed",
+					jobId, athleteId, LOCK_RETRY_DEADLINE);
+			markFailed(jobId);
+			return;
+		}
 		if (inline) {
 			// Tests: nothing runs later, and a test that holds the lock wants the job left alone.
 			return;
@@ -359,16 +378,22 @@ public class ThresholdRebuildJobService {
 		}
 	}
 
-	/** Writes progress in its own transaction, so a poller sees it while the (much longer) ledger
-	 * transaction is still open. */
-	private final class ProgressWriter implements ActivityService.RebuildProgress {
+	/** Writes progress outside the ledger transaction, so a poller sees it while that (much
+	 * longer) transaction is still open - through the rebuild lock's connection, which the job
+	 * holds anyway, so it needs no third connection. */
+	private static final class ProgressWriter implements ActivityService.RebuildProgress {
+
+		private static final String SQL =
+				"update threshold_rebuild_job set phase = ?, processed_items = ?, total_items = ? where id = ?";
 
 		private final String jobId;
+		private final AthleteRebuildLock.Hold hold;
 		private String lastPhase;
 		private long lastWriteMillis;
 
-		ProgressWriter(String jobId) {
+		ProgressWriter(String jobId, AthleteRebuildLock.Hold hold) {
 			this.jobId = jobId;
+			this.hold = hold;
 		}
 
 		@Override
@@ -380,11 +405,7 @@ public class ThresholdRebuildJobService {
 			}
 			lastPhase = phase;
 			lastWriteMillis = now;
-			newTransaction.executeWithoutResult(tx -> jobRepository.findById(jobId).ifPresent(job -> {
-				job.setPhase(phase);
-				job.setProcessedItems(current);
-				job.setTotalItems(total);
-			}));
+			hold.update(SQL, phase, current, total, jobId);
 		}
 	}
 }

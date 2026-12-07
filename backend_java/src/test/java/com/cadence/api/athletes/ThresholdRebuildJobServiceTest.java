@@ -2,7 +2,7 @@ package com.cadence.api.athletes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -56,6 +56,15 @@ class ThresholdRebuildJobServiceTest {
 		when(athlete.getId()).thenReturn(ATHLETE_ID);
 		when(userRepository.findById(ATHLETE_ID)).thenReturn(Optional.of(athlete));
 		when(rebuildLock.holdForThread(ATHLETE_ID)).thenReturn(hold);
+		// Progress goes through the lock's own connection (no third connection per job).
+		when(hold.update(anyString(), any(Object[].class))).thenAnswer(invocation -> {
+			Object[] params = (Object[]) invocation.getRawArguments()[1];
+			assertThat(params[3]).isEqualTo(JOB_ID);
+			job.setPhase((String) params[0]);
+			job.setProcessedItems((Integer) params[1]);
+			job.setTotalItems((Integer) params[2]);
+			return 1;
+		});
 		when(activityRepository.findRecomputeCandidateIdsAfter(eq(ATHLETE_ID), any())).thenReturn(List.of());
 		job = new ThresholdRebuildJob();
 		job.setAthlete(athlete);
@@ -124,8 +133,9 @@ class ThresholdRebuildJobServiceTest {
 		List<String> ids = IntStream.range(0, count).mapToObj(i -> "act_" + i).toList();
 		when(activityRepository.findRecomputeCandidateIdsAfter(eq(ATHLETE_ID), any())).thenReturn(ids);
 		List<Integer> batchSizes = new ArrayList<>();
-		when(activityRepository.findAllById(anyList())).thenAnswer(invocation -> {
-			List<String> batch = invocation.getArgument(0);
+		when(activityRepository.findRecomputeCandidatesAfterIn(eq(ATHLETE_ID), any(), anyCollection()))
+				.thenAnswer(invocation -> {
+			java.util.Collection<String> batch = invocation.getArgument(2);
 			batchSizes.add(batch.size());
 			return batch.stream().map(id -> new Activity()).toList();
 		});
@@ -160,6 +170,22 @@ class ThresholdRebuildJobServiceTest {
 		assertThat(job.getStatus()).isEqualTo(ThresholdRebuildJobStatus.PROCESSING);
 		verifyNoInteractions(activityService);
 		verify(jobRepository, never()).markFinished(anyString(), any(), anyString(), any());
+	}
+
+	/** Issue #648 review: a lock that never comes free (stuck or leaked) doesn't keep the job
+	 * queued forever - once past the retry deadline it is marked failed. */
+	@Test
+	void givingUpOnTheLockPastTheRetryDeadlineFailsTheJob() throws Exception {
+		job.setStatus(ThresholdRebuildJobStatus.QUEUED);
+		java.lang.reflect.Field createdAt = ThresholdRebuildJob.class.getDeclaredField("createdAt");
+		createdAt.setAccessible(true);
+		createdAt.set(job, Instant.now().minus(ThresholdRebuildJobService.LOCK_RETRY_DEADLINE).minusSeconds(60));
+		when(rebuildLock.holdForThread(ATHLETE_ID)).thenThrow(new ConflictException(AthleteRebuildLock.BUSY_MESSAGE));
+
+		service.run(JOB_ID);
+
+		assertThat(job.getStatus()).isEqualTo(ThresholdRebuildJobStatus.FAILED);
+		verifyNoInteractions(activityService);
 	}
 
 	@Test

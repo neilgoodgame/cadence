@@ -66,6 +66,13 @@ public class AthleteRebuildLock {
 
 	/** An athlete's lock held by {@link #holdForThread} until closed. */
 	public interface Hold extends AutoCloseable {
+
+		/** Runs one statement on the lock's own connection, committed straight away, and returns
+		 * its update count. A holder that needs small writes visible outside its transactions
+		 * (ThresholdRebuildJobService's progress) uses this rather than taking another pooled
+		 * connection on top of this one and its transaction's. */
+		int update(String sql, Object... params);
+
 		@Override
 		void close();
 	}
@@ -130,18 +137,39 @@ public class AthleteRebuildLock {
 			throw new IllegalStateException("Could not take the rebuild lock.", e);
 		}
 		HELD_BY_THREAD.get().add(athleteId);
-		return () -> {
-			HELD_BY_THREAD.get().remove(athleteId);
-			try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtext(?))")) {
-				statement.setString(1, key(athleteId));
-				statement.execute();
+		return new Hold() {
+			@Override
+			public int update(String sql, Object... params) {
+				try (PreparedStatement statement = connection.prepareStatement(sql)) {
+					for (int i = 0; i < params.length; i++) {
+						statement.setObject(i + 1, params[i]);
+					}
+					int count = statement.executeUpdate();
+					if (!connection.getAutoCommit()) {
+						connection.commit();
+					}
+					return count;
+				}
+				catch (SQLException e) {
+					throw new IllegalStateException("Could not run a statement on the rebuild lock's connection.", e);
+				}
 			}
-			catch (SQLException e) {
-				// Closing the connection below ends its session, which releases the lock anyway.
-				log.warn("Could not release athlete {}'s rebuild lock", athleteId, e);
-			}
-			finally {
-				closeQuietly(connection);
+
+			@Override
+			public void close() {
+				HELD_BY_THREAD.get().remove(athleteId);
+				try (PreparedStatement statement = connection.prepareStatement(
+						"select pg_advisory_unlock(hashtext(?))")) {
+					statement.setString(1, key(athleteId));
+					statement.execute();
+				}
+				catch (SQLException e) {
+					// Closing the connection below ends its session, which releases the lock anyway.
+					log.warn("Could not release athlete {}'s rebuild lock", athleteId, e);
+				}
+				finally {
+					closeQuietly(connection);
+				}
 			}
 		};
 	}

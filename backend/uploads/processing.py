@@ -1044,20 +1044,23 @@ def rebuild_ledgers(
 
 def tss_candidate_ids_from(athlete: User, start: date) -> list[str]:
     """recompute_tss_for_athlete_from's activities, ids only and in date order - the job re-rates
-    them in batches (issue #648). As backend_java's ActivityRepository.findRecomputeCandidateIdsAfter."""
+    them in batches (issue #648). As backend_java's ActivityRepository.findRecomputeCandidateIdsAfter.
+    ``start`` is never None: the job's from_date column is NOT NULL."""
     return list(_tss_candidates_from(athlete, start).order_by("start_date").values_list("id", flat=True))
 
 
 @transaction.atomic  # one short transaction per batch, under the athlete's rebuild lock
-def rerate_tss_batch(athlete: User, activity_ids: list[str]) -> int:
+def rerate_tss_batch(athlete: User, start: date, activity_ids: list[str]) -> int:
     """Re-rates the given activities' TSS/intensity against the current ledger, in one
-    transaction; returns how many changed. The background rebuild's TSS half (issue #648)."""
-    from activities.models import Activity
+    transaction; returns how many changed. The background rebuild's TSS half (issue #648). The
+    candidate criteria are applied again, so an activity hidden as a duplicate since
+    tss_candidate_ids_from read the ids is left alone - as backend_java's
+    ActivityRepository.findRecomputeCandidatesAfterIn."""
     from athletes import rebuild_lock
 
     rebuild_lock.acquire(athlete.id)
     updated = 0
-    for activity in Activity.objects.filter(pk__in=activity_ids).order_by("start_date"):
+    for activity in _tss_candidates_from(athlete, start).filter(pk__in=activity_ids).order_by("start_date"):
         power_series = list(activity.records.order_by("t").values_list("power", flat=True))
         hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
         if rate_activity(activity, athlete, power_series, hr_series):

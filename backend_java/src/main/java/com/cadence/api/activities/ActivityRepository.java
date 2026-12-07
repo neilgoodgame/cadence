@@ -139,6 +139,15 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 			+ "com.cadence.api.common.domain.Sport.TRANSITION) order by a.startDate")
 	List<String> findRecomputeCandidateIdsAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
 
+	// One batch of those ids, the criteria applied again - an activity hidden as a duplicate since
+	// the ids were read drops out rather than being re-rated. The same criteria; keep them in step.
+	@Query("select a from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
+			+ "com.cadence.api.common.domain.Sport.TRANSITION) and a.id in :ids order by a.startDate")
+	List<Activity> findRecomputeCandidatesAfterIn(@Param("athleteId") String athleteId, @Param("start") Instant start,
+			@Param("ids") java.util.Collection<String> ids);
+
 	// The merge preview's "N activities affected" count (issue #648), without loading anything:
 	// the set findRecomputeCandidatesAfter returns.
 	@Query("select count(a) from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
