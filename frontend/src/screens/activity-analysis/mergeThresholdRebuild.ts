@@ -23,6 +23,13 @@ export const REBUILD_CHOICES: { value: RebuildChoice; label: string; hint: strin
   },
 ];
 
+/** e.g. "312 activities affected", from a merge preview's threshold_rebuild_activity_count. Null
+ * when the preview hasn't loaded or the merge needs no rebuild. */
+export function rebuildScopeLabel(count: number | null | undefined): string | null {
+  if (count == null) return null;
+  return count === 1 ? "1 activity affected" : `${count.toLocaleString()} activities affected`;
+}
+
 export function thresholdRebuildParam(choice: RebuildChoice): MergeThresholdRebuild {
   return choice === "skip" ? "skip" : "queue";
 }

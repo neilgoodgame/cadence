@@ -125,6 +125,12 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 			+ "and a.parentActivity is null and a.primaryActivity is null")
 	List<Activity> findRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
 
+	// The size of findRecomputeCandidatesAfter, without loading the activities - the merge
+	// preview's "this rebuild re-rates N activities" count (issue #648).
+	@Query("select count(a) from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
+			+ "and a.parentActivity is null and a.primaryActivity is null")
+	long countRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
+
 	// As findRecomputeCandidatesAfter, one sport only (issue #616): a threshold exclusion changes
 	// one field's ledger, which only that field's sport is rated against.
 	@Query("select a from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "

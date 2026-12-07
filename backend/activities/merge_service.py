@@ -19,6 +19,7 @@ from rest_framework.exceptions import ValidationError
 
 from athletes.threshold_rebuild import THRESHOLD_FIELDS, queue_threshold_rebuild
 from gear.mileage import apply_duplicate_change
+from uploads.processing import count_tss_candidates_from
 
 from .activity_post_processing import (
     recompute_activity_level_only,
@@ -66,6 +67,10 @@ class MergeResult(TypedDict):
     # can define a threshold). None for a preview.
     threshold_rebuild: str | None
     threshold_rebuild_job_id: str | None
+    # How many activities the rebuild re-rates (every TSS candidate from the target's date) - set
+    # on a preview too, so the merge dialog can show it before the merge runs. None when nothing
+    # merged can define a threshold.
+    threshold_rebuild_activity_count: int | None
 
 
 # When a real merge runs the athlete-wide threshold-ledger/TSS rebuild that follows it (the
@@ -92,6 +97,12 @@ def _rebuild_outcome(
     start_date: date = target.start_date.date()
     job = queue_threshold_rebuild(target.athlete, target, fields, start_date)
     return ("queued", job.id) if job else ("not_needed", None)
+
+
+def _rebuild_activity_count(target: Activity, fields: list[str] | tuple[str, ...]) -> int | None:
+    if not fields:
+        return None
+    return count_tss_candidates_from(target.athlete, target.start_date.date())
 
 
 def _is_multisport_linked(activity: Activity) -> bool:
@@ -213,6 +224,7 @@ def _run_attach(
             apply_duplicate_change(source, was_duplicate=False, is_duplicate=True)
         target.refresh_from_db()
         after = _summarize(target)
+        rebuild_activity_count = _rebuild_activity_count(target, THRESHOLD_FIELDS if result.became_primary else ())
         if preview:
             transaction.set_rollback(True)
         else:
@@ -250,6 +262,7 @@ def _run_attach(
         "attached_source_id": result.source_id,
         "threshold_rebuild": rebuild[0],
         "threshold_rebuild_job_id": rebuild[1],
+        "threshold_rebuild_activity_count": rebuild_activity_count,
     }
 
 
@@ -312,6 +325,11 @@ def run_merge(
         # Runs after hiding, not before, so the one post-processing pass (in particular its
         # full-athlete threshold ledger/TSS rebuild) already sees the source excluded as a
         # duplicate when hide_source is set - not a stale view from before the hide took effect.
+        # Only the fields the merged activities' sports can define - a bike merge can't change
+        # run thresholds. The source is included because hiding it removes its own best efforts
+        # from its sport's ledger.
+        threshold_fields = threshold_fields_for_sports(target.sport, source.sport)
+        rebuild_activity_count = _rebuild_activity_count(target, threshold_fields)
         if preview:
             # A preview only needs the target's own re-derived stats for its before/after summary.
             # Running the athlete-wide threshold ledger/TSS rebuild inside it (then rolling it
@@ -319,12 +337,8 @@ def run_merge(
             # per field/offset change.
             recompute_activity_level_only(target_id)
         else:
-            # Only the fields the merged activities' sports can define - a bike merge can't
-            # change run thresholds. The source is included because hiding it removes its own
-            # best efforts from its sport's ledger.
             # A queued rebuild starts only once this transaction has committed (see
             # _rebuild_outcome below), so it sees the hide too.
-            threshold_fields = threshold_fields_for_sports(target.sport, source.sport)
             if threshold_rebuild == "inline":
                 recompute_after_merge(target_id, threshold_fields)
             else:
@@ -365,4 +379,5 @@ def run_merge(
         "attached_source_id": None,
         "threshold_rebuild": rebuild[0],
         "threshold_rebuild_job_id": rebuild[1],
+        "threshold_rebuild_activity_count": rebuild_activity_count,
     }

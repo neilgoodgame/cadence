@@ -51,7 +51,15 @@ public class ActivityMergeService {
 	 * the merge changed can define a threshold). Null for a preview. */
 	public record MergeResult(String mergeId, int offsetSeconds, Double alignmentScore,
 			Map<String, FieldRewriteCounts> fieldCounts, ActivitySummary before, ActivitySummary after,
-			boolean sourceHidden, String attachedSourceId, String thresholdRebuild, String thresholdRebuildJobId) {
+			boolean sourceHidden, String attachedSourceId, String thresholdRebuild, String thresholdRebuildJobId,
+			Integer thresholdRebuildActivityCount) {
+
+		public MergeResult(String mergeId, int offsetSeconds, Double alignmentScore,
+				Map<String, FieldRewriteCounts> fieldCounts, ActivitySummary before, ActivitySummary after,
+				boolean sourceHidden, String attachedSourceId, String thresholdRebuild, String thresholdRebuildJobId) {
+			this(mergeId, offsetSeconds, alignmentScore, fieldCounts, before, after, sourceHidden, attachedSourceId,
+					thresholdRebuild, thresholdRebuildJobId, null);
+		}
 
 		// Pre-#503 callers/tests never pass attachedSourceId (only ever non-null for a real,
 		// non-preview copyMode=ATTACH) - keeps every existing positional construction valid.
@@ -291,6 +299,13 @@ public class ActivityMergeService {
 		// duplicate when hideSource is set - not a stale view from before the hide took effect.
 		// A queued rebuild starts only after this transaction commits, so it sees the hide too.
 		RebuildOutcome rebuild = null;
+		// Only the fields the merged activities' sports can define - a bike merge can't change
+		// run thresholds. The source is included because hiding it removes its own best efforts
+		// from its sport's ledger.
+		Set<ThresholdField> thresholdFields = EnumSet.noneOf(ThresholdField.class);
+		thresholdFields.addAll(ThresholdField.forSport(target.getSport()));
+		thresholdFields.addAll(ThresholdField.forSport(source.getSport()));
+		Integer rebuildActivityCount = rebuildActivityCount(target, thresholdFields);
 		if (preview) {
 			// A preview only needs the target's own re-derived stats for its before/after
 			// summary. Running the athlete-wide threshold ledger/TSS rebuild inside it (then
@@ -300,12 +315,6 @@ public class ActivityMergeService {
 			postProcessingService.recomputeActivityLevelOnly(targetId);
 		}
 		else {
-			// Only the fields the merged activities' sports can define - a bike merge can't
-			// change run thresholds. The source is included because hiding it removes its own
-			// best efforts from its sport's ledger.
-			Set<ThresholdField> thresholdFields = EnumSet.noneOf(ThresholdField.class);
-			thresholdFields.addAll(ThresholdField.forSport(target.getSport()));
-			thresholdFields.addAll(ThresholdField.forSport(source.getSport()));
 			rebuild = recomputeAfterMerge(targetId, thresholdFields, thresholdRebuild);
 		}
 
@@ -315,7 +324,8 @@ public class ActivityMergeService {
 
 		if (preview) {
 			throw new MergePreviewRollbackSignal(
-					new MergeResult(null, offset.offsetSeconds(), offset.score(), counts, before, after, hideSource));
+					new MergeResult(null, offset.offsetSeconds(), offset.score(), counts, before, after, hideSource,
+							null, null, null, rebuildActivityCount));
 		}
 
 		Merge merge = new Merge();
@@ -331,7 +341,7 @@ public class ActivityMergeService {
 		merge = mergeRepository.save(merge);
 
 		return new MergeResult(merge.getId(), offset.offsetSeconds(), offset.score(), counts, before, after,
-				hideSource, null, rebuild.status(), rebuild.jobId());
+				hideSource, null, rebuild.status(), rebuild.jobId(), rebuildActivityCount);
 	}
 
 	/** The target's own post-processing plus, per {@code mode}, the athlete-wide rebuild of
@@ -345,6 +355,18 @@ public class ActivityMergeService {
 		}
 		postProcessingService.recomputeAfterMergeWithoutCascade(targetId);
 		return queueOrSkipRebuild(targetId, thresholdFields, mode);
+	}
+
+	/** How many activities the athlete-wide rebuild of {@code thresholdFields} would re-rate:
+	 * every TSS recompute candidate from the target's date (each field's ledger replay walks a
+	 * subset of these). Null when there is nothing to rebuild. */
+	private Integer rebuildActivityCount(Activity target, Set<ThresholdField> thresholdFields) {
+		if (thresholdFields.isEmpty()) {
+			return null;
+		}
+		Instant from = target.getStartDate().atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay(ZoneOffset.UTC)
+				.toInstant();
+		return Math.toIntExact(activityRepository.countRecomputeCandidatesAfter(target.getAthlete().getId(), from));
 	}
 
 	private RebuildOutcome queueOrSkipRebuild(String targetId, Set<ThresholdField> thresholdFields,
@@ -442,6 +464,9 @@ public class ActivityMergeService {
 		Activity reloadedTarget = activityRepository.findById(targetId)
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		ActivitySummary after = attach.becamePrimary() ? summarize(reloadedTarget) : before;
+		Integer rebuildActivityCount = attach.becamePrimary()
+				? rebuildActivityCount(reloadedTarget, EnumSet.allOf(ThresholdField.class))
+				: null;
 
 		Map<String, FieldRewriteCounts> counts = Map.of(field,
 				new FieldRewriteCounts(attach.copied(), 0, attach.nulled(), attach.dropoutsNulled()));
@@ -473,6 +498,6 @@ public class ActivityMergeService {
 
 		return new MergeResult(mergeId, attach.offsetSeconds(), attach.alignmentScore(), counts, before, after,
 				!preview && hideSource, attach.sourceId(), rebuild == null ? null : rebuild.status(),
-				rebuild == null ? null : rebuild.jobId());
+				rebuild == null ? null : rebuild.jobId(), rebuildActivityCount);
 	}
 }

@@ -42,6 +42,7 @@ class ThresholdRebuildJobTests(TestCase):
         self.assertEqual(response.status_code, 200)
         body = response.json()
         self.assertEqual(body["threshold_rebuild"], "queued")
+        self.assertEqual(body["threshold_rebuild_activity_count"], 2)
         job_id = body["threshold_rebuild_job_id"]
         self.assertTrue(job_id.startswith("trb_"))
 
@@ -85,15 +86,22 @@ class ThresholdRebuildJobTests(TestCase):
         response = self._merge(target, source)
 
         self.assertEqual(response.json()["threshold_rebuild"], "not_needed")
+        self.assertIsNone(response.json()["threshold_rebuild_activity_count"])
         self.assertFalse(ThresholdRebuildJob.objects.filter(athlete=self.athlete).exists())
 
     def test_preview_reports_no_rebuild_and_queues_nothing(self):
         target = self._activity(name="Target")
         source = self._activity(name="Source")
+        # Before the target's date, so the rebuild doesn't reach it and it isn't counted.
+        earlier = self._activity(sport="run", name="Earlier")
+        earlier.start_date = self.start - timedelta(days=1)
+        earlier.save(update_fields=["start_date"])
 
         response = self._merge(target, source, preview=True)
 
         self.assertIsNone(response.json()["threshold_rebuild"])
+        # The target and the (unhidden) source, both on the target's date.
+        self.assertEqual(response.json()["threshold_rebuild_activity_count"], 2)
         self.assertFalse(ThresholdRebuildJob.objects.filter(athlete=self.athlete).exists())
 
     def test_inline_is_not_accepted_from_the_api(self):

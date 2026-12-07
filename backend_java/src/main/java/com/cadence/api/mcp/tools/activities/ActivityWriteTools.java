@@ -206,7 +206,8 @@ public class ActivityWriteTools {
 			+ "after the merge is saved - the result's thresholdRebuildJobId is then set, and "
 			+ "get_threshold_rebuild_job reports its progress; 'skip' leaves it for the athlete to "
 			+ "run later. The result's thresholdRebuild says which happened: queued, skipped, or "
-			+ "not_needed (nothing merged can define a threshold).",
+			+ "not_needed (nothing merged can define a threshold). thresholdRebuildActivityCount "
+			+ "(also set on a preview) is how many activities the rebuild re-rates.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false))
 	public ActivityMergeService.MergeResult mergeActivities(

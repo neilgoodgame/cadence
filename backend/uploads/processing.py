@@ -872,6 +872,23 @@ def recompute_tss_for_athlete(athlete: User) -> int:
     return updated
 
 
+def _tss_candidates_from(athlete: User, start: date, sport: str | None = None):
+    from activities.models import Activity
+
+    candidates = Activity.objects.filter(
+        athlete=athlete, parent_activity__isnull=True, start_date__date__gte=start
+    ).exclude(sport__in=("multisport", "transition"))
+    if sport is not None:
+        candidates = candidates.filter(sport=sport)
+    return candidates
+
+
+def count_tss_candidates_from(athlete: User, start: date) -> int:
+    """How many activities recompute_tss_for_athlete_from(athlete, start) would re-rate - the merge
+    preview's "this rebuild re-rates N activities" count (issue #648)."""
+    return _tss_candidates_from(athlete, start).count()
+
+
 def recompute_tss_for_athlete_from(
     athlete: User,
     start: date,
@@ -884,14 +901,7 @@ def recompute_tss_for_athlete_from(
     narrows it further to one sport, for a change to one threshold field's ledger, which only
     that field's sport is rated against. Mirrors backend_java's
     TssRecomputeService.recomputeForAthleteFrom - keep the two in sync when changing either."""
-    from activities.models import Activity
-
-    candidates = Activity.objects.filter(
-        athlete=athlete, parent_activity__isnull=True, start_date__date__gte=start
-    ).exclude(sport__in=("multisport", "transition"))
-    if sport is not None:
-        candidates = candidates.filter(sport=sport)
-    activities = list(candidates)
+    activities = list(_tss_candidates_from(athlete, start, sport))
     total = len(activities)
     if on_progress is not None:
         on_progress(0, total)

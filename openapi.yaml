@@ -6641,6 +6641,14 @@ components:
           type: [string, "null"]
           description: Set only when threshold_rebuild is queued.
           example: trb_9f2a7c
+        threshold_rebuild_activity_count:
+          type: [integer, "null"]
+          description: >-
+            How many activities the threshold ledger/TSS rebuild re-rates - the target and every
+            later activity that isn't a duplicate or a multisport child. Set on a preview too, so a
+            client can show it before the merge runs. Null when nothing merged can define a
+            threshold.
+          example: 312
 
     ThresholdRebuildJob:
       type: object

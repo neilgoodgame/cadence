@@ -121,6 +121,7 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 
 		String response = merge(athlete, target, source, null);
 		assertThat((String) JsonPath.read(response, "$.threshold_rebuild")).isEqualTo("queued");
+		assertThat((Integer) JsonPath.read(response, "$.threshold_rebuild_activity_count")).isEqualTo(2);
 		String jobId = JsonPath.read(response, "$.threshold_rebuild_job_id");
 		assertThat(jobId).startsWith("trb_");
 
@@ -162,6 +163,7 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 		String response = merge(athlete, target, source, null);
 
 		assertThat((String) JsonPath.read(response, "$.threshold_rebuild")).isEqualTo("not_needed");
+		assertThat((Object) JsonPath.read(response, "$.threshold_rebuild_activity_count")).isNull();
 		assertThat(jobCountFor(athlete)).isZero();
 	}
 
@@ -170,12 +172,18 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 		User athlete = newAthlete("rebuild-job-preview@example.cc");
 		Activity target = newActivity(athlete, Sport.BIKE, "Target");
 		Activity source = newActivity(athlete, Sport.BIKE, "Source");
+		// Before the target's date, so the rebuild doesn't reach it and it isn't counted.
+		Activity earlier = newActivity(athlete, Sport.RUN, "Earlier");
+		earlier.setStartDate(START.minus(Duration.ofDays(1)));
+		activityRepository.save(earlier);
 		String body = mergeBody(source, null).replace("}", ",\"preview\":true}");
 
 		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
 						.contentType(MediaType.APPLICATION_JSON).content(body))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.threshold_rebuild").doesNotExist());
+				.andExpect(jsonPath("$.threshold_rebuild").doesNotExist())
+				// The target and the (unhidden) source, both on the target's date.
+				.andExpect(jsonPath("$.threshold_rebuild_activity_count").value(2));
 		assertThat(jobCountFor(athlete)).isZero();
 	}
 

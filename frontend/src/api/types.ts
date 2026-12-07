@@ -680,6 +680,9 @@ export interface MergeResult {
    * threshold_rebuild_job_id is set; poll it with getThresholdRebuildJob. */
   threshold_rebuild?: "queued" | "skipped" | "done" | "not_needed" | null;
   threshold_rebuild_job_id?: string | null;
+  /** How many activities the rebuild re-rates: this one and every later one. Set on a preview
+   * too. Null when nothing merged can define a threshold. */
+  threshold_rebuild_activity_count?: number | null;
 }
 
 export interface AthleteUpdate {

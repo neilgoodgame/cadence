@@ -657,7 +657,8 @@ class ActivityMCPTools(ScopedMCPToolset):
         merge is saved - the result's threshold_rebuild_job_id is then set, and
         get_threshold_rebuild_job reports its progress; "skip" leaves it for the athlete to run
         later. The result's threshold_rebuild says which happened: queued, skipped, or not_needed
-        (nothing merged can define a threshold)."""
+        (nothing merged can define a threshold). threshold_rebuild_activity_count (also set on a
+        preview) is how many activities the rebuild re-rates."""
         self._require_scope(ACTIVITIES_WRITE)
         target = get_object_or_404(Activity, pk=target_id)
         self._require_write(target.athlete_id)

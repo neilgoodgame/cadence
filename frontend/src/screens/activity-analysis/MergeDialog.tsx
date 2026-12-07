@@ -16,6 +16,7 @@ import {
 import { MergeOverlayChart } from "./MergeOverlayChart";
 import {
   REBUILD_CHOICES,
+  rebuildScopeLabel,
   isRebuildFinished,
   rebuildPhaseFraction,
   rebuildProgressLabel,
@@ -203,13 +204,15 @@ export function MergeDialog({
   const fieldsArray = useMemo(() => Array.from(fields).sort(), [fields]);
 
   const previewQuery = useQuery({
-    queryKey: ["merge-preview", target.id, source.id, fieldsArray.join(","), nullPolicy, offsetOverride],
+    queryKey: ["merge-preview", target.id, source.id, fieldsArray.join(","), nullPolicy, offsetOverride, hideSource],
     queryFn: () =>
       mergeActivity(target.id, {
         source_id: source.id,
         fields: fieldsArray,
         null_policy: nullPolicy,
         offset_seconds: offsetOverride,
+        // Hiding the source drops it from the rebuild, so the preview's activity count needs it.
+        hide_source: hideSource,
         preview: true,
       }),
     enabled: fieldsArray.length > 0 && !applied,
@@ -280,6 +283,7 @@ export function MergeDialog({
   }
 
   const result = applied ?? previewQuery.data;
+  const rebuildScope = rebuildScopeLabel(previewQuery.data?.threshold_rebuild_activity_count);
   const effectiveOffset = offsetOverride ?? result?.offset_seconds ?? 0;
 
   return (
@@ -385,6 +389,7 @@ export function MergeDialog({
               <div>
                 <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink3)", marginBottom: 6 }}>
                   Rebuild thresholds and TSS from this activity onwards
+                  {rebuildScope && <span style={{ fontWeight: 400 }}> - {rebuildScope}</span>}
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   {REBUILD_CHOICES.map((choice) => (

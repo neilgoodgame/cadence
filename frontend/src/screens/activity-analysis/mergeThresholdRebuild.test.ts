@@ -4,6 +4,7 @@ import {
   isRebuildFinished,
   rebuildPhaseFraction,
   rebuildProgressLabel,
+  rebuildScopeLabel,
   thresholdRebuildParam,
 } from "./mergeThresholdRebuild";
 
@@ -31,6 +32,15 @@ describe("thresholdRebuildParam", () => {
     expect(thresholdRebuildParam("background")).toBe("queue");
     expect(thresholdRebuildParam("wait")).toBe("queue");
     expect(thresholdRebuildParam("skip")).toBe("skip");
+  });
+});
+
+describe("rebuildScopeLabel", () => {
+  it("counts the activities, or is null when there is nothing to rebuild", () => {
+    expect(rebuildScopeLabel(undefined)).toBeNull();
+    expect(rebuildScopeLabel(null)).toBeNull();
+    expect(rebuildScopeLabel(1)).toBe("1 activity affected");
+    expect(rebuildScopeLabel(312)).toBe("312 activities affected");
   });
 });
 
