@@ -1167,9 +1167,11 @@ paths:
                   default: false
                   description: >-
                     Marks source_id as a hidden #498 duplicate of this (target) activity. On a
-                    preview it only leaves the source out of threshold_rebuild_activity_count, and
-                    one that can't apply (the source is a duplicate of another activity, or either
-                    is multisport-linked) is ignored there; the merge itself rejects it with a 400.
+                    preview it only leaves the source out of threshold_rebuild_activity_count (a
+                    preview without it reports that count as
+                    threshold_rebuild_activity_count_hiding_source), and one that can't apply (the
+                    source is a duplicate of another activity, or either is multisport-linked) is
+                    ignored there; the merge itself rejects it with a 400.
                 preview:
                   type: boolean
                   default: false
@@ -6655,6 +6657,14 @@ components:
             if the attach would make the new stream primary), so a client can show it before the
             merge runs. Null when nothing merged can define a threshold.
           example: 312
+        threshold_rebuild_activity_count_hiding_source:
+          type: [integer, "null"]
+          description: >-
+            threshold_rebuild_activity_count as it would be with the source hidden as well, so a
+            client can switch the count with a hide checkbox without running another preview.
+            Equal to threshold_rebuild_activity_count when hide_source is already set. Null when
+            that count is null or the source can't be hidden.
+          example: 311
 
     ThresholdRebuildJob:
       type: object

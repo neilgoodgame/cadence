@@ -15,10 +15,12 @@ export const MAX_POLL_MS = 30_000;
  * down) mustn't be polled forever. */
 export const MAX_FAILED_POLLS = 5;
 
-/** How long to watch one job at all. A rebuild takes minutes at most (about two on staging for
- * months of activities); one still unfinished after this is stuck - say, queued with no worker to
- * run it - and watching on would only keep Undo disabled. */
-export const MAX_WATCH_MS = 15 * 60 * 1000;
+/** How long a job may go without any change - status, phase or progress - before it's taken to
+ * be stuck (say, queued with no worker to run it) and watching on would only keep Undo disabled.
+ * Measured from the last change, not from the start: a job can legitimately sit queued behind the
+ * athlete's earlier jobs, and the server waits up to 30 minutes for another rebuild's lock, so
+ * this is a little longer than that. */
+export const MAX_STALL_MS = 35 * 60 * 1000;
 
 /** Everything that shows TSS, intensity or a threshold - all of which the rebuild can change. */
 export const REBUILD_INVALIDATES = [
@@ -46,7 +48,7 @@ function pollDelayMs(retryAfterSeconds: number | null): number {
  * then refreshes every view the rebuild changed. Polls as often as the server's Retry-After asks.
  * Runs outside any component, so the refresh still happens when the merge dialog was closed
  * straight away ("In the background"). Resolves with the finished job, or null if it couldn't be
- * read MAX_FAILED_POLLS times running or hadn't finished after MAX_WATCH_MS. */
+ * read MAX_FAILED_POLLS times running or went MAX_STALL_MS without changing. */
 export async function watchThresholdRebuild(
   queryClient: QueryClient,
   athleteId: string,
@@ -54,7 +56,8 @@ export async function watchThresholdRebuild(
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now: () => number = Date.now,
 ): Promise<ThresholdRebuildJob | null> {
-  const deadline = now() + MAX_WATCH_MS;
+  let deadline = now() + MAX_STALL_MS;
+  let lastState: string | null = null;
   let failures = 0;
   for (;;) {
     let delay = REBUILD_POLL_MS;
@@ -62,6 +65,11 @@ export async function watchThresholdRebuild(
       const { job, retryAfterSeconds } = await getThresholdRebuildJob(athleteId, jobId);
       failures = 0;
       queryClient.setQueryData(rebuildJobQueryKey(jobId), job);
+      const state = `${job.status}|${job.phase}|${job.processed_items}|${job.total_items}`;
+      if (state !== lastState) {
+        lastState = state;
+        deadline = now() + MAX_STALL_MS;
+      }
       if (isRebuildFinished(job)) {
         if (job.status === "ready") {
           for (const key of REBUILD_INVALIDATES) {

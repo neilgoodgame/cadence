@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ThresholdRebuildJob } from "../../api/types";
 import {
   isRebuildFinished,
+  previewRebuildCount,
   rebuildPhaseFraction,
   rebuildProgressLabel,
   rebuildScopeLabel,
@@ -76,5 +77,22 @@ describe("isRebuildFinished", () => {
     expect(isRebuildFinished(job({ status: "queued" }))).toBe(false);
     expect(isRebuildFinished(job({ status: "ready" }))).toBe(true);
     expect(isRebuildFinished(job({ status: "failed" }))).toBe(true);
+  });
+});
+
+describe("previewRebuildCount", () => {
+  const preview = { threshold_rebuild_activity_count: 12, threshold_rebuild_activity_count_hiding_source: 11 };
+
+  it("switches with the hide checkbox, from the one preview", () => {
+    expect(previewRebuildCount(preview, false)).toBe(12);
+    expect(previewRebuildCount(preview, true)).toBe(11);
+  });
+
+  it("falls back to the plain count when the source can't be hidden", () => {
+    expect(previewRebuildCount({ ...preview, threshold_rebuild_activity_count_hiding_source: null }, true)).toBe(12);
+  });
+
+  it("is undefined before the preview loads", () => {
+    expect(previewRebuildCount(undefined, true)).toBeUndefined();
   });
 });

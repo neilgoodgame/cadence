@@ -71,6 +71,10 @@ class MergeResult(TypedDict):
     # on a preview too, so the merge dialog can show it before the merge runs. None when nothing
     # merged can define a threshold.
     threshold_rebuild_activity_count: int | None
+    # The same count with the source hidden as well (issue #648), so the merge dialog can switch it
+    # with the hide checkbox without re-running the preview. None when there is no count or the
+    # source can't be hidden.
+    threshold_rebuild_activity_count_hiding_source: int | None
 
 
 # When a real merge runs the athlete-wide threshold-ledger/TSS rebuild that follows it (the
@@ -103,6 +107,21 @@ def _rebuild_activity_count(target: Activity, fields: list[str] | tuple[str, ...
     if not fields:
         return None
     return count_tss_candidates_from(target.athlete, target.start_date.date())
+
+
+def _rebuild_activity_count_hiding_source(target: Activity, source: Activity, count: int | None) -> int | None:
+    """``count`` as it would be with the source hidden too. Mirrors backend_java's
+    ActivityMergeService.rebuildActivityCountHidingSource."""
+    if count is None or _hide_refusal(target, source):
+        return None
+    counted = (
+        source.parent_activity_id is None
+        and source.primary_activity_id is None
+        and source.sport not in ("multisport", "transition")
+        # Dates as _rebuild_activity_count takes the target's.
+        and source.start_date.date() >= target.start_date.date()
+    )
+    return count - 1 if counted else count
 
 
 def _is_multisport_linked(activity: Activity) -> bool:
@@ -245,6 +264,11 @@ def _run_attach(
         rebuild_activity_count = _rebuild_activity_count(
             target, THRESHOLD_FIELDS if result.would_become_primary else ()
         )
+        rebuild_activity_count_hiding_source = (
+            rebuild_activity_count
+            if hide_source
+            else _rebuild_activity_count_hiding_source(target, source, rebuild_activity_count)
+        )
         if preview:
             transaction.set_rollback(True)
         else:
@@ -283,6 +307,7 @@ def _run_attach(
         "threshold_rebuild": rebuild[0],
         "threshold_rebuild_job_id": rebuild[1],
         "threshold_rebuild_activity_count": rebuild_activity_count,
+        "threshold_rebuild_activity_count_hiding_source": rebuild_activity_count_hiding_source,
     }
 
 
@@ -351,6 +376,11 @@ def run_merge(
         # from its sport's ledger.
         threshold_fields = threshold_fields_for_sports(target.sport, source.sport)
         rebuild_activity_count = _rebuild_activity_count(target, threshold_fields)
+        rebuild_activity_count_hiding_source = (
+            rebuild_activity_count
+            if hide_source
+            else _rebuild_activity_count_hiding_source(target, source, rebuild_activity_count)
+        )
         if preview:
             # A preview only needs the target's own re-derived stats for its before/after summary.
             # Running the athlete-wide threshold ledger/TSS rebuild inside it (then rolling it
@@ -401,4 +431,5 @@ def run_merge(
         "threshold_rebuild": rebuild[0],
         "threshold_rebuild_job_id": rebuild[1],
         "threshold_rebuild_activity_count": rebuild_activity_count,
+        "threshold_rebuild_activity_count_hiding_source": rebuild_activity_count_hiding_source,
     }

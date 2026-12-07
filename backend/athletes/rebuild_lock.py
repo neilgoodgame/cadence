@@ -93,11 +93,56 @@ def session_lock(athlete_id: str) -> Iterator[None]:
     """Holds the athlete's rebuild lock for the block, outside any transaction. Waits as background
     work does."""
     with background_wait():
-        _wait_for("SELECT pg_try_advisory_lock(hashtext(%s))", athlete_id)
-    _session_held().add(athlete_id)
+        take_session_lock(athlete_id)
     try:
         yield
     finally:
-        _session_held().discard(athlete_id)
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [_key(athlete_id)])
+        release_session_lock(athlete_id)
+
+
+def take_session_lock(athlete_id: str) -> None:
+    """The first half of session_lock(), for a holder that can't use a with block - a streamed
+    response, which takes the lock before the response starts (so a busy athlete gets a 409, not a
+    stream that waits silently) and releases it when the stream is closed. Waits as acquire()
+    does; pair it with release_session_lock()."""
+    _wait_for("SELECT pg_try_advisory_lock(hashtext(%s))", athlete_id)
+    _session_held().add(athlete_id)
+
+
+def release_session_lock(athlete_id: str) -> None:
+    _session_held().discard(athlete_id)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [_key(athlete_id)])
+
+
+class LockedStream:
+    """Iterates ``inner`` while holding the athlete's session lock, which the caller has already
+    taken with take_session_lock(). Releases it once, when the stream ends or is closed -
+    StreamingHttpResponse closes its content even when it was never iterated, so the lock can't
+    outlive the response."""
+
+    def __init__(self, athlete_id: str, inner: Iterator[str]):
+        self._athlete_id = athlete_id
+        self._inner = inner
+        self._released = False
+
+    def __iter__(self) -> "LockedStream":
+        return self
+
+    def __next__(self) -> str:
+        try:
+            return next(self._inner)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._released:
+            return
+        self._released = True
+        try:
+            close_inner = getattr(self._inner, "close", None)
+            if close_inner is not None:
+                close_inner()
+        finally:
+            release_session_lock(self._athlete_id)

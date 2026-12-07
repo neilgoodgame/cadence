@@ -156,6 +156,8 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 		String response = merge(athlete, target, source, null);
 		assertThat((String) JsonPath.read(response, "$.threshold_rebuild")).isEqualTo("queued");
 		assertThat((Integer) JsonPath.read(response, "$.threshold_rebuild_activity_count")).isEqualTo(2);
+		// The source would drop out if it were hidden too - what the dialog's hide checkbox shows.
+		assertThat((Integer) JsonPath.read(response, "$.threshold_rebuild_activity_count_hiding_source")).isEqualTo(1);
 		String jobId = JsonPath.read(response, "$.threshold_rebuild_job_id");
 		assertThat(jobId).startsWith("trb_");
 

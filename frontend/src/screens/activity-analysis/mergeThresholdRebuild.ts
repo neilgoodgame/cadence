@@ -1,4 +1,4 @@
-import type { MergeThresholdRebuild, ThresholdRebuildJob } from "../../api/types";
+import type { MergeResult, MergeThresholdRebuild, ThresholdRebuildJob } from "../../api/types";
 
 /** How the merge dialog handles the athlete-wide threshold-history/TSS rebuild a merge needs.
  * "background" and "wait" both queue it on the server; "wait" keeps the dialog open on a progress
@@ -28,6 +28,18 @@ export const REBUILD_CHOICES: { value: RebuildChoice; label: string; hint: strin
 export function rebuildScopeLabel(count: number | null | undefined): string | null {
   if (count == null) return null;
   return count === 1 ? "1 activity affected" : `${count.toLocaleString()} activities affected`;
+}
+
+/** The preview's activity count for the hide checkbox's current state. The preview reports it
+ * both ways, so toggling the checkbox needs no new preview. With hiding, falls back to the plain
+ * count when the source can't be hidden (the merge will refuse that anyway). */
+export function previewRebuildCount(
+  preview: Pick<MergeResult, "threshold_rebuild_activity_count" | "threshold_rebuild_activity_count_hiding_source"> | undefined,
+  hideSource: boolean,
+): number | null | undefined {
+  if (!preview) return undefined;
+  if (hideSource) return preview.threshold_rebuild_activity_count_hiding_source ?? preview.threshold_rebuild_activity_count;
+  return preview.threshold_rebuild_activity_count;
 }
 
 export function thresholdRebuildParam(choice: RebuildChoice): MergeThresholdRebuild {

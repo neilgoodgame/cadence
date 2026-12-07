@@ -4,7 +4,7 @@ import type { ThresholdRebuildJob } from "../../api/types";
 import {
   MAX_FAILED_POLLS,
   MAX_POLL_MS,
-  MAX_WATCH_MS,
+  MAX_STALL_MS,
   MIN_POLL_MS,
   REBUILD_INVALIDATES,
   REBUILD_POLL_MS,
@@ -128,7 +128,35 @@ describe("watchThresholdRebuild", () => {
     );
 
     expect(finished).toBeNull();
-    expect(clock).toBeLessThanOrEqual(MAX_WATCH_MS);
-    expect(getThresholdRebuildJob).toHaveBeenCalledTimes(MAX_WATCH_MS / 2000 + 1);
+    expect(clock).toBeLessThanOrEqual(MAX_STALL_MS);
+    expect(getThresholdRebuildJob).toHaveBeenCalledTimes(MAX_STALL_MS / 2000 + 1);
+  });
+
+  it("keeps watching a job that is still changing, however long it takes overall", async () => {
+    // Queued behind other jobs, then a long rebuild: well past the stall limit in total, but it
+    // never goes that long without a change.
+    let clock = 0;
+    let polls = 0;
+    const stepMs = MAX_STALL_MS / 2;
+    getThresholdRebuildJob.mockImplementation(() => {
+      polls += 1;
+      if (polls > 6) return Promise.resolve(reply("ready"));
+      const progressing = { ...job("processing"), processed_items: polls };
+      return Promise.resolve({ job: progressing, retryAfterSeconds: null });
+    });
+
+    const finished = await watchThresholdRebuild(
+      new QueryClient(),
+      "usr_1",
+      "trb_1",
+      (ms) => {
+        clock += ms + stepMs;
+        return Promise.resolve();
+      },
+      () => clock,
+    );
+
+    expect(finished?.status).toBe("ready");
+    expect(clock).toBeGreaterThan(2 * MAX_STALL_MS);
   });
 });

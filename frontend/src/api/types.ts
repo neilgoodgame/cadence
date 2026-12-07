@@ -683,6 +683,10 @@ export interface MergeResult {
   /** How many activities the rebuild re-rates: this one and every later one. Set on a preview
    * too. Null when nothing merged can define a threshold. */
   threshold_rebuild_activity_count?: number | null;
+  /** The same count with the source hidden as well, so a client can switch it with a hide
+   * checkbox without re-running the preview. Null when there is no count or the source can't be
+   * hidden. */
+  threshold_rebuild_activity_count_hiding_source?: number | null;
 }
 
 export interface AthleteUpdate {

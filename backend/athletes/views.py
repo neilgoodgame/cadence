@@ -972,12 +972,11 @@ def _recompute_threshold_history_stream(athlete: User, field: str) -> Iterator[s
     # but still request-controlled string out of the response body entirely (CodeQL flags the
     # dataflow from request.query_params through here as a reflected-XSS pattern even though
     # _validate_threshold_field's whitelist check already makes it safe).
+    # Runs inside rebuild_lock.LockedStream: the view has already taken the athlete's session lock
+    # (outside a transaction, rebuild_history_stream's own transaction-scoped lock can't hold).
     total = 0
-    # Outside a transaction, so rebuild_history_stream's own transaction-scoped lock can't hold -
-    # this waits out (and then blocks) a background ThresholdRebuildJob or inline cascade instead.
-    with rebuild_lock.session_lock(athlete.id):
-        for current, total in rebuild_history_stream(athlete, field):
-            yield f"data: {json.dumps({'current': current, 'total': total})}\n\n"
+    for current, total in rebuild_history_stream(athlete, field):
+        yield f"data: {json.dumps({'current': current, 'total': total})}\n\n"
     threshold_suggestions.invalidate(athlete.id)
     yield f"event: done\ndata: {json.dumps({'total': total})}\n\n"
 
@@ -996,8 +995,13 @@ class RecomputeThresholdHistoryView(APIView):
         athlete = get_object_or_404(User, pk=id)
         field = _validate_threshold_field(request.query_params.get("field"))
 
+        # Before the response starts, with a request's short wait: a rebuild already running for
+        # this athlete (a merge's background job, say) is a 409 now, as in backend_java, rather
+        # than a stream that waits silently for minutes and is cut off by CloudFront's timeout.
+        rebuild_lock.take_session_lock(athlete.id)
         response = StreamingHttpResponse(
-            _recompute_threshold_history_stream(athlete, field), content_type="text/event-stream"
+            rebuild_lock.LockedStream(athlete.id, _recompute_threshold_history_stream(athlete, field)),
+            content_type="text/event-stream",
         )
         response["Cache-Control"] = "no-cache"
         response["X-Accel-Buffering"] = "no"

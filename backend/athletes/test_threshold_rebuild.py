@@ -244,6 +244,39 @@ class ThresholdRebuildJobTests(TestCase):
         self.athlete.refresh_from_db()
         self.assertEqual(self.athlete.ftp, 250)
 
+    def test_a_broker_failure_still_returns_the_merge_and_fails_the_job(self):
+        target = self._activity(name="Target")
+        source = self._activity(name="Source")
+
+        with patch("athletes.tasks.run_threshold_rebuild.delay", side_effect=ConnectionError("broker down")):
+            response = self._merge(target, source)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(response.json()["merge_id"])
+        job = ThresholdRebuildJob.objects.get(pk=response.json()["threshold_rebuild_job_id"])
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(job.error_message, FAILURE_MESSAGE)
+
+    def test_a_preview_reports_the_count_both_with_and_without_hiding_the_source(self):
+        target = self._activity(name="Target")
+        source = self._activity(name="Source")
+
+        body = self._merge(target, source, preview=True).json()
+
+        self.assertEqual(body["threshold_rebuild_activity_count"], 2)
+        self.assertEqual(body["threshold_rebuild_activity_count_hiding_source"], 1)
+
+    def test_a_failure_before_the_rebuild_starts_still_fails_the_job(self):
+        job = ThresholdRebuildJob.objects.create(athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1))
+
+        with patch(
+            "athletes.threshold_rebuild.connections.create_connection", side_effect=RuntimeError("too many clients")
+        ):
+            run_job(job.id)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, "failed")
+
     def test_a_finished_job_is_not_run_again(self):
         job = ThresholdRebuildJob.objects.create(
             athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1), status="ready"
@@ -347,6 +380,21 @@ class AthleteRebuildLockTests(TransactionTestCase):
         job.refresh_from_db()
         self.assertEqual(job.status, "ready")
         self.assertEqual(job.processed_items, 100)
+
+    def test_the_manual_history_recompute_is_a_409_up_front_while_another_rebuild_runs(self):
+        url = f"/v1/athletes/{self.athlete.id}/recompute-threshold-history?field=ftp"
+        with patch.object(rebuild_lock, "REQUEST_WAIT_SECONDS", 0.5):
+            busy = _bearer_client(self.athlete).post(url)
+        self.assertEqual(busy.status_code, 409)
+
+        self._release()
+        done = _bearer_client(self.athlete).post(url)
+        self.assertEqual(done.status_code, 200)
+        self.assertIn("event: done", b"".join(done.streaming_content).decode())
+        done.close()
+        # The stream let go of the lock: another rebuild can take it straight away.
+        with patch.object(rebuild_lock, "REQUEST_WAIT_SECONDS", 0.5), transaction.atomic():
+            self.assertEqual(recompute_tss_for_athlete(self.athlete), 0)
 
     def test_another_athlete_does_not_wait(self):
         other_athlete = User.objects.create_user(email="rebuild-lock-other@example.cc", password="x", name="Other")

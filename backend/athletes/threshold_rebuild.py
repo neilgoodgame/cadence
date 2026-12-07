@@ -13,7 +13,9 @@ BestEffortRecomputeJob, in one transaction holding the athlete's rebuild lock
 (athletes/rebuild_lock.py), so it never overlaps another rewrite of the same ledgers - or a second
 run of the same job, which waits for the first and then finds it ready (see run_job). Unlike
 backend_java's ThresholdRebuildJobService it doesn't resume unfinished jobs at startup: this
-backend isn't deployed, and Celery's own delivery covers a worker restart for a queued task. Mirrors backend_java's
+backend isn't deployed, and the task is acks_late with reject_on_worker_lost, so Celery redelivers
+it if a worker dies mid-rebuild (athletes/tasks.py). A broker that's down when the job is queued
+fails the job rather than the already-committed merge. Mirrors backend_java's
 ThresholdRebuildJobService otherwise - keep the two in sync.
 """
 
@@ -59,7 +61,15 @@ def queue_threshold_rebuild(
 
     from .tasks import run_threshold_rebuild  # tasks imports this module
 
-    run_threshold_rebuild.delay(job.id)
+    try:
+        run_threshold_rebuild.delay(job.id)
+    except Exception:
+        # The broker is down. The merge has already committed, so it isn't failed with it: the job
+        # is marked failed instead (the dialog says to rebuild from Preferences), rather than left
+        # queued forever with nothing to run it.
+        logger.exception("Could not queue threshold rebuild job %s", job.id)
+        _mark_failed(job.id)
+        job.refresh_from_db()
     return job
 
 
@@ -67,10 +77,20 @@ _FINISHED = ("ready", "failed")
 
 
 def run_job(job_id: str) -> None:
-    """Never raises. Takes the athlete's rebuild lock before looking at the job at all, then marks
-    the job ready inside the rebuild's own transaction - so a job run twice (Celery delivering the
-    task again, say) waits for the first run, finds the job ready, and does nothing: no progress
-    reset to zero and no second rebuild. As backend_java's ThresholdRebuildJobService.execute."""
+    """Raises no Exception: any failure, including before the rebuild starts (say, the database
+    refusing a connection), marks the job failed rather than leaving it queued. Takes the athlete's
+    rebuild lock before looking at the job at all, then marks the job ready inside the rebuild's
+    own transaction - so a job run twice (Celery delivering the task again, say) waits for the
+    first run, finds the job ready, and does nothing: no progress reset to zero and no second
+    rebuild. As backend_java's ThresholdRebuildJobService.execute."""
+    try:
+        _run_job(job_id)
+    except Exception:
+        logger.exception("Threshold rebuild job %s failed before it could start", job_id)
+        _mark_failed(job_id)
+
+
+def _run_job(job_id: str) -> None:
     job = ThresholdRebuildJob.objects.filter(pk=job_id).only("athlete_id", "status").first()
     if job is None or job.status in _FINISHED:
         return

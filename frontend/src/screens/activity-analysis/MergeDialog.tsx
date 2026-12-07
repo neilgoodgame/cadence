@@ -16,6 +16,7 @@ import { MergeOverlayChart } from "./MergeOverlayChart";
 import { rebuildJobQueryKey, watchThresholdRebuild } from "./watchThresholdRebuild";
 import {
   REBUILD_CHOICES,
+  previewRebuildCount,
   rebuildScopeLabel,
   isRebuildFinished,
   rebuildPhaseFraction,
@@ -24,19 +25,12 @@ import {
   type RebuildChoice,
 } from "./mergeThresholdRebuild";
 
-// How often the dialog polls a queued rebuild while it's open.
-
 function errorMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
 }
 
 /** The bike default is power-only (the Kickr/pedal-offset case #501 was written for); other
  * sports start with nothing pre-ticked, since there's no one obviously-right channel to prefer. */
-/** Whether `key` is `prefix` plus exactly one more element. */
-function sameExceptLast(key: readonly unknown[], prefix: readonly unknown[]): boolean {
-  return key.length === prefix.length + 1 && prefix.every((part, i) => Object.is(part, key[i]));
-}
-
 function defaultFields(sport: Activity["sport"]): string[] {
   return sport === "bike" ? ["power"] : [];
 }
@@ -204,28 +198,24 @@ export function MergeDialog({
   const [hideSource, setHideSource] = useState(defaultHideSource);
   const [applied, setApplied] = useState<MergeResult | null>(null);
   const [rebuildChoice, setRebuildChoice] = useState<RebuildChoice>("background");
-  const [rebuildUnreadable, setRebuildUnreadable] = useState(false);
+  // The job the watcher gave up on - keyed by id, so it can't carry over to a later merge's job.
+  const [unreadableJobId, setUnreadableJobId] = useState<string | null>(null);
 
   const fieldsArray = useMemo(() => Array.from(fields).sort(), [fields]);
 
-  const previewKeyWithoutHide = ["merge-preview", target.id, source.id, fieldsArray.join(","), nullPolicy, offsetOverride];
+  // hide_source isn't sent: it changes only the activity count, and the preview returns that both
+  // ways (threshold_rebuild_activity_count_hiding_source), so toggling it doesn't re-run anything.
   const previewQuery = useQuery({
-    queryKey: [...previewKeyWithoutHide, hideSource],
+    queryKey: ["merge-preview", target.id, source.id, fieldsArray.join(","), nullPolicy, offsetOverride],
     queryFn: () =>
       mergeActivity(target.id, {
         source_id: source.id,
         fields: fieldsArray,
         null_policy: nullPolicy,
         offset_seconds: offsetOverride,
-        // Hiding the source drops it from the rebuild, so the preview's activity count needs it.
-        hide_source: hideSource,
         preview: true,
       }),
     enabled: fieldsArray.length > 0 && !applied,
-    // Toggling "hide source" re-runs the preview (it changes only the activity count): keep the
-    // diff on screen meanwhile. Any other change starts from an empty preview, never a stale one.
-    placeholderData: (previous, previousQuery) =>
-      previousQuery && sameExceptLast(previousQuery.queryKey, previewKeyWithoutHide) ? previous : undefined,
   });
 
   const mergeMutation = useMutation({
@@ -241,11 +231,13 @@ export function MergeDialog({
       }),
     onSuccess: (result) => {
       setApplied(result);
+      setUnreadableJobId(null);
       // Watched outside the dialog, so the refresh when it lands still happens if the dialog is
       // closed first. The dialog reads the job from the cache entry the watcher keeps current.
       if (result.threshold_rebuild_job_id) {
-        void watchThresholdRebuild(queryClient, target.athlete_id, result.threshold_rebuild_job_id).then((job) => {
-          if (job === null) setRebuildUnreadable(true);
+        const jobId = result.threshold_rebuild_job_id;
+        void watchThresholdRebuild(queryClient, target.athlete_id, jobId).then((job) => {
+          if (job === null) setUnreadableJobId(jobId);
         });
       }
       queryClient.invalidateQueries({ queryKey: ["activity"] });
@@ -264,6 +256,7 @@ export function MergeDialog({
   }).data;
   // Not "running" once the job can't be read any more either - otherwise a lost job would keep
   // Undo disabled for good.
+  const rebuildUnreadable = rebuildJobId != null && unreadableJobId === rebuildJobId;
   const rebuildRunning = rebuildJobId != null && !rebuildUnreadable && !isRebuildFinished(rebuildJob);
 
   const undoMutation = useMutation({
@@ -291,7 +284,7 @@ export function MergeDialog({
   }
 
   const result = applied ?? previewQuery.data;
-  const rebuildScope = rebuildScopeLabel(previewQuery.data?.threshold_rebuild_activity_count);
+  const rebuildScope = rebuildScopeLabel(previewRebuildCount(previewQuery.data, hideSource));
   const effectiveOffset = offsetOverride ?? result?.offset_seconds ?? 0;
 
   return (

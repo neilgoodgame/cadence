@@ -52,7 +52,15 @@ public class ActivityMergeService {
 	public record MergeResult(String mergeId, int offsetSeconds, Double alignmentScore,
 			Map<String, FieldRewriteCounts> fieldCounts, ActivitySummary before, ActivitySummary after,
 			boolean sourceHidden, String attachedSourceId, String thresholdRebuild, String thresholdRebuildJobId,
-			Integer thresholdRebuildActivityCount) {
+			Integer thresholdRebuildActivityCount, Integer thresholdRebuildActivityCountHidingSource) {
+
+		public MergeResult(String mergeId, int offsetSeconds, Double alignmentScore,
+				Map<String, FieldRewriteCounts> fieldCounts, ActivitySummary before, ActivitySummary after,
+				boolean sourceHidden, String attachedSourceId, String thresholdRebuild, String thresholdRebuildJobId,
+				Integer thresholdRebuildActivityCount) {
+			this(mergeId, offsetSeconds, alignmentScore, fieldCounts, before, after, sourceHidden, attachedSourceId,
+					thresholdRebuild, thresholdRebuildJobId, thresholdRebuildActivityCount, null);
+		}
 
 		public MergeResult(String mergeId, int offsetSeconds, Double alignmentScore,
 				Map<String, FieldRewriteCounts> fieldCounts, ActivitySummary before, ActivitySummary after,
@@ -322,6 +330,8 @@ public class ActivityMergeService {
 		thresholdFields.addAll(ThresholdField.forSport(target.getSport()));
 		thresholdFields.addAll(ThresholdField.forSport(source.getSport()));
 		Integer rebuildActivityCount = rebuildActivityCount(target, thresholdFields);
+		Integer rebuildActivityCountHidingSource = hideSource ? rebuildActivityCount
+				: rebuildActivityCountHidingSource(target, source, rebuildActivityCount);
 		if (preview) {
 			// A preview only needs the target's own re-derived stats for its before/after
 			// summary. Running the athlete-wide threshold ledger/TSS rebuild inside it (then
@@ -341,7 +351,7 @@ public class ActivityMergeService {
 		if (preview) {
 			throw new MergePreviewRollbackSignal(
 					new MergeResult(null, offset.offsetSeconds(), offset.score(), counts, before, after, hideSource,
-							null, null, null, rebuildActivityCount));
+							null, null, null, rebuildActivityCount, rebuildActivityCountHidingSource));
 		}
 
 		Merge merge = new Merge();
@@ -357,7 +367,8 @@ public class ActivityMergeService {
 		merge = mergeRepository.save(merge);
 
 		return new MergeResult(merge.getId(), offset.offsetSeconds(), offset.score(), counts, before, after,
-				hideSource, null, rebuild.status(), rebuild.jobId(), rebuildActivityCount);
+				hideSource, null, rebuild.status(), rebuild.jobId(), rebuildActivityCount,
+				rebuildActivityCountHidingSource);
 	}
 
 	/** The target's own post-processing plus, per {@code mode}, the athlete-wide rebuild of
@@ -376,6 +387,24 @@ public class ActivityMergeService {
 	/** How many activities the athlete-wide rebuild of {@code thresholdFields} would re-rate:
 	 * every TSS recompute candidate from the target's date (each field's ledger replay walks a
 	 * subset of these). Null when there is nothing to rebuild. */
+	/** {@code count} as it would be with the source hidden too - so the merge dialog can switch its
+	 * "N activities affected" with the hide checkbox without re-running the preview (issue #648).
+	 * Null when there is no count, or the source can't be hidden. Mirrors Django's
+	 * _rebuild_activity_count_hiding_source. */
+	private Integer rebuildActivityCountHidingSource(Activity target, Activity source, Integer count) {
+		if (count == null || hideRefusal(target, source) != null) {
+			return null;
+		}
+		boolean counted = source.getParentActivity() == null && source.getPrimaryActivity() == null
+				&& source.getSport() != Sport.MULTISPORT && source.getSport() != Sport.TRANSITION
+				&& !utcDate(source.getStartDate()).isBefore(utcDate(target.getStartDate()));
+		return counted ? count - 1 : count;
+	}
+
+	private static java.time.LocalDate utcDate(Instant instant) {
+		return instant.atZone(ZoneOffset.UTC).toLocalDate();
+	}
+
 	private Integer rebuildActivityCount(Activity target, Set<ThresholdField> thresholdFields) {
 		if (thresholdFields.isEmpty()) {
 			return null;
@@ -484,6 +513,8 @@ public class ActivityMergeService {
 		Integer rebuildActivityCount = attach.wouldBecomePrimary()
 				? rebuildActivityCount(reloadedTarget, EnumSet.allOf(ThresholdField.class))
 				: null;
+		Integer rebuildActivityCountHidingSource = hideSource ? rebuildActivityCount
+				: rebuildActivityCountHidingSource(reloadedTarget, source, rebuildActivityCount);
 
 		Map<String, FieldRewriteCounts> counts = Map.of(field,
 				new FieldRewriteCounts(attach.copied(), 0, attach.nulled(), attach.dropoutsNulled()));
@@ -515,6 +546,6 @@ public class ActivityMergeService {
 
 		return new MergeResult(mergeId, attach.offsetSeconds(), attach.alignmentScore(), counts, before, after,
 				!preview && hideSource, attach.sourceId(), rebuild == null ? null : rebuild.status(),
-				rebuild == null ? null : rebuild.jobId(), rebuildActivityCount);
+				rebuild == null ? null : rebuild.jobId(), rebuildActivityCount, rebuildActivityCountHidingSource);
 	}
 }

@@ -291,8 +291,8 @@ export async function* recomputeStatsStream(athleteId: string): AsyncGenerator<R
   }
 }
 
-/** The threshold-history/TSS rebuild a merge queued (MergeResult.threshold_rebuild_job_id). */
-/** The job, plus the server's Retry-After (seconds; sent while the job is unfinished). */
+/** The threshold-history/TSS rebuild a merge queued (MergeResult.threshold_rebuild_job_id), plus
+ * the server's Retry-After (seconds; sent while the job is unfinished). */
 export async function getThresholdRebuildJob(
   athleteId: string,
   jobId: string,

@@ -511,6 +511,11 @@ public class ActivityService {
 	 * candidates), then re-rate TSS/intensity against the rebuilt ledger. The fitness trend reads
 	 * Activity.tss live and already excludes duplicates, so there's no separate series to
 	 * rebuild. Public rather than package-visible since uploads.batch is a different package. */
+	// @Transactional on every overload (joining the caller's transaction if there is one): the
+	// athlete's rebuild lock (AthleteRebuildLock) is held until the transaction ends, so without
+	// one it would be released between the ledger and TSS phases. As Django's
+	// @transaction.atomic on recompute_after_duplicate_change.
+	@Transactional
 	public void recomputeAfterDuplicateChange(User athlete) {
 		recomputeAfterDuplicateChange(athlete, java.util.EnumSet.allOf(ThresholdField.class));
 	}
@@ -519,6 +524,7 @@ public class ActivityService {
 	 * fields}, and skips the TSS re-rate entirely when that's empty (nothing in the ledger can
 	 * have changed, so there's nothing to re-rate against). The ingest-time auto-mark path uses
 	 * this so a duplicate that never defined a threshold costs nothing. */
+	@Transactional
 	public void recomputeAfterDuplicateChange(User athlete, java.util.Set<ThresholdField> fields) {
 		recomputeAfterDuplicateChange(athlete, fields, null);
 	}
@@ -530,6 +536,7 @@ public class ActivityService {
 	 * behaviour - use it only when no changed activity's date is known. Callers that change
 	 * several activities (a batch, a setPrimary's re-pointed siblings) pass the MINIMUM of
 	 * their dates and rebuild once. */
+	@Transactional
 	public void recomputeAfterDuplicateChange(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate) {
 		recomputeAfterDuplicateChange(athlete, fields, fromDate, RebuildProgress.NONE);
 	}
@@ -546,6 +553,7 @@ public class ActivityService {
 
 	/** As {@link #recomputeAfterDuplicateChange(User, java.util.Set, LocalDate)}, reporting
 	 * progress - {@code ThresholdRebuildJobService} runs the post-merge cascade through here. */
+	@Transactional
 	public void recomputeAfterDuplicateChange(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate,
 			RebuildProgress progress) {
 		if (fields.isEmpty()) {
