@@ -313,7 +313,7 @@ public class ActivityController {
 		try {
 			return activityStreamCleanService.cleanStream(id, request.field(), request.segments(), request.kind(),
 					request.params(), request.method(), request.interpolateMaxS(), request.proposalStats(),
-					request.previewOrDefault());
+					request.previewOrDefault(), request.excludeFromHrMetricsOrDefault());
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
 			return signal.result();

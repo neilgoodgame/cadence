@@ -1063,6 +1063,7 @@ export interface StreamCleanResult {
   field: "heartrate" | "power";
   mode: "interpolate" | "model" | null;
   detected_kind: StreamFlagKind | null;
+  exclude_from_hr_metrics: boolean;
   segments: {
     start_t: number;
     end_t: number;
@@ -1078,6 +1079,8 @@ export interface StreamPatchSummary {
   field: StreamComparisonField;
   mode: StreamPatchMode;
   detected_kind: StreamFlagKind | null;
+  /** True if the repaired seconds are kept out of heart-rate-based stats. */
+  exclude_from_hr_metrics: boolean;
   segments: [number, number][];
   created_at: string;
   undone_at: string | null;

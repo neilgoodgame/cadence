@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from django.db import transaction
+from rest_framework.exceptions import ValidationError
 
 from core.exceptions import ConflictError
 
@@ -35,6 +36,7 @@ class StreamCleanResult:
     field: str
     mode: str | None  # None when no segments were repaired
     detected_kind: str | None
+    exclude_from_hr_metrics: bool
     # Echoed back like patch_stream's own segments: a preview and its later commit must be
     # comparable, since segments="flagged" is re-detected on each call.
     segments: list[SegmentProposal]
@@ -84,7 +86,10 @@ def clean_stream(
     interpolate_max_s: int = DEFAULT_INTERPOLATE_MAX_S,
     proposal_stats: list[dict[str, Any]] | None = None,
     preview: bool = False,
+    exclude_from_hr_metrics: bool = False,
 ) -> StreamCleanResult:
+    if exclude_from_hr_metrics and field != "heartrate":
+        raise ValidationError({"exclude_from_hr_metrics": "Only a heartrate repair can be kept out of HR metrics."})
     detected_kind = kind if segments == "flagged" else None
     result: StreamCleanResult | None = None
     with transaction.atomic():
@@ -97,18 +102,22 @@ def clean_stream(
 
         if not applied and not preview:
             # Nothing to repair: an empty row would be inert but "active", making a plain undo ambiguous.
-            return StreamCleanResult(None, field, None, detected_kind, [])
+            return StreamCleanResult(None, field, None, detected_kind, exclude_from_hr_metrics, [])
 
         wanted = {t: v for s in applied for t, v in zip(s.t, s.proposed, strict=True)}
-        rows = list(Record.objects.filter(activity_id=activity_id, t__in=list(wanted)).only("t", field))
+        rows = list(Record.objects.filter(activity_id=activity_id, t__in=list(wanted)).only("t", field, "hr_excluded"))
         previous_values = {str(row.t): getattr(row, field) for row in rows}
         changed = []
         for row in rows:
-            if getattr(row, field) != wanted[row.t]:
+            moved = getattr(row, field) != wanted[row.t]
+            if moved:
                 setattr(row, field, wanted[row.t])
+            if exclude_from_hr_metrics:
+                row.hr_excluded = True
+            if moved or exclude_from_hr_metrics:
                 changed.append(row)
         if changed:
-            Record.objects.bulk_update(changed, [field])
+            Record.objects.bulk_update(changed, [field, "hr_excluded"] if exclude_from_hr_metrics else [field])
 
         patch_id = None
         if preview:
@@ -124,12 +133,18 @@ def clean_stream(
                 mode=_dominant_method(applied),
                 params=_params(proposal, interpolate_max_s, params),
                 detected_kind=detected_kind,
+                exclude_from_hr_metrics=exclude_from_hr_metrics,
                 segments=[[s.start_t, s.end_t] for s in applied],
                 previous_values=previous_values,
             )
             patch_id = patch.id
         result = StreamCleanResult(
-            patch_id, field, _dominant_method(applied) if applied else None, detected_kind, applied
+            patch_id,
+            field,
+            _dominant_method(applied) if applied else None,
+            detected_kind,
+            exclude_from_hr_metrics,
+            applied,
         )
     return result
 
@@ -140,6 +155,7 @@ def stream_clean_response(result: StreamCleanResult) -> dict:
         "field": result.field,
         "mode": result.mode,
         "detected_kind": result.detected_kind,
+        "exclude_from_hr_metrics": result.exclude_from_hr_metrics,
         "segments": [
             {
                 "start_t": s.start_t,
@@ -164,6 +180,7 @@ def list_patches(activity_id: str, field: str | None = None) -> list[dict]:
             "field": p.field,
             "mode": p.mode,
             "detected_kind": p.detected_kind,
+            "exclude_from_hr_metrics": p.exclude_from_hr_metrics,
             "segments": p.segments,
             "created_at": p.created_at,
             "undone_at": p.undone_at,

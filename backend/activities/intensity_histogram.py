@@ -76,7 +76,7 @@ def rebuild_histogram(
     function re-querying Records; omitted, they're fetched (and gated) here - the ensure_histogram
     lazy-backfill path, which has no pre-built series at hand."""
     if power_series is None or hr_series is None:
-        rows = list(activity.records.order_by("t").values_list("power", "heartrate"))
+        rows = list(activity.records.order_by("t").values_list("power", "heartrate", "hr_excluded"))
         if power_series is None:
             power_series = [r[0] for r in rows]
             if activity.sport == "run" and not activity.matches_running_power_preference(activity.athlete):
@@ -84,7 +84,7 @@ def rebuild_histogram(
                 # the call - this path has no external caller to do it, so it does it itself.
                 power_series = [None] * len(power_series)
         if hr_series is None:
-            hr_series = [r[1] for r in rows]
+            hr_series = [None if r[2] else r[1] for r in rows]
     power_hist, hr_hist = build_histogram(power_series, hr_series)
     histogram, _ = ActivityIntensityHistogram.objects.update_or_create(
         activity=activity, defaults={"power_30s": power_hist, "heartrate": hr_hist}

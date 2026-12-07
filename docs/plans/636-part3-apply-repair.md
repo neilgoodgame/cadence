@@ -104,3 +104,18 @@ Landed: schema (Flyway `V112__stream_patch_modes.sql`, Django `0038_streampatch_
 - Django: full suite (1859), ruff, no migration drift. Java: unit and integration suites. Frontend: `tsc -b`, lint, 374 tests.
 - The round trip is checked in both backends: clean, `max_hr` recomputed (200 → 130), unpatch, records identical and `max_hr` 200 again.
 - Not yet checked: the flow in a browser against the rebuilt local backend, and staging (needs a deploy and your OK).
+
+## Part 3b as built
+Landed: `Record.hr_excluded`, `StreamPatch.exclude_from_hr_metrics`, the `exclude_from_hr_metrics` request field (heartrate only; 400 for power), the checkbox on the card, and the `V113` default alignment, in both stacks. Flyway `V113__hr_excluded.sql` and Django `0039_hr_excluded` (`db_default=False`, so the database keeps the `DEFAULT false` and the two shapes match). `V113` also drops the `DEFAULT 'from_source'` that `V112` left on `stream_patch.mode`, to match Django.
+
+How the flag is honoured: one mask at each place that reads heart rate for a stat. Excluded seconds become `null`, which avg/max HR, time in zone, TRIMP, HR-based TSS and the intensity histogram already skip. Decoupling gets the same masked series.
+- Python: `uploads.processing.hr_series_for` (and the masked loaders in `backfill_extended_stats` and `compute_decoupling_and_durability_for_activity`), plus `activity_post_processing`, `athletes.tasks`, `athletes.views` (curve backfill), `threshold_history` (re-rate) and `intensity_histogram`.
+- Java: `Record#getHeartrateForStats` and `RecordRepository.PowerHeartrate#getHeartrateForStats` at the six places that load an HR series (`DerivedStatsRecomputeService`, `TssRecomputeService`, `ActivityDecouplingService`, `DurationCurveRecomputeService`, `BestEffortRecomputeService`, `ActivityIntensityHistogramService`).
+
+Curves and best efforts need more than a null, because they zero-fill nulls today. Both stacks take an `excluded` mask: a window that contains an excluded second is skipped, and if none is left there is no point or effort. The curve's final whole-activity point is the mean of the seconds that remain (it is the activity's average, so it follows avg HR), rather than being dropped.
+
+Clearing the flag: unpatch clears it on the patch's seconds. Replacing the heart-rate stream wholesale (primary-source swap, overwrite merge) ends every active heartrate patch at once, so every flag is cleared with it (`StreamPatch.invalidate_active_for_field` in Django; `RecordRepository.clearHrExcluded` plus `setRecordFieldValue` resetting the flag in Java). Only an excluding patch ever sets a flag, so there is nothing else to preserve.
+
+Not covered: per-lap and per-split average HR (`splits.py`, `ActivitySplitsService`, `LapDerivationService`), which are descriptive displays of what the stream contains, not stats the athlete asked to keep clean; and the stream/charts, which still show the filled values. Say so if either should skip excluded seconds too.
+
+Verification: Django full suite (1869), Java unit and integration, `tsc -b`, lint, and 376 frontend tests. New tests in both stacks check that excluding changes the 60 s HR best (150.0 when filled, 141.7 when the touching windows are skipped), avg HR follows the remaining seconds, power stats are identical, undo restores records, avg/max HR and the curve, preview flags nothing, and a primary-source swap clears the flag. Not yet checked: a browser run against the rebuilt local backend, and staging.

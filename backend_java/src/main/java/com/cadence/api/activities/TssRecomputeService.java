@@ -135,7 +135,7 @@ public class TssRecomputeService {
 		if (tss == null) {
 			ZoneSet hrZoneSet = zoneService.getOrCreate(athlete, ZoneType.HEART_RATE);
 			Double hrThreshold = zoneService.referenceFor(athlete, ZoneType.HEART_RATE);
-			List<Integer> hrSeries = records.stream().map(RecordRepository.PowerHeartrate::getHeartrate).toList();
+			List<Integer> hrSeries = records.stream().map(RecordRepository.PowerHeartrate::getHeartrateForStats).toList();
 			Map<String, Integer> secondsPerZone = TssCalculator.secondsPerZone(hrSeries, hrZoneSet.getZones(), hrThreshold);
 			tss = TssCalculator.hrBased(secondsPerZone, hrZoneSet.getZones());
 		}

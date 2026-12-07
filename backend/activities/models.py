@@ -328,6 +328,11 @@ class Record(models.Model):
     skin_temp = models.FloatField(null=True, blank=True)
     core_temp = models.FloatField(null=True, blank=True)
     heat_strain = models.FloatField(null=True, blank=True)
+    # Issue #636 part 3b: the heart-rate value here was filled in by a repair and the athlete asked
+    # for it to stay out of HR-based stats (avg/max HR, HR zones, TRIMP, HR TSS, HR curves and best
+    # efforts, decoupling). The value itself is kept - charts and the stream still show it. Set and
+    # cleared only by clean_stream / unpatch_stream (and StreamPatch.invalidate_active_for_field).
+    hr_excluded = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         constraints = [
@@ -769,6 +774,9 @@ class StreamPatch(PrefixedIDModel):
     # clean_stream only: the requested method, interpolate_max_s, the HR model fit and each
     # segment's own method_used/fallback. Null for from_source patches.
     params = models.JSONField(null=True, blank=True)
+    # Issue #636 part 3b: this patch also set Record.hr_excluded on its seconds (heartrate patches
+    # only); unpatch clears it again.
+    exclude_from_hr_metrics = models.BooleanField(default=False, db_default=False)
     # Issue #540/#636: a stream_flag_service.KINDS value when segments came from detect_stream_flags'
     # live detector output at patch time; null when the caller passed explicit segments instead -
     # the detector's own flags are never persisted (recomputed live, same as dropout_detection's
@@ -811,6 +819,9 @@ class StreamPatch(PrefixedIDModel):
         activity_source_service.py/merge_service.py can call it without importing
         stream_patch_service.py, which itself imports activity_source_service.py. Mirrors
         backend_java's StreamPatch.invalidateActiveForField - keep the two in sync."""
-        cls.objects.filter(activity_id=activity_id, field=field, undone_at__isnull=True).update(
-            undone_at=timezone.now()
-        )
+        active = cls.objects.filter(activity_id=activity_id, field=field, undone_at__isnull=True)
+        # Issue #636 part 3b: a patch that also kept its seconds out of HR metrics must give them
+        # back - the stream they described is gone, so nothing is left to be excluded.
+        for start, end in [seg for p in active.filter(exclude_from_hr_metrics=True) for seg in p.segments]:
+            Record.objects.filter(activity_id=activity_id, t__gte=start, t__lte=end).update(hr_excluded=False)
+        active.update(undone_at=timezone.now())

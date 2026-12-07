@@ -273,6 +273,7 @@ class StreamCleanSerializer(RepairProposalSerializer):
     since changed so that they no longer match, the request is refused (409)."""
 
     preview = serializers.BooleanField(required=False, default=False)
+    exclude_from_hr_metrics = serializers.BooleanField(required=False, default=False)
     proposal_stats = serializers.ListField(child=serializers.DictField(), required=False, allow_null=True, default=None)
 
 

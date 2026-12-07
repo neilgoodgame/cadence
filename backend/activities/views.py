@@ -23,6 +23,7 @@ from gear.models import Bike, Shoe
 from uploads.processing import (
     backfill_extended_stats,
     compute_decoupling_and_durability_for_activity,
+    hr_series_for,
     rate_activity,
     recompute_after_duplicate_change,
     training_effect_label,
@@ -592,7 +593,7 @@ class RecomputeActivityTssView(APIView):
             raise PermissionDenied("You do not have write access to that athlete's data.")
         athlete = activity.athlete
         power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
+        hr_series = hr_series_for(activity)
         if rate_activity(activity, athlete, power_series, hr_series):
             activity.save(update_fields=["intensity", "tss"])
         return Response(ActivitySerializer(activity).data)
@@ -799,6 +800,7 @@ class StreamCleanView(APIView):
             interpolate_max_s=data["interpolate_max_s"],
             proposal_stats=data["proposal_stats"],
             preview=data["preview"],
+            exclude_from_hr_metrics=data["exclude_from_hr_metrics"],
         )
         return Response(stream_clean_service.stream_clean_response(result))
 

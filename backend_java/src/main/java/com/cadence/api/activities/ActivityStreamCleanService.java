@@ -7,6 +7,7 @@ import com.cadence.api.activities.calc.HrPowerModel;
 import com.cadence.api.activities.calc.StreamRepair;
 import com.cadence.api.activities.dto.StreamCleanRequest.ProposalStat;
 import com.cadence.api.common.error.ConflictException;
+import com.cadence.api.common.error.ValidationException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -42,11 +43,11 @@ public class ActivityStreamCleanService {
 	/** {@code patchId} is null for a preview, or when there was nothing to repair ({@code mode}
 	 * is then null too). */
 	public record StreamCleanResult(String patchId, String field, String mode, String detectedKind,
-			List<CleanedSegment> segments) {
+			boolean excludeFromHrMetrics, List<CleanedSegment> segments) {
 	}
 
 	public record PatchSummary(String id, String field, String mode, String detectedKind,
-			List<List<Integer>> segments, Instant createdAt, Instant undoneAt) {
+			boolean excludeFromHrMetrics, List<List<Integer>> segments, Instant createdAt, Instant undoneAt) {
 	}
 
 	private final ActivityStreamRepairProposalService proposalService;
@@ -140,7 +141,11 @@ public class ActivityStreamCleanService {
 	@Transactional(propagation = Propagation.REQUIRES_NEW)
 	public StreamCleanResult cleanStream(String activityId, String field, Object segments, Kind kind,
 			Map<String, Number> flagParams, String method, Integer interpolateMaxS, List<ProposalStat> proposalStats,
-			boolean preview) {
+			boolean preview, boolean excludeFromHrMetrics) {
+		if (excludeFromHrMetrics && !field.equals("heartrate")) {
+			throw new ValidationException("Only a heartrate repair can be kept out of HR metrics.",
+					"exclude_from_hr_metrics");
+		}
 		String detectedKind = ActivityStreamPatchService.parseSegments(segments) == null && kind != null
 				? kind.wireValue() : null;
 		// Lock before propose's own overlap check, and keep both in this transaction as the write.
@@ -152,7 +157,7 @@ public class ActivityStreamCleanService {
 
 		if (applied.isEmpty() && !preview) {
 			// Nothing to repair: an empty row would be inert but "active", making a plain undo ambiguous.
-			return new StreamCleanResult(null, field, null, detectedKind, List.of());
+			return new StreamCleanResult(null, field, null, detectedKind, excludeFromHrMetrics, List.of());
 		}
 
 		Map<Integer, Integer> wanted = new HashMap<>();
@@ -168,8 +173,14 @@ public class ActivityStreamCleanService {
 			Object current = ActivityMergeApplyService.getRecordFieldValue(row, field);
 			previousValues.put(String.valueOf(row.getT()), current);
 			Integer value = wanted.get(row.getT());
-			if (!Objects.equals(current, value)) {
+			boolean moved = !Objects.equals(current, value);
+			if (moved) {
 				ActivityMergeApplyService.setRecordFieldValue(row, field, value);
+			}
+			if (excludeFromHrMetrics) {
+				row.setHrExcluded(true);
+			}
+			if (moved || excludeFromHrMetrics) {
 				changed.add(row);
 			}
 		}
@@ -182,7 +193,8 @@ public class ActivityStreamCleanService {
 				.map(s -> new CleanedSegment(s.startT(), s.endT(), s.methodUsed(), s.fallback(), s.stats())).toList();
 		if (preview) {
 			postProcessingService.recomputeActivityLevelOnly(activityId);
-			throw new StreamPatchPreviewRollbackSignal(new StreamCleanResult(null, field, mode, detectedKind, cleaned));
+			throw new StreamPatchPreviewRollbackSignal(
+					new StreamCleanResult(null, field, mode, detectedKind, excludeFromHrMetrics, cleaned));
 		}
 
 		postProcessingService.recomputeAfterMerge(activityId);
@@ -194,6 +206,7 @@ public class ActivityStreamCleanService {
 		patch.setParams(params(proposal, interpolateMaxS == null ? ActivityStreamRepairProposalService.DEFAULT_INTERPOLATE_MAX_S
 				: interpolateMaxS, flagParams));
 		patch.setDetectedKind(detectedKind);
+		patch.setExcludeFromHrMetrics(excludeFromHrMetrics);
 		List<List<Integer>> segmentsJson = new ArrayList<>();
 		for (StreamRepair.SegmentProposal s : applied) {
 			segmentsJson.add(List.of(s.startT(), s.endT()));
@@ -201,7 +214,7 @@ public class ActivityStreamCleanService {
 		patch.setSegments(segmentsJson);
 		patch.setPreviousValues(previousValues);
 		patch = streamPatchRepository.save(patch);
-		return new StreamCleanResult(patch.getId(), field, mode, detectedKind, cleaned);
+		return new StreamCleanResult(patch.getId(), field, mode, detectedKind, excludeFromHrMetrics, cleaned);
 	}
 
 	/** Every patch on the activity (newest first), applied or undone, so undo survives a page reload. */
@@ -212,7 +225,7 @@ public class ActivityStreamCleanService {
 				: streamPatchRepository.findByActivityIdAndField(activityId, field);
 		return patches.stream()
 				.sorted(java.util.Comparator.comparing(StreamPatch::getCreatedAt).reversed())
-				.map(p -> new PatchSummary(p.getId(), p.getField(), p.getMode(), p.getDetectedKind(), p.getSegments(),
+				.map(p -> new PatchSummary(p.getId(), p.getField(), p.getMode(), p.getDetectedKind(), p.isExcludeFromHrMetrics(), p.getSegments(),
 						p.getCreatedAt(), p.getUndoneAt()))
 				.toList();
 	}

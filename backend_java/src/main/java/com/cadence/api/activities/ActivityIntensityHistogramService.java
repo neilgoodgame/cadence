@@ -88,7 +88,7 @@ public class ActivityIntensityHistogramService {
 			if (activity.getSport() == Sport.RUN && !activity.matchesRunningPowerPreference(athlete)) {
 				powerSeries = Collections.nCopies(powerSeries.size(), null);
 			}
-			List<Integer> hrSeries = rows.stream().map(RecordRepository.PowerHeartrate::getHeartrate).toList();
+			List<Integer> hrSeries = rows.stream().map(RecordRepository.PowerHeartrate::getHeartrateForStats).toList();
 			// Insert-if-absent rather than rebuildHistogram's save(): two requests can both miss
 			// the findById above and build the same activity's histogram concurrently. Whichever
 			// inserts first wins, and both then read that row back.

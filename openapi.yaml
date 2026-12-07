@@ -1683,6 +1683,18 @@ paths:
                   type: boolean
                   default: false
                   description: Compute and return the result, then roll back; nothing is written.
+                exclude_from_hr_metrics:
+                  type: boolean
+                  default: false
+                  description: >-
+                    heartrate only (400 for power). Keeps the repaired seconds out of every
+                    heart-rate-based stat - avg/max HR, time in HR zones, TRIMP, HR-based TSS, HR
+                    duration curves and best efforts, and decoupling - instead of counting the
+                    filled-in values. Those stats skip the seconds (they are not zero-filled), and
+                    a best-effort or curve window containing one does not count; the curve's final
+                    whole-activity point is the mean of the seconds that remain. The values stay on
+                    the stream and power stats are unaffected. Undoing the patch gives the seconds
+                    back.
                 proposal_stats:
                   type: array
                   nullable: true
@@ -7170,6 +7182,9 @@ components:
         detected_kind:
           type: [string, "null"]
           description: The request's kind when segments="flagged" was used; null otherwise.
+        exclude_from_hr_metrics:
+          type: boolean
+          description: Echoes the request's exclude_from_hr_metrics.
         segments:
           type: array
           description: The segments actually applied, in time order.
@@ -7197,6 +7212,9 @@ components:
           type: string
           enum: [from_source, interpolate, model]
         detected_kind: { type: [string, "null"] }
+        exclude_from_hr_metrics:
+          type: boolean
+          description: True if the repaired seconds are kept out of heart-rate-based stats.
         segments:
           type: array
           items:

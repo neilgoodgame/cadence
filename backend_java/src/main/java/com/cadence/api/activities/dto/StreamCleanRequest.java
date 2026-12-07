@@ -12,12 +12,16 @@ import java.util.Map;
  * request is refused with a 409. */
 public record StreamCleanRequest(@NotBlank String field, @NotNull Object segments, Kind kind,
 		Map<String, Number> params, String method, Integer interpolateMaxS, Boolean preview,
-		List<ProposalStat> proposalStats) {
+		Boolean excludeFromHrMetrics, List<ProposalStat> proposalStats) {
 
 	public record ProposalStat(Double meanDelta, Integer maxAbsDelta) {
 	}
 
 	public boolean previewOrDefault() {
 		return preview != null && preview;
+	}
+
+	public boolean excludeFromHrMetricsOrDefault() {
+		return excludeFromHrMetrics != null && excludeFromHrMetrics;
 	}
 }
