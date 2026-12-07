@@ -392,7 +392,12 @@ def run_merge(
 
     with transaction.atomic():
         if _lock_before_writing_if_inline(target, source, fields, hide_source, preview, threshold_rebuild):
+            # Everything read from the pair before the lock wait, read again from the refreshed
+            # pair - the offset and the undo snapshot as well as the summary, as backend_java
+            # derives all three after its lock.
+            resolved_offset, score = _resolve_offset(target, source, offset_seconds)
             before = _summarize(target)
+            previous_activity_values = {f: getattr(target, f) for f in fields if f in ACTIVITY_FIELDS}
         counts = apply_merge_fields(target_id, source_id, fields, null_policy, resolved_offset, zero_policy)
         # Code review finding on issue #540's own PR: an overwrite merge can rewrite a field
         # out from under an active StreamPatch with no conflict check - see

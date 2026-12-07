@@ -8,7 +8,7 @@ from accounts.models import User
 from athletes import rebuild_lock
 
 from ..merge_service import run_merge
-from ..models import Activity
+from ..models import Activity, Merge
 from .helpers import _make_activity
 
 
@@ -32,6 +32,19 @@ class InlineMergeLockTests(TestCase):
 
         self.target.refresh_from_db()
         self.assertEqual(self.target.name, "Target")
+
+    def test_the_undo_snapshot_is_taken_after_the_lock_wait(self):
+        """A change to the target while the merge waited is what undo must restore - not the value
+        read before the wait."""
+
+        def the_target_is_renamed_during_the_wait(athlete_id):
+            Activity.objects.filter(pk=self.target.pk).update(name="Renamed")
+
+        with patch.object(rebuild_lock, "acquire", side_effect=the_target_is_renamed_during_the_wait):
+            run_merge(self.target.id, self.source.id, ["name"], null_policy="keep_original")
+
+        merge = Merge.objects.get(target_activity=self.target)
+        self.assertEqual(merge.previous_activity_values, {"name": "Renamed"})
 
     def test_an_unchanged_pair_merges_as_before(self):
         with patch.object(rebuild_lock, "acquire"):

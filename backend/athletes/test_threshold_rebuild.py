@@ -659,6 +659,20 @@ class AthleteRebuildLockTests(TransactionTestCase):
             cursor.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", [key])
         self._release()
 
+    def test_a_failed_inner_unlock_leaves_no_outer_lock_counted_as_held(self):
+        """Closing the connection after a failed unlock ends the outer session lock too, so it
+        mustn't still be counted - or acquire() outside a transaction would skip a lock that's gone."""
+        other_athlete = User.objects.create_user(email="rebuild-lock-nested-fail@example.cc", password="x", name="O")
+        failing_unlock = patch.object(rebuild_lock, "_key", side_effect=RuntimeError("unlock failed"))
+        with rebuild_lock.session_lock(other_athlete.id):
+            with rebuild_lock.session_lock(other_athlete.id):
+                failing_unlock.start()
+            failing_unlock.stop()
+            self.assertEqual(rebuild_lock._session_held(), {})
+            with self.assertRaises(RuntimeError):
+                rebuild_lock.acquire(other_athlete.id)
+        self._release()
+
     def test_nested_session_locks_for_one_athlete_keep_the_outer_one_held(self):
         """Issue #648 review: Postgres session locks stack, so the inner block's exit must leave
         the outer one's bookkeeping alone - or the outer block's own acquire() would raise."""

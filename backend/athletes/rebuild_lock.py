@@ -71,6 +71,11 @@ def _release_session_lock(athlete_id: str) -> None:
             cursor.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", [_key(athlete_id)])
     except Exception:
         logger.exception("Could not release the rebuild lock for athlete %s; closing the connection", athlete_id)
+        # Closing ends every session lock this connection held, outer levels and other athletes'
+        # included - so none may still be counted as held. The count lives on Django's connection
+        # wrapper, which outlives close(); left in place, an outer session_lock would look held, and
+        # acquire() outside a transaction would skip taking a lock that is gone.
+        held.clear()
         try:
             connection.close()
         except Exception:
