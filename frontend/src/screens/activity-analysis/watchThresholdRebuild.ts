@@ -74,7 +74,7 @@ export async function watchThresholdRebuild(
   let failingSince: number | null = null;
   let failures = 0;
   for (;;) {
-    let delay = REBUILD_POLL_MS;
+    let delay: number;
     try {
       const { job, retryAfterSeconds } = await getThresholdRebuildJob(athleteId, jobId);
       failingSince = null;
