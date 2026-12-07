@@ -7,6 +7,7 @@ import com.cadence.api.athletes.ThresholdHistoryCalculator.Candidate;
 import com.cadence.api.athletes.ThresholdHistoryCalculator.ThresholdHistoryEntry;
 import com.cadence.api.athletes.dto.ThresholdHistoryEntryResponse;
 import com.cadence.api.athletes.dto.ThresholdSummaryEntry;
+import com.cadence.api.common.AthleteRebuildLock;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.ValidationException;
 import com.cadence.api.users.User;
@@ -67,9 +68,13 @@ public class ThresholdHistoryService {
 	private final TssRecomputeService tssRecomputeService;
 	private final ThresholdDecayRecomputeService decayRecomputeService;
 
+	private final AthleteRebuildLock rebuildLock;
+
 	public ThresholdHistoryService(ThresholdHistoryRepository thresholdHistoryRepository,
 			ThresholdHistoryCalculator calculator, ActivityRepository activityRepository, UserRepository userRepository,
-			TssRecomputeService tssRecomputeService, ThresholdDecayRecomputeService decayRecomputeService) {
+			TssRecomputeService tssRecomputeService, ThresholdDecayRecomputeService decayRecomputeService,
+			AthleteRebuildLock rebuildLock) {
+		this.rebuildLock = rebuildLock;
 		this.thresholdHistoryRepository = thresholdHistoryRepository;
 		this.calculator = calculator;
 		this.activityRepository = activityRepository;
@@ -126,6 +131,9 @@ public class ThresholdHistoryService {
 	@Transactional
 	public void recomputeForActivity(Activity activity) {
 		User athlete = activity.getAthlete();
+		// Issue #648: every ledger writer takes the athlete's rebuild lock, so it can't interleave with
+		// a background rebuild's delete-then-rewrite.
+		rebuildLock.acquire(athlete.getId());
 		LocalDate asOf = dateOf(activity);
 		for (ThresholdField field : ThresholdField.values()) {
 			if (fieldAppliesTo(field, activity)) {
@@ -154,6 +162,7 @@ public class ThresholdHistoryService {
 	 * row) - see ThresholdDecayRecomputeService.resimulateSuffix. */
 	@Transactional
 	public boolean refreshField(User athlete, ThresholdField field) {
+		rebuildLock.acquire(athlete.getId());
 		if (athlete.isThresholdDecayEnabled()) {
 			return decayRecomputeService.resimulateSuffix(athlete, field, LocalDate.now()).changed();
 		}
@@ -206,6 +215,9 @@ public class ThresholdHistoryService {
 	@Transactional
 	public ManualEditResult recordManualValue(User athlete, ThresholdField field, Integer valueNumeric, String valuePace,
 			User setBy, LocalDate effectiveFrom, boolean rerateActivities, boolean preview) {
+		if (!preview) {
+			rebuildLock.acquire(athlete.getId());
+		}
 		Double implied = field == ThresholdField.THRESHOLD_PACE
 				? mmssToSeconds(valuePace)
 				: (valueNumeric != null ? valueNumeric.doubleValue() : null);
@@ -529,6 +541,7 @@ public class ThresholdHistoryService {
 	 * count (measured rows written, not the ledger's total size). */
 	@Transactional
 	public int rebuildHistory(User athlete, ThresholdField field, BiConsumer<Integer, Integer> onProgress) {
+		rebuildLock.acquire(athlete.getId());
 		if (athlete.isThresholdDecayEnabled()) {
 			// Decay-enabled: delegates to ThresholdDecayRecomputeService.resimulateSuffix from
 			// the athlete's first activity of this field's sport, or an earlier surviving manual
@@ -607,6 +620,7 @@ public class ThresholdHistoryService {
 	 * decay-enabled athlete, whose resimulation reports no per-row count - same as rebuildHistory). */
 	@Transactional
 	public int rebuildHistoryFrom(User athlete, ThresholdField field, LocalDate fromDate, BiConsumer<Integer, Integer> onProgress) {
+		rebuildLock.acquire(athlete.getId());
 		if (athlete.isThresholdDecayEnabled()) {
 			// Same delegation as rebuildHistory's decay branch, but from the given date rather
 			// than a cold start - resimulateSuffix's own seed lookups find the pre-fromDate

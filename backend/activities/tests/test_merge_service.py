@@ -222,7 +222,11 @@ class MergeServiceTests(TestCase):
         self._add_records(target, 10, power=100)
         self._add_records(source, 10, power=250)
 
-        with patch("activities.merge_service.recompute_after_merge") as cascade:
+        # The REST default queues the rebuild as a ThresholdRebuildJob - scoped the same way.
+        # A real id: the response serialises it, and a bare MagicMock's attributes never bottom
+        # out - the JSON encoder grows it until the process is OOM-killed.
+        with patch("activities.merge_service.queue_threshold_rebuild") as queue:
+            queue.return_value.id = "trb_test"
             response = _bearer_client(self.athlete).post(
                 f"/v1/activities/{target.id}/merge",
                 {"source_id": source.id, "fields": ["power"], "null_policy": "keep_original", "offset_seconds": 0},
@@ -230,7 +234,9 @@ class MergeServiceTests(TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        cascade.assert_called_once_with(target.id, ["ftp"])
+        queue.assert_called_once()
+        self.assertEqual(queue.call_args.args[2], ["ftp"])
+        self.assertEqual(queue.call_args.args[3], self.start.date())
 
     def test_rejects_an_unrecognized_field(self):
         target = self._activity(self.athlete, name="Target")

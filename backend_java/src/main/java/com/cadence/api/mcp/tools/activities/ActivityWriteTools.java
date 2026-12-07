@@ -26,6 +26,7 @@ import com.cadence.api.activities.MergeCopyMode;
 import com.cadence.api.activities.MergeRule;
 import com.cadence.api.activities.MergeRuleService;
 import com.cadence.api.activities.Tag;
+import com.cadence.api.activities.ThresholdRebuildMode;
 import com.cadence.api.activities.TagMapper;
 import com.cadence.api.activities.TagService;
 import com.cadence.api.activities.dto.ActivityResponse;
@@ -203,7 +204,14 @@ public class ActivityWriteTools {
 			+ "it happened mid-effort, not a real stop) the same as a missing source sample, so it's "
 			+ "then subject to nulls like any other gap; 'keep' copies a dropout zero through "
 			+ "unchanged, the pre-#541 behavior. fieldCounts in the result gains a dropoutsNulled "
-			+ "count per field, always 0 outside power.",
+			+ "count per field, always 0 outside power. thresholdRebuild controls the athlete-wide "
+			+ "threshold-history/TSS rebuild a real merge needs (it re-reads every later activity, so "
+			+ "on an old activity it takes minutes): 'queue' (default) runs it in the background "
+			+ "after the merge is saved - the result's thresholdRebuildJobId is then set, and "
+			+ "get_threshold_rebuild_job reports its progress; 'skip' leaves it for the athlete to "
+			+ "run later. The result's thresholdRebuild says which happened: queued, skipped, or "
+			+ "not_needed (nothing merged can define a threshold). thresholdRebuildActivityCount "
+			+ "(also set on a preview) is how many activities the rebuild re-rates.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false))
 	public ActivityMergeService.MergeResult mergeActivities(
@@ -225,7 +233,9 @@ public class ActivityWriteTools {
 			@McpToolParam(description = "Only meaningful with copyMode=attach and fields=[heartrate]/[cadence] - "
 					+ "see the tool description", required = false) String sourceKind,
 			@McpToolParam(description = "'as_null' (default) or 'keep' - see the tool description",
-					required = false) String zeros) {
+					required = false) String zeros,
+			@McpToolParam(description = "'queue' (default) or 'skip' - see the tool description",
+					required = false) String thresholdRebuild) {
 		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
 		Activity target = activityService.getActivity(targetId);
 		accessGuard.requireWrite(target.getAthlete().getId());
@@ -233,7 +243,19 @@ public class ActivityWriteTools {
 		accessGuard.requireWrite(source.getAthlete().getId());
 		return activityMergeOrchestrator.merge(targetId, sourceId, fields, parseNullPolicy(nulls),
 				offsetSeconds, Boolean.TRUE.equals(hideSource), preview == null || preview,
-				parseCopyMode(copyMode), sourceKind, parseZeroPolicy(zeros));
+				parseCopyMode(copyMode), sourceKind, parseZeroPolicy(zeros), parseThresholdRebuild(thresholdRebuild));
+	}
+
+	private static ThresholdRebuildMode parseThresholdRebuild(String value) {
+		if (value == null) {
+			return ThresholdRebuildMode.QUEUE;
+		}
+		try {
+			return ThresholdRebuildMode.fromWireValue(value);
+		}
+		catch (IllegalArgumentException e) {
+			throw new ValidationException("thresholdRebuild must be 'queue' or 'skip'.", "thresholdRebuild");
+		}
 	}
 
 	@McpTool(name = "unmerge_activity", description = "Issue #501: reverses one of activityId's "

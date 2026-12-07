@@ -206,3 +206,14 @@ def apply_threshold_decay() -> None:
                 resimulate_suffix(athlete, field, today)
             except Exception:
                 logger.exception("Threshold decay daily job failed for athlete %s field %s", athlete.pk, field)
+
+
+# acks_late + reject_on_worker_lost: a worker killed mid-rebuild (its transaction rolls back) gets
+# the task redelivered instead of leaving the job processing forever - run_job re-runs a job that
+# isn't finished, and a duplicate delivery waits for the rebuild lock and then finds it ready.
+@shared_task(max_retries=0, acks_late=True, reject_on_worker_lost=True)  # type: ignore[untyped-decorator]
+def run_threshold_rebuild(job_id: str) -> None:
+    """See athletes/threshold_rebuild.py."""
+    from .threshold_rebuild import run_job
+
+    run_job(job_id)

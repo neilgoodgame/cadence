@@ -510,7 +510,13 @@ public class ActivityService {
 	 * field's ledger (duplicate-sourced best efforts are no longer, or newly are, eligible
 	 * candidates), then re-rate TSS/intensity against the rebuilt ledger. The fitness trend reads
 	 * Activity.tss live and already excludes duplicates, so there's no separate series to
-	 * rebuild. Public rather than package-visible since uploads.batch is a different package. */
+	 * rebuild. Public rather than package-visible since uploads.batch is a different package.
+	 *
+	 * <p>{@code @Transactional} on every overload, joining the caller's transaction if there is
+	 * one: the athlete's rebuild lock ({@code AthleteRebuildLock}) is held until the transaction
+	 * ends, so without one it would be released between the ledger and TSS phases. As Django's
+	 * {@code @transaction.atomic} on recompute_after_duplicate_change. */
+	@Transactional
 	public void recomputeAfterDuplicateChange(User athlete) {
 		recomputeAfterDuplicateChange(athlete, java.util.EnumSet.allOf(ThresholdField.class));
 	}
@@ -519,6 +525,7 @@ public class ActivityService {
 	 * fields}, and skips the TSS re-rate entirely when that's empty (nothing in the ledger can
 	 * have changed, so there's nothing to re-rate against). The ingest-time auto-mark path uses
 	 * this so a duplicate that never defined a threshold costs nothing. */
+	@Transactional
 	public void recomputeAfterDuplicateChange(User athlete, java.util.Set<ThresholdField> fields) {
 		recomputeAfterDuplicateChange(athlete, fields, null);
 	}
@@ -530,25 +537,59 @@ public class ActivityService {
 	 * behaviour - use it only when no changed activity's date is known. Callers that change
 	 * several activities (a batch, a setPrimary's re-pointed siblings) pass the MINIMUM of
 	 * their dates and rebuild once. */
+	@Transactional
 	public void recomputeAfterDuplicateChange(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate) {
+		recomputeAfterDuplicateChange(athlete, fields, fromDate, RebuildProgress.NONE);
+	}
+
+	/** Progress for {@link #recomputeAfterDuplicateChange(User, java.util.Set, LocalDate,
+	 * RebuildProgress)}: {@code phase} is a {@link ThresholdField} wire value while that field's
+	 * ledger rebuilds, then {@code "tss"} for the re-rate. */
+	@FunctionalInterface
+	public interface RebuildProgress {
+		RebuildProgress NONE = (phase, current, total) -> { };
+
+		void report(String phase, int current, int total);
+	}
+
+	/** As {@link #recomputeAfterDuplicateChange(User, java.util.Set, LocalDate)}, reporting
+	 * progress - {@code ThresholdRebuildJobService} runs the post-merge cascade through here. */
+	@Transactional
+	public void recomputeAfterDuplicateChange(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate,
+			RebuildProgress progress) {
 		if (fields.isEmpty()) {
 			return;
 		}
-		for (ThresholdField field : ThresholdField.values()) {
-			if (fields.contains(field)) {
-				if (fromDate == null) {
-					thresholdHistoryService.rebuildHistory(athlete, field, (current, total) -> { });
-				}
-				else {
-					thresholdHistoryService.rebuildHistoryFrom(athlete, field, fromDate, (current, total) -> { });
-				}
-			}
-		}
+		rebuildLedgers(athlete, fields, fromDate, progress);
 		if (fromDate == null) {
 			tssRecomputeService.recomputeForAthlete(athlete);
 		}
 		else {
-			tssRecomputeService.recomputeForAthleteFrom(athlete, fromDate.atStartOfDay(ZoneOffset.UTC).toInstant());
+			tssRecomputeService.recomputeForAthleteFromWithProgress(athlete,
+					fromDate.atStartOfDay(ZoneOffset.UTC).toInstant(),
+					(current, total) -> progress.report("tss", current, total));
+		}
+	}
+
+	/** The ledger half of {@link #recomputeAfterDuplicateChange(User, java.util.Set, LocalDate,
+	 * RebuildProgress)} on its own: rebuilds each of {@code fields}' ledgers (from {@code fromDate},
+	 * or all of it when null), without the TSS re-rate. ThresholdRebuildJobService commits this,
+	 * then re-rates TSS in short batches of its own (issue #648). */
+	@Transactional
+	public void rebuildLedgers(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate,
+			RebuildProgress progress) {
+		for (ThresholdField field : ThresholdField.values()) {
+			if (fields.contains(field)) {
+				String phase = field.wireValue();
+				if (fromDate == null) {
+					thresholdHistoryService.rebuildHistory(athlete, field,
+							(current, total) -> progress.report(phase, current, total));
+				}
+				else {
+					thresholdHistoryService.rebuildHistoryFrom(athlete, field, fromDate,
+							(current, total) -> progress.report(phase, current, total));
+				}
+			}
 		}
 	}
 

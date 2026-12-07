@@ -19,6 +19,7 @@ import type {
   ThresholdFieldName,
   ThresholdHistoryPoint,
   ThresholdHistoryResponse,
+  ThresholdRebuildJob,
   ThresholdSuggestion,
   ThresholdsSummary,
   Zone,
@@ -290,6 +291,18 @@ export async function* recomputeStatsStream(athleteId: string): AsyncGenerator<R
   }
 }
 
+/** The threshold-history/TSS rebuild a merge queued (MergeResult.threshold_rebuild_job_id), plus
+ * the server's Retry-After (seconds; sent while the job is unfinished). */
+export async function getThresholdRebuildJob(
+  athleteId: string,
+  jobId: string,
+): Promise<{ job: ThresholdRebuildJob; retryAfterSeconds: number | null }> {
+  const { data, retryAfterSeconds } = await apiFetchWithHeaders<ThresholdRebuildJob>(
+    `/v1/athletes/${athleteId}/threshold-rebuild-jobs/${jobId}`,
+  );
+  return { job: data, retryAfterSeconds };
+}
+
 export function trimBestEfforts(athleteId: string): Promise<void> {
   return apiFetch(`/v1/athletes/${athleteId}/best-efforts/trim`, { method: "POST" });
 }
@@ -336,6 +349,15 @@ export async function* recomputeThresholdHistoryStream(
     // progress events, since one item's real processing time has no upper bound (see
     // SseHeartbeat.java's Javadoc for the incident this fixes).
     if (event === "heartbeat") continue;
+    if (event === "error") {
+      // Another rebuild took the athlete's lock between the server's up-front check and the
+      // stream starting (that check returns a 409 the usual way).
+      let message = "The rebuild couldn't start. Try again.";
+      try {
+        message = JSON.parse(data).message ?? message;
+      } catch { /* keep the default */ }
+      throw new Error(message);
+    }
     try {
       const parsed = JSON.parse(data);
       if (event === "done") yield { type: "done", total: parsed.total ?? 0 };

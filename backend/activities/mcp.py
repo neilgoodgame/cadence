@@ -11,7 +11,7 @@ inherited scope/ownership helpers are underscore-prefixed instead.
 
 import base64
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from django.db.models import Exists, F, Min, OuterRef, Q
 from django.db.models.functions import Mod
@@ -187,6 +187,15 @@ def _parse_zero_policy(value: str | None) -> ZeroPolicy:
     if value not in ("keep", "as_null"):
         raise ValidationError({"zeros": "zeros must be 'keep' or 'as_null'."})
     return value
+
+
+def _parse_threshold_rebuild(value: str | None) -> Literal["queue", "skip"]:
+    """merge_activities' `threshold_rebuild` param - defaults to queue, the REST default."""
+    if value is None:
+        return "queue"
+    if value not in ("queue", "skip"):
+        raise ValidationError({"threshold_rebuild": "threshold_rebuild must be 'queue' or 'skip'."})
+    return value  # type: ignore[return-value]
 
 
 def _merge_record_summary(merge: Merge) -> dict[str, Any]:
@@ -635,6 +644,7 @@ class ActivityMCPTools(ScopedMCPToolset):
         copy_mode: str | None = None,
         source_kind: str | None = None,
         zeros: str | None = None,
+        threshold_rebuild: str | None = None,
     ) -> MergeResult:
         """Issue #501: copies fields from source_id into target_id - the target's timeline is
         authoritative, no stream rows are created or deleted. Resolves offset_seconds
@@ -664,7 +674,14 @@ class ActivityMCPTools(ScopedMCPToolset):
         happened mid-effort, not a real stop) the same as a missing source sample, so it's then
         subject to `nulls` like any other gap; "keep" copies a dropout zero through unchanged,
         the pre-#541 behavior. field_counts in the result gains a dropouts_nulled count per
-        field, always 0 outside power."""
+        field, always 0 outside power. threshold_rebuild controls the athlete-wide
+        threshold-history/TSS rebuild a real merge needs (it re-reads every later activity, so on
+        an old activity it takes minutes): "queue" (default) runs it in the background after the
+        merge is saved - the result's threshold_rebuild_job_id is then set, and
+        get_threshold_rebuild_job reports its progress; "skip" leaves it for the athlete to run
+        later. The result's threshold_rebuild says which happened: queued, skipped, or not_needed
+        (nothing merged can define a threshold). threshold_rebuild_activity_count (also set on a
+        preview) is how many activities the rebuild re-rates."""
         self._require_scope(ACTIVITIES_WRITE)
         target = get_object_or_404(Activity, pk=target_id)
         self._require_write(target.athlete_id)
@@ -681,6 +698,7 @@ class ActivityMCPTools(ScopedMCPToolset):
             copy_mode=_parse_copy_mode(copy_mode),
             source_kind=source_kind,
             zero_policy=_parse_zero_policy(zeros),
+            threshold_rebuild=_parse_threshold_rebuild(threshold_rebuild),
         )
 
     def unmerge_activity(self, activity_id: str, merge_id: str | None = None) -> dict[str, Any]:

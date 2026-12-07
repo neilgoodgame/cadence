@@ -77,8 +77,10 @@ public class ActivitySourceService {
 		this.zoneService = zoneService;
 	}
 
+	/** {@code wouldBecomePrimary}: whether the attach auto-swaps the primary stream - set on a
+	 * preview too, where {@code becamePrimary} is always false because nothing was attached. */
 	public record AttachResult(String sourceId, int offsetSeconds, Double alignmentScore, boolean becamePrimary,
-			int copied, int nulled, String demotedSourceId, int dropoutsNulled) {
+			int copied, int nulled, String demotedSourceId, int dropoutsNulled, boolean wouldBecomePrimary) {
 	}
 
 	/** Zwift (trainer power, read after drivetrain losses) vs everything else (treated as
@@ -156,6 +158,15 @@ public class ActivitySourceService {
 	@Transactional
 	public AttachResult attachStream(String targetId, String sourceId, String field, Integer offsetSecondsOverride,
 			boolean preview, String sourceKind, ActivityMergeApplyService.ZeroPolicy zeroPolicy) {
+		return attachStream(targetId, sourceId, field, offsetSecondsOverride, preview, sourceKind, zeroPolicy, true);
+	}
+
+	/** {@code runCascade=false} skips the athlete-wide threshold-ledger/TSS rebuild after an
+	 * auto-swap (the target's own stats are still re-derived): {@code ActivityMergeService}
+	 * queues or skips it itself, per the merge's {@link ThresholdRebuildMode}. */
+	@Transactional
+	public AttachResult attachStream(String targetId, String sourceId, String field, Integer offsetSecondsOverride,
+			boolean preview, String sourceKind, ActivityMergeApplyService.ZeroPolicy zeroPolicy, boolean runCascade) {
 		validateField(field);
 		validateSourceKind(field, sourceKind);
 		Activity target = activityRepository.findById(targetId)
@@ -241,7 +252,9 @@ public class ActivitySourceService {
 		}
 
 		if (preview) {
-			return new AttachResult(null, offsetSeconds, alignmentScore, false, copied, nulled, null, dropoutsNulled);
+			boolean wouldBecomePrimary = shouldAutoSwapOnAttach(field, sourceKind, source, target, target.getAthlete());
+			return new AttachResult(null, offsetSeconds, alignmentScore, false, copied, nulled, null, dropoutsNulled,
+					wouldBecomePrimary);
 		}
 
 		ActivitySource activitySource = new ActivitySource();
@@ -271,12 +284,17 @@ public class ActivitySourceService {
 			// Merge row ActivityMergeService#runAttach is about to create - see
 			// AttachResult.demotedSourceId's own Javadoc.
 			demotedSourceId = swapPrimaryStream(targetId, field, activitySource.getId());
-			postProcessingService.recomputeAfterMerge(targetId);
+			if (runCascade) {
+				postProcessingService.recomputeAfterMerge(targetId);
+			}
+			else {
+				postProcessingService.recomputeAfterMergeWithoutCascade(targetId);
+			}
 			becamePrimary = true;
 		}
 
 		return new AttachResult(activitySource.getId(), offsetSeconds, alignmentScore, becamePrimary, copied, nulled,
-				demotedSourceId, dropoutsNulled);
+				demotedSourceId, dropoutsNulled, becamePrimary);
 	}
 
 	private static boolean shouldAutoSwapOnAttach(String field, String sourceKind, Activity source, Activity target,

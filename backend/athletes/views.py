@@ -19,16 +19,24 @@ from activities.models import Activity, ActivityDurability, BestEffort
 from activities.serializers import BestEffortSerializer
 from core.auth_context import get_effective_athlete_id
 from core.derived import DEFAULT_FITNESS_WINDOW_DAYS, compute_fitness_series
+from core.exceptions import ConflictError
 from core.permissions import user_may_read, user_may_write
 
-from . import threshold_exclusions, threshold_suggestions
+from . import rebuild_lock, threshold_exclusions, threshold_suggestions
 from .decay_load import load_by_day_for_athlete
-from .models import BestEffortRecomputeJob, RunningPowerSourceRecomputeJob, ThresholdHistory, ZoneSet
+from .models import (
+    BestEffortRecomputeJob,
+    RunningPowerSourceRecomputeJob,
+    ThresholdHistory,
+    ThresholdRebuildJob,
+    ZoneSet,
+)
 from .serializers import (
     AthleteUpdateSerializer,
     BestEffortRecomputeJobSerializer,
     FitnessPointSerializer,
     RunningPowerSourceRecomputeJobSerializer,
+    ThresholdRebuildJobSerializer,
     ZoneSetReplaceSerializer,
     ZoneSetSerializer,
 )
@@ -966,9 +974,19 @@ def _recompute_threshold_history_stream(athlete: User, field: str) -> Iterator[s
     # but still request-controlled string out of the response body entirely (CodeQL flags the
     # dataflow from request.query_params through here as a reflected-XSS pattern even though
     # _validate_threshold_field's whitelist check already makes it safe).
+    # Outside a transaction, rebuild_history_stream's own transaction-scoped lock can't hold, so
+    # this holds the session lock instead - taken, used and released here, on this one thread's
+    # connection, since a session lock belongs to the connection that took it. The view has
+    # already checked the lock was free (a 409 otherwise); losing a race for it since then is an
+    # error event rather than a silent wait.
     total = 0
-    for current, total in rebuild_history_stream(athlete, field):
-        yield f"data: {json.dumps({'current': current, 'total': total})}\n\n"
+    try:
+        with rebuild_lock.session_lock(athlete.id, background=False):
+            for current, total in rebuild_history_stream(athlete, field):
+                yield f"data: {json.dumps({'current': current, 'total': total})}\n\n"
+    except ConflictError:
+        yield f"event: error\ndata: {json.dumps({'message': rebuild_lock.BUSY_MESSAGE})}\n\n"
+        return
     threshold_suggestions.invalidate(athlete.id)
     yield f"event: done\ndata: {json.dumps({'total': total})}\n\n"
 
@@ -987,6 +1005,10 @@ class RecomputeThresholdHistoryView(APIView):
         athlete = get_object_or_404(User, pk=id)
         field = _validate_threshold_field(request.query_params.get("field"))
 
+        # Before the response starts, with a request's short wait: a rebuild already running for
+        # this athlete (a merge's background job, say) is a 409 now, as in backend_java, rather
+        # than a stream that waits silently for minutes and is cut off by CloudFront's timeout.
+        rebuild_lock.wait_until_free(athlete.id)
         response = StreamingHttpResponse(
             _recompute_threshold_history_stream(athlete, field), content_type="text/event-stream"
         )
@@ -1039,6 +1061,23 @@ class BestEffortRecomputeJobDetailView(APIView):
         response = Response(BestEffortRecomputeJobSerializer(job).data)
         if job.status in ("queued", "processing"):
             response["Retry-After"] = "5"
+        return response
+
+
+class ThresholdRebuildJobDetailView(APIView):
+    """Progress of a ThresholdRebuildJob - what the merge dialog polls when the athlete chooses
+    to wait for the rebuild. Retry-After (seconds) while the job is unfinished. Mirrors
+    backend_java's ThresholdRebuildJobController."""
+
+    def get(self, request: Request, id: str, job_id: str) -> Response:
+        # Access first, as Java does: looking the job up first would answer 404 or 403 depending
+        # on whether the id exists, telling a caller without access which job ids are real.
+        _require_read(request, id)
+        job = get_object_or_404(ThresholdRebuildJob, pk=job_id, athlete_id=id)
+
+        response = Response(ThresholdRebuildJobSerializer(job).data)
+        if job.status in ("queued", "processing"):
+            response["Retry-After"] = "2"
         return response
 
 

@@ -55,9 +55,19 @@ public class ActivityMergeOrchestrator {
 	public ActivityMergeService.MergeResult merge(String targetId, String sourceId, List<String> fields,
 			NullPolicy nullPolicy, Integer offsetSecondsOverride, boolean hideSource, boolean preview,
 			MergeCopyMode copyMode, String sourceKind, ActivityMergeApplyService.ZeroPolicy zeroPolicy) {
+		return merge(targetId, sourceId, fields, nullPolicy, offsetSecondsOverride, hideSource, preview, copyMode,
+				sourceKind, zeroPolicy, ThresholdRebuildMode.INLINE);
+	}
+
+	/** {@code thresholdRebuild}: see {@link ThresholdRebuildMode} - the shorter overloads keep
+	 * ingest-time auto-merge on {@code INLINE}. */
+	public ActivityMergeService.MergeResult merge(String targetId, String sourceId, List<String> fields,
+			NullPolicy nullPolicy, Integer offsetSecondsOverride, boolean hideSource, boolean preview,
+			MergeCopyMode copyMode, String sourceKind, ActivityMergeApplyService.ZeroPolicy zeroPolicy,
+			ThresholdRebuildMode thresholdRebuild) {
 		try {
 			return mergeService.runMerge(targetId, sourceId, fields, nullPolicy, offsetSecondsOverride, hideSource,
-					preview, copyMode, sourceKind, zeroPolicy);
+					preview, copyMode, sourceKind, zeroPolicy, thresholdRebuild);
 		}
 		catch (MergePreviewRollbackSignal signal) {
 			return signal.result();

@@ -18,6 +18,7 @@ from django.db import transaction
 from accounts.models import User
 from activities.models import Activity
 
+from . import rebuild_lock
 from .decay_load import load_by_day_for_athlete
 from .models import ThresholdHistory
 from .threshold_decay import DecayCandidate, DecaySettings, Step, simulate
@@ -297,6 +298,9 @@ def resimulate_suffix(
     settings = _decay_settings_for(athlete)
 
     with transaction.atomic():
+        if not preview:
+            # Issue #648: a ledger writer like any other - see athletes/rebuild_lock.py.
+            rebuild_lock.acquire(athlete.id)
         User.objects.select_for_update().get(pk=athlete.id)
 
         # Baseline: the same range simulated without the new entry (see step_qualification_diff

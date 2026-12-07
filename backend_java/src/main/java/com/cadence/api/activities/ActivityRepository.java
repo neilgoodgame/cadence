@@ -120,10 +120,50 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	// recomputeAfterDuplicateChange's from-date variant (issue #545) - same multisport/duplicate
 	// exclusion as findRecomputeCandidates above, scoped to activities on/after the earliest
 	// changed activity's date: a duplicate-status change can only alter the ledger (and thus any
-	// rating) from that date onward, so earlier activities keep their stored TSS/intensity.
+	// rating) from that date onward, so earlier activities keep their stored TSS/intensity. Also
+	// leaves out multisport/transition containers (issue #648): their TSS is the sum of their legs'
+	// (PostProcessNewActivityTasklet), which rating their own mixed-sport stream would overwrite.
+	// Exactly the set countRecomputeCandidatesAfter counts, so the merge preview's "N activities
+	// affected" is the job's progress total. Django's _tss_candidates_from selects the same set.
 	@Query("select a from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
-			+ "and a.parentActivity is null and a.primaryActivity is null")
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
+			+ "com.cadence.api.common.domain.Sport.TRANSITION)")
 	List<Activity> findRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
+
+	// findRecomputeCandidatesAfter's ids only - ThresholdRebuildJobService re-rates them in
+	// batches (issue #648). The same criteria; keep the two in step.
+	@Query("select a.id from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
+			+ "com.cadence.api.common.domain.Sport.TRANSITION) order by a.startDate")
+	List<String> findRecomputeCandidateIdsAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
+
+	// One batch of those ids, the criteria applied again - an activity hidden as a duplicate since
+	// the ids were read drops out rather than being re-rated. The same criteria; keep them in step.
+	@Query("select a from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
+			+ "com.cadence.api.common.domain.Sport.TRANSITION) and a.id in :ids order by a.startDate")
+	List<Activity> findRecomputeCandidatesAfterIn(@Param("athleteId") String athleteId, @Param("start") Instant start,
+			@Param("ids") java.util.Collection<String> ids);
+
+	// The merge preview's "N activities affected" count (issue #648), without loading anything:
+	// the set findRecomputeCandidatesAfter returns.
+	@Query("select count(a) from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
+			+ "com.cadence.api.common.domain.Sport.TRANSITION)")
+	long countRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
+
+	// As countRecomputeCandidatesAfter, leaving one activity out - the merge preview's count with
+	// the source hidden (issue #648). The same criteria, so the two counts can't drift apart.
+	@Query("select count(a) from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
+			+ "com.cadence.api.common.domain.Sport.TRANSITION) and a.id <> :excludedId")
+	long countRecomputeCandidatesAfterExcluding(@Param("athleteId") String athleteId, @Param("start") Instant start,
+			@Param("excludedId") String excludedId);
 
 	// As findRecomputeCandidatesAfter, one sport only (issue #616): a threshold exclusion changes
 	// one field's ledger, which only that field's sport is rated against.

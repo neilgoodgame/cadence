@@ -30,7 +30,12 @@ import org.testcontainers.containers.PostgreSQLContainer;
  */
 @Tag("integration")
 // Throwaway AES-256 key (base64 of 32 ASCII bytes) so Garmin key storage is enabled under test.
-@SpringBootTest(properties = "cadence.garmin.encryption-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
+// Threshold rebuild jobs run on the committing thread, so a test sees a queued rebuild's effects
+// as soon as the call that queued it returns (ThresholdRebuildJobService's Javadoc); tests of
+// the background path itself construct the service with inline=false.
+@SpringBootTest(properties = {
+		"cadence.garmin.encryption-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+		"cadence.threshold-rebuild-jobs.inline=true" })
 public abstract class IntegrationTest {
 
 	@ServiceConnection

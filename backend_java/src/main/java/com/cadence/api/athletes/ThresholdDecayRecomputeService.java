@@ -51,7 +51,9 @@ public class ThresholdDecayRecomputeService {
 
 	public ThresholdDecayRecomputeService(ThresholdHistoryRepository thresholdHistoryRepository,
 			ThresholdHistoryCalculator calculator, ActivityRepository activityRepository, RecordRepository recordRepository,
-			UserRepository userRepository, DecayLoadService decayLoadService, TssRecomputeService tssRecomputeService) {
+			UserRepository userRepository, DecayLoadService decayLoadService, TssRecomputeService tssRecomputeService,
+			com.cadence.api.common.AthleteRebuildLock rebuildLock) {
+		this.rebuildLock = rebuildLock;
 		this.thresholdHistoryRepository = thresholdHistoryRepository;
 		this.calculator = calculator;
 		this.activityRepository = activityRepository;
@@ -60,6 +62,8 @@ public class ThresholdDecayRecomputeService {
 		this.decayLoadService = decayLoadService;
 		this.tssRecomputeService = tssRecomputeService;
 	}
+
+	private final com.cadence.api.common.AthleteRebuildLock rebuildLock;
 
 	private static Sport sportFor(ThresholdField field) {
 		return field == ThresholdField.FTP ? Sport.BIKE : Sport.RUN;
@@ -256,6 +260,10 @@ public class ThresholdDecayRecomputeService {
 	public ResimulateResult resimulateSuffix(User athlete, ThresholdField field, LocalDate fromDate, LocalDate end,
 			ThresholdDecay.ManualEntry newManualEntry, User manualSetBy, boolean rerateActivities, boolean preview,
 			boolean collectQualificationDiff) {
+		if (!preview) {
+			// Issue #648: a ledger writer like any other - see AthleteRebuildLock.
+			rebuildLock.acquire(athlete.getId());
+		}
 		userRepository.findWithLockById(athlete.getId());
 
 		ThresholdDecay.DecaySettings settings = decaySettingsFor(athlete);

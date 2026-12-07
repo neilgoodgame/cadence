@@ -20,7 +20,7 @@ from core.derived import DEFAULT_FITNESS_WINDOW_DAYS, compute_above_z2_fitness_s
 
 from . import threshold_exclusions
 from .decay_load import above_z2_load_for_activity
-from .models import ThresholdHistory
+from .models import ThresholdHistory, ThresholdRebuildJob
 from .threshold_decay_recompute import gather_preview_steps
 from .threshold_history import FIELD_SPORT, _excluded_activity_ids, _seconds_to_mmss, candidate_statuses
 from .views import (
@@ -139,6 +139,20 @@ class AthleteMCPTools(ScopedMCPToolset):
         self._require_read(athlete_id)
         athlete = get_object_or_404(User, pk=athlete_id)
         return _thresholds_summary(athlete)
+
+    def get_threshold_rebuild_job(self, job_id: str) -> dict[str, Any]:
+        """Progress of a background threshold-history/TSS rebuild, by the threshold_rebuild_job_id
+        merge_activities returned. status is queued, processing, ready (finished - thresholds and
+        TSS are up to date) or failed. While processing, phase is the step running (ftp,
+        critical_run_power, threshold_pace, then tss) and processed_items/total_items count
+        activities within that step."""
+        from .serializers import ThresholdRebuildJobSerializer
+
+        self._require_scope(ACTIVITIES_READ)
+        athlete_id = self._effective_athlete_id()
+        self._require_read(athlete_id)
+        job = get_object_or_404(ThresholdRebuildJob, pk=job_id, athlete_id=athlete_id)
+        return dict(ThresholdRebuildJobSerializer(job).data)
 
     def set_athlete_thresholds(
         self,

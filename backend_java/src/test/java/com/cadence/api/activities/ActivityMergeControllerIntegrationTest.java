@@ -43,6 +43,8 @@ class ActivityMergeControllerIntegrationTest extends IntegrationTest {
 	private UserRepository userRepository;
 	@Autowired
 	private AccessTokenService accessTokenService;
+	@Autowired
+	private com.cadence.api.athletes.ThresholdRebuildJobRepository jobRepository;
 
 	private User newAthlete(String email) {
 		User user = new User();
@@ -154,6 +156,140 @@ class ActivityMergeControllerIntegrationTest extends IntegrationTest {
 		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
 						.contentType(MediaType.APPLICATION_JSON).content(body))
 				.andExpect(status().isBadRequest());
+	}
+
+	/** Issue #648: the merge dialog's preview sends hide_source for its activity count. One that
+	 * can't apply (here: the source is already a duplicate of another activity) is ignored by the
+	 * preview rather than failing it; the merge itself still refuses it. */
+	@Test
+	void previewIgnoresAHideSourceThatCannotApplyButTheMergeStillRefusesIt() throws Exception {
+		User athlete = newAthlete("merge-controller-preview-hide@example.cc");
+		Activity target = newActivity(athlete, "Target");
+		Activity source = newActivity(athlete, "Source");
+		Activity elsewhere = newActivity(athlete, "Elsewhere");
+		source.setPrimaryActivity(elsewhere);
+		activityRepository.save(source);
+		String body = "{\"source_id\":\"" + source.getId() + "\",\"fields\":[\"name\"],"
+				+ "\"null_policy\":\"keep_original\",\"offset_seconds\":0,\"hide_source\":true";
+
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body + ",\"preview\":true}"))
+				.andExpect(status().isOk());
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body + "}"))
+				.andExpect(status().isBadRequest());
+	}
+
+	/** Issue #648: the count with the source hidden comes from the same query with the source left
+	 * out - so a source dated before the target, which isn't counted at all, takes nothing off. */
+	@Test
+	void hidingASourceDatedBeforeTheTargetLeavesTheCountUnchanged() throws Exception {
+		User athlete = newAthlete("merge-controller-hide-count-earlier@example.cc");
+		Activity target = newActivity(athlete, "Target");
+		Activity source = newActivity(athlete, "Earlier");
+		source.setStartDate(START.minus(java.time.Duration.ofDays(3)));
+		activityRepository.save(source);
+		String body = "{\"source_id\":\"" + source.getId() + "\",\"fields\":[\"name\"],"
+				+ "\"null_policy\":\"keep_original\",\"offset_seconds\":0,\"preview\":true}";
+
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.threshold_rebuild_activity_count").value(1))
+				.andExpect(jsonPath("$.threshold_rebuild_activity_count_hiding_source").value(1));
+	}
+
+	/** Issue #648: an attach preview attaches nothing, but still reports how many activities the
+	 * real attach's rebuild would re-rate when it would auto-swap the primary stream - and none when
+	 * it wouldn't (no swap, no rebuild). */
+	@Test
+	void attachPreviewCountsTheRebuildOnlyWhenTheAttachWouldSwapThePrimaryStream() throws Exception {
+		User athlete = newAthlete("merge-controller-attach-preview-count@example.cc");
+		athlete.setHrSource(HrSource.STRAP);
+		athlete = userRepository.save(athlete);
+		Activity target = newActivity(athlete, "Target");
+		Activity source = newActivity(athlete, "Source");
+		addHeartrateRecords(target, 10, 140);
+		addHeartrateRecords(source, 10, 150);
+		String body = "{\"source_id\":\"" + source.getId() + "\",\"fields\":[\"heartrate\"],"
+				+ "\"null_policy\":\"keep_original\",\"offset_seconds\":0,\"preview\":true,"
+				+ "\"copy_mode\":\"attach\",\"source_kind\":\"%s\"}";
+
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body.formatted("strap")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.merge_id").doesNotExist())
+				// The target and the (unhidden) source, both on the target's date.
+				.andExpect(jsonPath("$.threshold_rebuild_activity_count").value(2));
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body.formatted("wrist")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.threshold_rebuild_activity_count").doesNotExist());
+	}
+
+	private String attachHeartrate(User athlete, Activity target, Activity source, String sourceKind, boolean hide,
+			boolean preview) throws Exception {
+		String body = "{\"source_id\":\"" + source.getId() + "\",\"fields\":[\"heartrate\"],"
+				+ "\"null_policy\":\"keep_original\",\"offset_seconds\":0,\"preview\":" + preview + ","
+				+ "\"hide_source\":" + hide + ",\"copy_mode\":\"attach\",\"source_kind\":\"" + sourceKind + "\"}";
+		return mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge")
+						.header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isOk())
+				.andReturn().getResponse().getContentAsString();
+	}
+
+	private Activity[] heartratePair(User athlete) {
+		Activity target = newActivity(athlete, "Target");
+		Activity source = newActivity(athlete, "Source");
+		addHeartrateRecords(target, 10, 140);
+		addHeartrateRecords(source, 10, 150);
+		return new Activity[] {target, source};
+	}
+
+	/** Issue #648 review: an attach preview with hide_source reports the count with the source
+	 * hidden - with or without the swap - not the unhidden count. */
+	@Test
+	void attachPreviewWithHideSourceReportsTheCountWithTheSourceHidden() throws Exception {
+		User athlete = newAthlete("merge-controller-attach-preview-hide@example.cc");
+		athlete.setHrSource(HrSource.STRAP);
+		athlete = userRepository.save(athlete);
+		Activity[] pair = heartratePair(athlete);
+
+		String swapping = attachHeartrate(athlete, pair[0], pair[1], "strap", true, true);
+		String notSwapping = attachHeartrate(athlete, pair[0], pair[1], "wrist", true, true);
+
+		assertThat(com.jayway.jsonpath.JsonPath.<Integer>read(swapping, "$.threshold_rebuild_activity_count")).isEqualTo(1);
+		assertThat(com.jayway.jsonpath.JsonPath.<Integer>read(swapping, "$.threshold_rebuild_activity_count_hiding_source")).isEqualTo(1);
+		assertThat(com.jayway.jsonpath.JsonPath.<Integer>read(notSwapping, "$.threshold_rebuild_activity_count")).isEqualTo(1);
+	}
+
+	/** Issue #648 review (pre-existing): hiding the source takes its best efforts out of its sport's
+	 * ledger, so an attach that hides it rebuilds that sport even without a swap. */
+	@Test
+	void attachThatHidesTheSourceWithoutASwapStillQueuesItsSportsRebuild() throws Exception {
+		User athlete = newAthlete("merge-controller-attach-hide-no-swap@example.cc");
+		athlete.setHrSource(HrSource.STRAP);
+		athlete = userRepository.save(athlete);
+		Activity[] pair = heartratePair(athlete);
+
+		String hidden = attachHeartrate(athlete, pair[0], pair[1], "wrist", true, false);
+
+		assertThat(com.jayway.jsonpath.JsonPath.<String>read(hidden, "$.threshold_rebuild")).isEqualTo("queued");
+		String jobId = com.jayway.jsonpath.JsonPath.read(hidden, "$.threshold_rebuild_job_id");
+		assertThat(jobRepository.findById(jobId).orElseThrow().getFields()).containsExactly("ftp");
+	}
+
+	@Test
+	void attachWithoutASwapOrAHideNeedsNoRebuild() throws Exception {
+		User athlete = newAthlete("merge-controller-attach-no-rebuild@example.cc");
+		athlete.setHrSource(HrSource.STRAP);
+		athlete = userRepository.save(athlete);
+		Activity[] pair = heartratePair(athlete);
+
+		String plain = attachHeartrate(athlete, pair[0], pair[1], "wrist", false, false);
+
+		assertThat(com.jayway.jsonpath.JsonPath.<String>read(plain, "$.threshold_rebuild")).isEqualTo("not_needed");
 	}
 
 	@Test
