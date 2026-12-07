@@ -3,7 +3,17 @@ package com.cadence.api.common;
 import com.cadence.api.common.error.ConflictException;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Duration;
+import java.util.HashSet;
+import java.util.Set;
+import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.context.request.RequestContextHolder;
@@ -26,6 +36,12 @@ import org.springframework.web.context.request.RequestContextHolder;
  * minutes-long rebuild would just hit CloudFront's 120s timeout again, and the request may hold
  * row locks the rebuild needs. Background work (the job itself, upload batches, SSE recomputes)
  * waits up to {@link #BACKGROUND_WAIT}. Mirrors backend's athletes/rebuild_lock.py.
+ *
+ * <p>{@link #holdForThread} is the other form, for work that spans several transactions - the
+ * background ThresholdRebuildJob commits the ledger, then re-rates TSS in short batches, so it
+ * doesn't keep row locks for minutes (issue #648). It takes the same key as a session-level lock
+ * on a dedicated connection, held until the returned {@link Hold} is closed; {@link #acquire} on
+ * that thread is then a no-op for that athlete.
  */
 @Component
 public class AthleteRebuildLock {
@@ -37,8 +53,22 @@ public class AthleteRebuildLock {
 	public static final String BUSY_MESSAGE =
 			"A threshold and TSS rebuild is running for this athlete. Try again once it finishes.";
 
+	private static final Logger log = LoggerFactory.getLogger(AthleteRebuildLock.class);
+
+	/** Athletes whose lock the current thread holds through {@link #holdForThread}. */
+	private static final ThreadLocal<Set<String>> HELD_BY_THREAD = ThreadLocal.withInitial(HashSet::new);
+
 	@PersistenceContext
 	private EntityManager entityManager;
+
+	@Autowired
+	private DataSource dataSource;
+
+	/** An athlete's lock held by {@link #holdForThread} until closed. */
+	public interface Hold extends AutoCloseable {
+		@Override
+		void close();
+	}
 
 	/** Takes the athlete's rebuild lock for the rest of the current transaction, waiting as
 	 * described on the class. Throws {@link ConflictException} if it is still held by another
@@ -46,6 +76,9 @@ public class AthleteRebuildLock {
 	public void acquire(String athleteId) {
 		if (!TransactionSynchronizationManager.isActualTransactionActive()) {
 			throw new IllegalStateException("AthleteRebuildLock.acquire needs an active transaction.");
+		}
+		if (HELD_BY_THREAD.get().contains(athleteId)) {
+			return;
 		}
 		Duration wait = RequestContextHolder.getRequestAttributes() != null ? REQUEST_WAIT : BACKGROUND_WAIT;
 		long deadline = System.nanoTime() + wait.toNanos();
@@ -61,6 +94,104 @@ public class AthleteRebuildLock {
 				throw new ConflictException(BUSY_MESSAGE);
 			}
 		}
+	}
+
+	/** Takes the athlete's lock as a session-level lock on a connection of its own, waiting up to
+	 * {@link #BACKGROUND_WAIT} (it is only for background work), and holds it - across any number
+	 * of transactions on this thread - until the returned {@link Hold} is closed. Throws {@link
+	 * ConflictException} if it is still held elsewhere when the wait runs out. */
+	public Hold holdForThread(String athleteId) {
+		Connection connection;
+		try {
+			connection = dataSource.getConnection();
+		}
+		catch (SQLException e) {
+			throw new IllegalStateException("No connection for the rebuild lock.", e);
+		}
+		try {
+			long deadline = System.nanoTime() + BACKGROUND_WAIT.toNanos();
+			while (!trySessionLock(connection, athleteId)) {
+				if (System.nanoTime() >= deadline) {
+					throw new ConflictException(BUSY_MESSAGE);
+				}
+				Thread.sleep(POLL_MILLIS);
+			}
+		}
+		catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			closeQuietly(connection);
+			throw new ConflictException(BUSY_MESSAGE);
+		}
+		catch (RuntimeException | SQLException e) {
+			closeQuietly(connection);
+			if (e instanceof RuntimeException runtime) {
+				throw runtime;
+			}
+			throw new IllegalStateException("Could not take the rebuild lock.", e);
+		}
+		HELD_BY_THREAD.get().add(athleteId);
+		return () -> {
+			HELD_BY_THREAD.get().remove(athleteId);
+			try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtext(?))")) {
+				statement.setString(1, key(athleteId));
+				statement.execute();
+			}
+			catch (SQLException e) {
+				// Closing the connection below ends its session, which releases the lock anyway.
+				log.warn("Could not release athlete {}'s rebuild lock", athleteId, e);
+			}
+			finally {
+				closeQuietly(connection);
+			}
+		};
+	}
+
+	/** Waits, as a request does ({@link #REQUEST_WAIT}), until no other rebuild holds the
+	 * athlete's lock, without keeping it: takes it and lets go at once. For a streamed response to
+	 * fail with a 409 before it starts rather than mid-stream. Throws {@link ConflictException}. */
+	public void waitUntilFree(String athleteId) {
+		try (Connection connection = dataSource.getConnection()) {
+			long deadline = System.nanoTime() + REQUEST_WAIT.toNanos();
+			while (!trySessionLock(connection, athleteId)) {
+				if (System.nanoTime() >= deadline) {
+					throw new ConflictException(BUSY_MESSAGE);
+				}
+				Thread.sleep(POLL_MILLIS);
+			}
+			try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtext(?))")) {
+				statement.setString(1, key(athleteId));
+				statement.execute();
+			}
+		}
+		catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			throw new ConflictException(BUSY_MESSAGE);
+		}
+		catch (SQLException e) {
+			throw new IllegalStateException("Could not check the rebuild lock.", e);
+		}
+	}
+
+	private static boolean trySessionLock(Connection connection, String athleteId) throws SQLException {
+		try (PreparedStatement statement = connection.prepareStatement("select pg_try_advisory_lock(hashtext(?))")) {
+			statement.setString(1, key(athleteId));
+			try (ResultSet result = statement.executeQuery()) {
+				return result.next() && result.getBoolean(1);
+			}
+		}
+	}
+
+	private static void closeQuietly(Connection connection) {
+		try {
+			connection.close();
+		}
+		catch (SQLException e) {
+			log.warn("Could not close the rebuild lock's connection", e);
+		}
+	}
+
+	private static String key(String athleteId) {
+		return "threshold-rebuild:" + athleteId;
 	}
 
 	private boolean tryAcquire(String athleteId) {

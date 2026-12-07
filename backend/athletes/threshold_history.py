@@ -851,6 +851,7 @@ def _recompute_and_record(athlete: User, field: str, as_of: date | None = None) 
     return True
 
 
+@transaction.atomic  # holds the athlete's rebuild lock to the end, as Java's @Transactional
 def recompute_for_activity(activity: Activity) -> None:
     """Checks whether `activity`'s own effort changes the athlete's current window value for
     each field relevant to its sport (bike -> ftp; run -> critical_run_power and
@@ -864,6 +865,9 @@ def recompute_for_activity(activity: Activity) -> None:
     disabled athlete (the default for every existing one) keeps the cliff-based path above
     entirely unchanged.
     """
+    # Issue #648: every ledger writer takes the athlete's rebuild lock, so it can't interleave with a
+    # background rebuild's delete-then-rewrite.
+    rebuild_lock.acquire(activity.athlete_id)
     athlete = activity.athlete
     for field, sport in FIELD_SPORT.items():
         if sport == activity.sport:
@@ -1076,6 +1080,8 @@ def record_manual_value(
         from .threshold_decay_recompute import resimulate_suffix, simulate_suffix_steps, step_qualification_diff
 
     with transaction.atomic():
+        if not preview:
+            rebuild_lock.acquire(athlete.id)
         # The preview's "before" side, read before the row exists - see step_qualification_diff.
         baseline_steps = simulate_suffix_steps(athlete, field, given_date, today) if decay_on and preview else []
 
@@ -1195,6 +1201,7 @@ def _rerate_activities_from(
     return rerated_count, diffs
 
 
+@transaction.atomic  # as recompute_for_activity
 def refresh_field(athlete: User, field: str) -> bool:
     """Manual on-demand recompute (the dashboard's "this value is stale - refresh now" action) -
     the same cheap current-window computation as the ingest hook, just athlete-triggered rather
@@ -1202,6 +1209,7 @@ def refresh_field(athlete: User, field: str) -> bool:
 
     Decay-enabled: append-only re-simulation from today (design doc 4.2's "refresh button" row) -
     see threshold_decay_recompute.resimulate_suffix."""
+    rebuild_lock.acquire(athlete.id)
     if athlete.threshold_decay_enabled:
         from .threshold_decay_recompute import resimulate_suffix
 

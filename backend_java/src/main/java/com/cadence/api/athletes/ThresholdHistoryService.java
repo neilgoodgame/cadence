@@ -131,6 +131,9 @@ public class ThresholdHistoryService {
 	@Transactional
 	public void recomputeForActivity(Activity activity) {
 		User athlete = activity.getAthlete();
+		// Issue #648: every ledger writer takes the athlete's rebuild lock, so it can't interleave with
+		// a background rebuild's delete-then-rewrite.
+		rebuildLock.acquire(athlete.getId());
 		LocalDate asOf = dateOf(activity);
 		for (ThresholdField field : ThresholdField.values()) {
 			if (fieldAppliesTo(field, activity)) {
@@ -159,6 +162,7 @@ public class ThresholdHistoryService {
 	 * row) - see ThresholdDecayRecomputeService.resimulateSuffix. */
 	@Transactional
 	public boolean refreshField(User athlete, ThresholdField field) {
+		rebuildLock.acquire(athlete.getId());
 		if (athlete.isThresholdDecayEnabled()) {
 			return decayRecomputeService.resimulateSuffix(athlete, field, LocalDate.now()).changed();
 		}
@@ -211,6 +215,9 @@ public class ThresholdHistoryService {
 	@Transactional
 	public ManualEditResult recordManualValue(User athlete, ThresholdField field, Integer valueNumeric, String valuePace,
 			User setBy, LocalDate effectiveFrom, boolean rerateActivities, boolean preview) {
+		if (!preview) {
+			rebuildLock.acquire(athlete.getId());
+		}
 		Double implied = field == ThresholdField.THRESHOLD_PACE
 				? mmssToSeconds(valuePace)
 				: (valueNumeric != null ? valueNumeric.doubleValue() : null);

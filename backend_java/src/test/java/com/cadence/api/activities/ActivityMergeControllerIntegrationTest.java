@@ -43,6 +43,8 @@ class ActivityMergeControllerIntegrationTest extends IntegrationTest {
 	private UserRepository userRepository;
 	@Autowired
 	private AccessTokenService accessTokenService;
+	@Autowired
+	private com.cadence.api.athletes.ThresholdRebuildJobRepository jobRepository;
 
 	private User newAthlete(String email) {
 		User user = new User();
@@ -223,6 +225,71 @@ class ActivityMergeControllerIntegrationTest extends IntegrationTest {
 						.contentType(MediaType.APPLICATION_JSON).content(body.formatted("wrist")))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.threshold_rebuild_activity_count").doesNotExist());
+	}
+
+	private String attachHeartrate(User athlete, Activity target, Activity source, String sourceKind, boolean hide,
+			boolean preview) throws Exception {
+		String body = "{\"source_id\":\"" + source.getId() + "\",\"fields\":[\"heartrate\"],"
+				+ "\"null_policy\":\"keep_original\",\"offset_seconds\":0,\"preview\":" + preview + ","
+				+ "\"hide_source\":" + hide + ",\"copy_mode\":\"attach\",\"source_kind\":\"" + sourceKind + "\"}";
+		return mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge")
+						.header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isOk())
+				.andReturn().getResponse().getContentAsString();
+	}
+
+	private Activity[] heartratePair(User athlete) {
+		Activity target = newActivity(athlete, "Target");
+		Activity source = newActivity(athlete, "Source");
+		addHeartrateRecords(target, 10, 140);
+		addHeartrateRecords(source, 10, 150);
+		return new Activity[] {target, source};
+	}
+
+	/** Issue #648 review: an attach preview with hide_source reports the count with the source
+	 * hidden - with or without the swap - not the unhidden count. */
+	@Test
+	void attachPreviewWithHideSourceReportsTheCountWithTheSourceHidden() throws Exception {
+		User athlete = newAthlete("merge-controller-attach-preview-hide@example.cc");
+		athlete.setHrSource(HrSource.STRAP);
+		athlete = userRepository.save(athlete);
+		Activity[] pair = heartratePair(athlete);
+
+		String swapping = attachHeartrate(athlete, pair[0], pair[1], "strap", true, true);
+		String notSwapping = attachHeartrate(athlete, pair[0], pair[1], "wrist", true, true);
+
+		assertThat(com.jayway.jsonpath.JsonPath.<Integer>read(swapping, "$.threshold_rebuild_activity_count")).isEqualTo(1);
+		assertThat(com.jayway.jsonpath.JsonPath.<Integer>read(swapping, "$.threshold_rebuild_activity_count_hiding_source")).isEqualTo(1);
+		assertThat(com.jayway.jsonpath.JsonPath.<Integer>read(notSwapping, "$.threshold_rebuild_activity_count")).isEqualTo(1);
+	}
+
+	/** Issue #648 review (pre-existing): hiding the source takes its best efforts out of its sport's
+	 * ledger, so an attach that hides it rebuilds that sport even without a swap. */
+	@Test
+	void attachThatHidesTheSourceWithoutASwapStillQueuesItsSportsRebuild() throws Exception {
+		User athlete = newAthlete("merge-controller-attach-hide-no-swap@example.cc");
+		athlete.setHrSource(HrSource.STRAP);
+		athlete = userRepository.save(athlete);
+		Activity[] pair = heartratePair(athlete);
+
+		String hidden = attachHeartrate(athlete, pair[0], pair[1], "wrist", true, false);
+
+		assertThat(com.jayway.jsonpath.JsonPath.<String>read(hidden, "$.threshold_rebuild")).isEqualTo("queued");
+		String jobId = com.jayway.jsonpath.JsonPath.read(hidden, "$.threshold_rebuild_job_id");
+		assertThat(jobRepository.findById(jobId).orElseThrow().getFields()).containsExactly("ftp");
+	}
+
+	@Test
+	void attachWithoutASwapOrAHideNeedsNoRebuild() throws Exception {
+		User athlete = newAthlete("merge-controller-attach-no-rebuild@example.cc");
+		athlete.setHrSource(HrSource.STRAP);
+		athlete = userRepository.save(athlete);
+		Activity[] pair = heartratePair(athlete);
+
+		String plain = attachHeartrate(athlete, pair[0], pair[1], "wrist", false, false);
+
+		assertThat(com.jayway.jsonpath.JsonPath.<String>read(plain, "$.threshold_rebuild")).isEqualTo("not_needed");
 	}
 
 	@Test

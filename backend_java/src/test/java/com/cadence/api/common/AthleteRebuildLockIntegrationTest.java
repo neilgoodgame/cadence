@@ -22,7 +22,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 
 /** Issue #648: AthleteRebuildLock keeps two athlete-wide rebuilds of one athlete from
  * overlapping. The "other rebuild" here is a session-level advisory lock on the same key, held on
- * a connection of the test's own - the same key a running ThresholdRebuildJob's transaction
+ * a connection of the test's own - the same key a running ThresholdRebuildJob
  * holds. */
 class AthleteRebuildLockIntegrationTest extends IntegrationTest {
 
@@ -97,6 +97,66 @@ class AthleteRebuildLockIntegrationTest extends IntegrationTest {
 			release(held, athlete.getId());
 		}
 		assertThat(rebuild.get(10, TimeUnit.SECONDS)).isZero();
+	}
+
+	@Autowired
+	private AthleteRebuildLock rebuildLock;
+	@Autowired
+	private com.cadence.api.athletes.ThresholdHistoryService thresholdHistoryService;
+
+	/** Issue #648: the background job holds the lock across its ledger transaction and TSS batches.
+	 * On its own thread the lock is then already held; on any other it is busy. */
+	@Test
+	void aThreadHoldIsReEnteredOnThatThreadAndBusyEverywhereElse() throws Exception {
+		User athlete = newAthlete("rebuild-lock-hold@example.cc");
+		try (AthleteRebuildLock.Hold hold = rebuildLock.holdForThread(athlete.getId())) {
+			assertThat(tssRecomputeService.recomputeForAthlete(athlete)).isZero();
+			CompletableFuture<Throwable> elsewhere = CompletableFuture.supplyAsync(() -> {
+				RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+				try {
+					tssRecomputeService.recomputeForAthlete(athlete);
+					return null;
+				}
+				catch (Throwable e) {
+					return e;
+				}
+				finally {
+					RequestContextHolder.resetRequestAttributes();
+				}
+			});
+			assertThat(elsewhere.get(30, TimeUnit.SECONDS)).isInstanceOf(ConflictException.class);
+		}
+		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+		assertThat(tssRecomputeService.recomputeForAthlete(athlete)).isZero();
+	}
+
+	@Test
+	void waitUntilFreeIsAConflictWhileAnotherRebuildHoldsTheLock() throws Exception {
+		User athlete = newAthlete("rebuild-lock-wait-until-free@example.cc");
+		Connection held = holdLock(athlete.getId());
+		try {
+			assertThatThrownBy(() -> rebuildLock.waitUntilFree(athlete.getId()))
+					.isInstanceOf(ConflictException.class);
+		}
+		finally {
+			release(held, athlete.getId());
+		}
+		rebuildLock.waitUntilFree(athlete.getId());
+	}
+
+	/** Issue #648 review: a threshold refresh writes the ledger, so it waits for a running rebuild. */
+	@Test
+	void aThresholdRefreshIsALedgerWriterAndWaitsForTheLock() throws Exception {
+		User athlete = newAthlete("rebuild-lock-refresh@example.cc");
+		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+		Connection held = holdLock(athlete.getId());
+		try {
+			assertThatThrownBy(() -> thresholdHistoryService.refreshField(athlete,
+					com.cadence.api.athletes.ThresholdField.FTP)).isInstanceOf(ConflictException.class);
+		}
+		finally {
+			release(held, athlete.getId());
+		}
 	}
 
 	@Test

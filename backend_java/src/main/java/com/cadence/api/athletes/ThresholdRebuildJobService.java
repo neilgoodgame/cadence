@@ -1,7 +1,9 @@
 package com.cadence.api.athletes;
 
 import com.cadence.api.activities.Activity;
+import com.cadence.api.activities.ActivityRepository;
 import com.cadence.api.activities.ActivityService;
+import com.cadence.api.activities.TssRecomputeService;
 import com.cadence.api.athletes.dto.ThresholdRebuildJobResponse;
 import com.cadence.api.common.AthleteRebuildLock;
 import com.cadence.api.common.error.ConflictException;
@@ -10,6 +12,7 @@ import com.cadence.api.users.User;
 import com.cadence.api.users.UserRepository;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
@@ -18,8 +21,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -51,13 +56,13 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>The rebuild takes {@link AthleteRebuildLock} first, so it never overlaps any other rewrite of
  * the same athlete's ledgers or TSS (a manual rebuild, an unmerge's or duplicate change's inline
  * cascade, or this same job run by another instance) - it waits for one already running, and
- * those wait briefly for it, then fail with a 409. Only once it holds the lock does it re-read the
- * job and mark it processing, and it marks the job ready inside the rebuild's own transaction. So
- * a job run twice - every instance resumes unfinished jobs at startup, including, in a rolling
- * deploy, one the old instance is still running - waits for the first run, finds the job ready,
- * and does nothing: no progress bar reset to zero and no second rebuild. A job a restart left
- * queued/processing (a deploy mid-rebuild rolls its transaction back, releasing the lock) is
- * picked up again.
+ * those wait briefly for it, then fail with a 409. It holds the lock for its whole run, across the
+ * ledger transaction and the TSS batches (see {@link #execute}), and only once it holds it does it
+ * re-read the job and mark it processing. So a job run twice - every instance resumes unfinished
+ * jobs at startup, including, in a rolling deploy, one the old instance is still running - waits
+ * for the first run, finds the job ready, and does nothing: no progress bar reset to zero and no
+ * second rebuild. A job a restart left queued/processing (the lock goes with the old process's
+ * connection) is picked up again and rebuilt from the start.
  *
  * <p>{@code cadence.threshold-rebuild-jobs.inline=true} runs each job on the committing thread
  * instead of in the background - for tests that assert on the rebuild's effects straight after
@@ -78,6 +83,13 @@ public class ThresholdRebuildJobService {
 	 * together) could drain Hikari's pool and stall ordinary requests. */
 	static final int MAX_CONCURRENT_JOBS = 2;
 
+	/** Activities re-rated per transaction - small enough that a merge made meanwhile, which
+	 * writes its own target's row, never waits long behind the job's row locks. */
+	static final int TSS_BATCH_SIZE = 50;
+
+	/** A job that gave up waiting for the athlete's rebuild lock is tried again after this. */
+	static final long LOCK_RETRY_DELAY_SECONDS = 60;
+
 	/** Shown to the athlete; the real cause is logged. An exception message can carry SQL or
 	 * internal ids, so it isn't passed through. */
 	static final String FAILURE_MESSAGE = "The rebuild failed. Run it again from Preferences > Best efforts.";
@@ -85,6 +97,8 @@ public class ThresholdRebuildJobService {
 	private final ThresholdRebuildJobRepository jobRepository;
 	private final UserRepository userRepository;
 	private final ActivityService activityService;
+	private final ActivityRepository activityRepository;
+	private final TssRecomputeService tssRecomputeService;
 	private final AthleteRebuildLock rebuildLock;
 	private final TransactionTemplate newTransaction;
 	private final boolean inline;
@@ -95,12 +109,15 @@ public class ThresholdRebuildJobService {
 	private final Map<String, Deque<String>> pendingByAthlete = new HashMap<>();
 
 	public ThresholdRebuildJobService(ThresholdRebuildJobRepository jobRepository, UserRepository userRepository,
-			ActivityService activityService, AthleteRebuildLock rebuildLock,
+			ActivityService activityService, ActivityRepository activityRepository,
+			TssRecomputeService tssRecomputeService, AthleteRebuildLock rebuildLock,
 			PlatformTransactionManager transactionManager,
 			@Value("${cadence.threshold-rebuild-jobs.inline:false}") boolean inline) {
 		this.jobRepository = jobRepository;
 		this.userRepository = userRepository;
 		this.activityService = activityService;
+		this.activityRepository = activityRepository;
+		this.tssRecomputeService = tssRecomputeService;
 		this.rebuildLock = rebuildLock;
 		this.newTransaction = new TransactionTemplate(transactionManager);
 		// REQUIRES_NEW: a job dispatched inline runs from an afterCommit callback, where the
@@ -214,42 +231,57 @@ public class ThresholdRebuildJobService {
 	private record Claimed(Set<ThresholdField> fields, LocalDate fromDate) {
 	}
 
-	/** Never throws, so one failed job doesn't stop a worker draining the athlete's next. */
+	/** Never throws, so one failed job doesn't stop a worker draining the athlete's next.
+	 *
+	 * <p>Holds the athlete's rebuild lock for the whole run (a session-level lock - see {@link
+	 * AthleteRebuildLock#holdForThread}), taken before the job is even looked at. The ledgers are
+	 * rebuilt and committed in one transaction, then TSS is re-rated in transactions of {@link
+	 * #TSS_BATCH_SIZE} activities, so no activity row stays locked for more than a batch: a merge
+	 * made meanwhile, which writes its own target's row, waits a moment at most rather than for
+	 * the whole job (and so isn't a 504 again). A failure part-way leaves the rebuilt ledgers and
+	 * the batches done so far in place; the job is marked failed and the athlete is told to
+	 * rebuild from Preferences. */
 	private void execute(String jobId, String athleteId) {
 		long startedNanos = System.nanoTime();
+		AthleteRebuildLock.Hold hold;
 		try {
-			Boolean ran = newTransaction.execute(status -> {
-				// Wait out any other rewrite of this athlete's ledgers - including this same job,
-				// run by another instance - before looking at the job at all.
-				try {
-					rebuildLock.acquire(athleteId);
-				}
-				catch (ConflictException e) {
-					// Another rebuild held the lock for the whole wait - most likely this same
-					// job, still running on another instance. Leave the job alone: marking it
-					// failed would contradict the run that's still going.
-					log.warn("Threshold rebuild job {} gave up waiting for athlete {}'s rebuild lock", jobId, athleteId);
-					return false;
-				}
-				ThresholdRebuildJobStatus current = jobRepository.findStatusById(jobId).orElse(null);
-				if (current == null || current.isFinished()) {
-					return false;
-				}
-				Claimed claimed = claim(jobId);
-				log.info("Threshold rebuild job {} started: athlete {}, fields {}, from {}", jobId, athleteId,
-						claimed.fields(), claimed.fromDate());
+			// Waits out any other rewrite of this athlete's ledgers - including this same job, run
+			// by another instance.
+			hold = rebuildLock.holdForThread(athleteId);
+		}
+		catch (ConflictException e) {
+			// Another rebuild held the lock for the whole wait - most likely this same job, still
+			// running on another instance. Not failed (that would contradict the run still going)
+			// and not dropped (it may just have been a long manual rebuild): tried again shortly.
+			log.warn("Threshold rebuild job {} gave up waiting for athlete {}'s rebuild lock; retrying in {}s", jobId,
+					athleteId, LOCK_RETRY_DELAY_SECONDS);
+			retryLater(jobId, athleteId);
+			return;
+		}
+		catch (Throwable e) {
+			log.error("Threshold rebuild job {} could not take the rebuild lock", jobId, e);
+			markFailed(jobId);
+			return;
+		}
+		try (hold) {
+			ThresholdRebuildJobStatus current = newTransaction.execute(
+					status -> jobRepository.findStatusById(jobId).orElse(null));
+			if (current == null || current.isFinished()) {
+				return;
+			}
+			Claimed claimed = claim(jobId);
+			log.info("Threshold rebuild job {} started: athlete {}, fields {}, from {}", jobId, athleteId,
+					claimed.fields(), claimed.fromDate());
+			ProgressWriter progress = new ProgressWriter(jobId);
+			newTransaction.executeWithoutResult(status -> {
 				User athlete = userRepository.findById(athleteId)
 						.orElseThrow(() -> new NotFoundException("No such athlete."));
-				activityService.recomputeAfterDuplicateChange(athlete, claimed.fields(), claimed.fromDate(),
-						new ProgressWriter(jobId));
-				// In the rebuild's own transaction: the job is ready exactly when the rebuild has
-				// committed. A failed commit leaves it unfinished, and it is marked failed below.
-				jobRepository.markFinished(jobId, ThresholdRebuildJobStatus.READY, "", Instant.now());
-				return true;
+				activityService.rebuildLedgers(athlete, claimed.fields(), claimed.fromDate(), progress);
 			});
-			if (Boolean.TRUE.equals(ran)) {
-				log.info("Threshold rebuild job {} finished in {} ms", jobId, elapsedMillis(startedNanos));
-			}
+			rerateTssInBatches(athleteId, claimed.fromDate(), progress);
+			newTransaction.executeWithoutResult(status -> jobRepository.markFinished(jobId,
+					ThresholdRebuildJobStatus.READY, "", Instant.now()));
+			log.info("Threshold rebuild job {} finished in {} ms", jobId, elapsedMillis(startedNanos));
 		}
 		catch (Throwable e) {
 			// Throwable, not just RuntimeException: an Error (out of memory, say) would otherwise
@@ -257,6 +289,39 @@ public class ThresholdRebuildJobService {
 			log.error("Threshold rebuild job {} failed after {} ms", jobId, elapsedMillis(startedNanos), e);
 			markFailed(jobId);
 		}
+	}
+
+	/** The TSS half of the rebuild, {@link #TSS_BATCH_SIZE} activities per transaction - the
+	 * activities TssRecomputeService.recomputeForAthleteFromWithProgress re-rates, in date order.
+	 * The rebuild lock is held by the caller throughout. */
+	private void rerateTssInBatches(String athleteId, LocalDate fromDate, ProgressWriter progress) {
+		Instant start = fromDate.atStartOfDay(ZoneOffset.UTC).toInstant();
+		List<String> ids = newTransaction.execute(
+				status -> activityRepository.findRecomputeCandidateIdsAfter(athleteId, start));
+		int total = ids.size();
+		progress.report("tss", 0, total);
+		for (int from = 0; from < total; from += TSS_BATCH_SIZE) {
+			List<String> batch = ids.subList(from, Math.min(total, from + TSS_BATCH_SIZE));
+			newTransaction.executeWithoutResult(status -> {
+				User athlete = userRepository.findById(athleteId)
+						.orElseThrow(() -> new NotFoundException("No such athlete."));
+				for (Activity activity : activityRepository.findAllById(batch)) {
+					if (tssRecomputeService.rate(activity, athlete)) {
+						activityRepository.save(activity);
+					}
+				}
+			});
+			progress.report("tss", from + batch.size(), total);
+		}
+	}
+
+	private void retryLater(String jobId, String athleteId) {
+		if (inline) {
+			// Tests: nothing runs later, and a test that holds the lock wants the job left alone.
+			return;
+		}
+		CompletableFuture.delayedExecutor(LOCK_RETRY_DELAY_SECONDS, TimeUnit.SECONDS)
+				.execute(() -> dispatch(jobId, athleteId));
 	}
 
 	private static long elapsedMillis(long startedNanos) {
@@ -294,8 +359,8 @@ public class ThresholdRebuildJobService {
 		}
 	}
 
-	/** Writes progress in its own transaction, so a poller sees it while the rebuild's own
-	 * (much longer) transaction is still open. */
+	/** Writes progress in its own transaction, so a poller sees it while the (much longer) ledger
+	 * transaction is still open. */
 	private final class ProgressWriter implements ActivityService.RebuildProgress {
 
 		private final String jobId;

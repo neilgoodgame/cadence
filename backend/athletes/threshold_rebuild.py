@@ -9,9 +9,10 @@ id in seconds; the client either moves on or polls
 GET /v1/athletes/{id}/threshold-rebuild-jobs/{job_id} to show a progress bar.
 
 The job runs as a Celery task (athletes.tasks.run_threshold_rebuild), the same as
-BestEffortRecomputeJob, in one transaction holding the athlete's rebuild lock
-(athletes/rebuild_lock.py), so it never overlaps another rewrite of the same ledgers - or a second
-run of the same job, which waits for the first and then finds it ready (see run_job). Unlike
+BestEffortRecomputeJob, holding the athlete's rebuild lock (athletes/rebuild_lock.py) for its whole
+run, so it never overlaps another rewrite of the same ledgers - or a second run of the same job,
+which waits for the first and then finds it ready (see run_job). It commits the ledgers, then
+re-rates TSS in short batches, so it never holds activity row locks for minutes. Unlike
 backend_java's ThresholdRebuildJobService it doesn't resume unfinished jobs at startup: this
 backend isn't deployed, and the task is acks_late with reject_on_worker_lost, so Celery redelivers
 it if a worker dies mid-rebuild (athletes/tasks.py). A broker that's down when the job is queued
@@ -24,7 +25,8 @@ import time
 from collections.abc import Iterable
 from datetime import date
 
-from django.db import DEFAULT_DB_ALIAS, connections, transaction
+from django.conf import settings
+from django.db import DEFAULT_DB_ALIAS, connections
 from django.utils import timezone
 
 from accounts.models import User
@@ -46,6 +48,13 @@ PROGRESS_WRITE_INTERVAL_SECONDS = 1.0
 # Shown to the athlete; the real cause is logged. An exception message can carry SQL or internal
 # ids, so it isn't passed through.
 FAILURE_MESSAGE = "The rebuild failed. Run it again from Preferences > Best efforts."
+
+# Activities re-rated per transaction - small enough that a merge made meanwhile, which writes its
+# own target's row, never waits long behind the job's row locks.
+TSS_BATCH_SIZE = 50
+
+# A job that gave up waiting for the athlete's rebuild lock is tried again after this.
+LOCK_RETRY_DELAY_SECONDS = 60
 
 
 def queue_threshold_rebuild(
@@ -80,10 +89,10 @@ _FINISHED = ("ready", "failed")
 def run_job(job_id: str) -> None:
     """Raises no Exception: any failure, including before the rebuild starts (say, the database
     refusing a connection), marks the job failed rather than leaving it queued. Takes the athlete's
-    rebuild lock before looking at the job at all, then marks the job ready inside the rebuild's
-    own transaction - so a job run twice (Celery delivering the task again, say) waits for the
-    first run, finds the job ready, and does nothing: no progress reset to zero and no second
-    rebuild. As backend_java's ThresholdRebuildJobService.execute."""
+    rebuild lock before looking at the job at all and holds it until the job is marked ready - so
+    a job run twice (Celery delivering the task again, say) waits for the first run, finds the job
+    ready, and does nothing: no progress reset to zero and no second rebuild. As backend_java's
+    ThresholdRebuildJobService.execute."""
     try:
         _run_job(job_id)
     except Exception:
@@ -96,25 +105,19 @@ def _run_job(job_id: str) -> None:
     if job is None or job.status in _FINISHED:
         return
 
-    from uploads.processing import recompute_after_duplicate_change
+    from uploads.processing import rebuild_ledgers, rerate_tss_batch, tss_candidate_ids_from
 
     last_phase: str | None = None
     last_write = 0.0
     latest: tuple[str | None, int, int | None] = (None, 0, None)
 
-    # Progress (and the claim) go over a connection of their own: the rebuild's transaction stays
-    # open until it finishes, so writes through the default connection would only become visible
-    # to a poller at the very end. Same reason backend_java's ProgressWriter uses a REQUIRES_NEW
-    # transaction. The rebuild's transaction doesn't touch the job row until its last statement,
-    # so these never wait on it.
+    # Progress goes over a connection of its own: the ledger phase runs in one transaction, so
+    # writes through the default connection would only become visible to a poller when it
+    # commits. Same reason backend_java's ProgressWriter uses a REQUIRES_NEW transaction.
     progress_connection = connections.create_connection(DEFAULT_DB_ALIAS)
     progress_sql = (
         f"UPDATE {ThresholdRebuildJob._meta.db_table} SET phase = %s, processed_items = %s, total_items = %s "
         "WHERE id = %s"
-    )
-    claim_sql = (
-        f"UPDATE {ThresholdRebuildJob._meta.db_table} SET status = 'processing', started_at = %s, phase = NULL, "
-        "processed_items = 0, total_items = NULL WHERE id = %s"
     )
 
     def progress(phase: str, current: int, total: int) -> None:
@@ -129,29 +132,18 @@ def _run_job(job_id: str) -> None:
 
     started = time.monotonic()
     try:
-        # One transaction, so a failure part-way leaves the ledgers and TSS as they were rather
-        # than half rewritten - as backend_java's job does. background_wait: the rebuild lock
-        # waits out another rebuild of this athlete's (including this job, run elsewhere) instead
-        # of failing after a request's few seconds.
-        with background_wait(), transaction.atomic():
-            try:
-                rebuild_lock.acquire(job.athlete_id)
-            except ConflictError:
-                # Another rebuild held the lock for the whole wait - most likely this same job,
-                # still running on another worker after Celery delivered it again. Leave the job
-                # alone: marking it failed would contradict the run that's still going.
-                logger.warning(
-                    "Threshold rebuild job %s gave up waiting for athlete %s's rebuild lock",
-                    job_id,
-                    job.athlete_id,
-                )
-                return
+        # The athlete's rebuild lock for the whole run, as a session lock on this worker's own
+        # connection: it lasts across the ledger transaction and every TSS batch, and the
+        # transaction-scoped acquire() inside them is re-entrant on it. Waits as background work
+        # does - out any other rebuild of this athlete's, including this job run elsewhere.
+        with rebuild_lock.session_lock(job.athlete_id):
             current = ThresholdRebuildJob.objects.filter(pk=job_id).values_list("status", flat=True).first()
             if current is None or current in _FINISHED:
                 return
             started_at = timezone.now()
-            with progress_connection.cursor() as cursor:
-                cursor.execute(claim_sql, [started_at, job_id])
+            ThresholdRebuildJob.objects.filter(pk=job_id).update(
+                status="processing", started_at=started_at, phase=None, processed_items=0, total_items=None
+            )
             job = ThresholdRebuildJob.objects.select_related("athlete").get(pk=job_id)
             logger.info(
                 "Threshold rebuild job %s started: athlete %s, fields %s, from %s",
@@ -160,19 +152,43 @@ def _run_job(job_id: str) -> None:
                 job.fields,
                 job.from_date,
             )
-            recompute_after_duplicate_change(job.athlete, job.fields, from_date=job.from_date, progress=progress)
-            # In the rebuild's transaction: the job is ready exactly when the rebuild has committed.
+            # The ledgers in one transaction, then TSS in batches of TSS_BATCH_SIZE, each committed
+            # on its own - so no activity row stays locked for more than a batch, and a merge made
+            # meanwhile (which writes its own target's row) waits a moment at most rather than for
+            # the whole job. A failure part-way keeps what was committed; the job is marked failed
+            # and the athlete is told to rebuild from Preferences. As backend_java's job.
+            with background_wait():
+                rebuild_ledgers(job.athlete, job.fields, job.from_date, progress)
+                ids = tss_candidate_ids_from(job.athlete, job.from_date)
+                total = len(ids)
+                progress("tss", 0, total)
+                for offset in range(0, total, TSS_BATCH_SIZE):
+                    batch = ids[offset : offset + TSS_BATCH_SIZE]
+                    rerate_tss_batch(job.athlete, batch)
+                    progress("tss", offset + len(batch), total)
             # The final progress too - the progress connection's last write may have been
             # throttled away.
             ThresholdRebuildJob.objects.filter(pk=job_id).update(
                 status="ready",
-                started_at=started_at,
                 completed_at=timezone.now(),
                 error_message="",
                 phase=latest[0],
                 processed_items=latest[1],
                 total_items=latest[2],
             )
+    except ConflictError:
+        # Another rebuild held the lock for the whole wait - most likely this same job, still
+        # running on another worker after Celery delivered it again. Not failed (that would
+        # contradict the run still going) and not dropped (it may just have been a long manual
+        # rebuild): tried again shortly.
+        logger.warning(
+            "Threshold rebuild job %s gave up waiting for athlete %s's rebuild lock; retrying in %ss",
+            job_id,
+            job.athlete_id,
+            LOCK_RETRY_DELAY_SECONDS,
+        )
+        _retry_later(job_id)
+        return
     except BaseException as error:
         # BaseException, as Java catches Throwable: a worker shutting down mid-rebuild
         # (SystemExit/KeyboardInterrupt) still leaves the job failed rather than processing forever.
@@ -184,6 +200,20 @@ def _run_job(job_id: str) -> None:
     finally:
         progress_connection.close()
     logger.info("Threshold rebuild job %s finished in %.0f ms", job_id, (time.monotonic() - started) * 1000)
+
+
+def _retry_later(job_id: str) -> None:
+    if settings.CELERY_TASK_ALWAYS_EAGER:
+        # Tests: a countdown would run straight away, and a test holding the lock wants the job
+        # left alone - as backend_java's inline mode.
+        return
+    from .tasks import run_threshold_rebuild
+
+    try:
+        run_threshold_rebuild.apply_async(args=[job_id], countdown=LOCK_RETRY_DELAY_SECONDS)
+    except Exception:
+        logger.exception("Could not requeue threshold rebuild job %s", job_id)
+        _mark_failed(job_id)
 
 
 def _mark_failed(job_id: str) -> None:

@@ -560,6 +560,24 @@ public class ActivityService {
 		if (fields.isEmpty()) {
 			return;
 		}
+		rebuildLedgers(athlete, fields, fromDate, progress);
+		if (fromDate == null) {
+			tssRecomputeService.recomputeForAthlete(athlete);
+		}
+		else {
+			tssRecomputeService.recomputeForAthleteFromWithProgress(athlete,
+					fromDate.atStartOfDay(ZoneOffset.UTC).toInstant(),
+					(current, total) -> progress.report("tss", current, total));
+		}
+	}
+
+	/** The ledger half of {@link #recomputeAfterDuplicateChange(User, java.util.Set, LocalDate,
+	 * RebuildProgress)} on its own: rebuilds each of {@code fields}' ledgers (from {@code fromDate},
+	 * or all of it when null), without the TSS re-rate. ThresholdRebuildJobService commits this,
+	 * then re-rates TSS in short batches of its own (issue #648). */
+	@Transactional
+	public void rebuildLedgers(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate,
+			RebuildProgress progress) {
 		for (ThresholdField field : ThresholdField.values()) {
 			if (fields.contains(field)) {
 				String phase = field.wireValue();
@@ -572,14 +590,6 @@ public class ActivityService {
 							(current, total) -> progress.report(phase, current, total));
 				}
 			}
-		}
-		if (fromDate == null) {
-			tssRecomputeService.recomputeForAthlete(athlete);
-		}
-		else {
-			tssRecomputeService.recomputeForAthleteFromWithProgress(athlete,
-					fromDate.atStartOfDay(ZoneOffset.UTC).toInstant(),
-					(current, total) -> progress.report("tss", current, total));
 		}
 	}
 

@@ -17,9 +17,10 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import ValidationError
 
+from athletes import rebuild_lock
 from athletes.threshold_rebuild import THRESHOLD_FIELDS, queue_threshold_rebuild
 from gear.mileage import apply_duplicate_change
-from uploads.processing import count_tss_candidates_from
+from uploads.processing import count_tss_candidates_from, recompute_after_duplicate_change
 
 from .activity_post_processing import (
     recompute_activity_level_only,
@@ -116,6 +117,16 @@ def _rebuild_activity_count_hiding_source(target: Activity, source: Activity, co
     if count is None or _hide_refusal(target, source):
         return None
     return count_tss_candidates_from(target.athlete, target.start_date.date(), excluding_id=source.pk)
+
+
+def _lock_before_writing_if_inline(target: Activity, preview: bool, mode: ThresholdRebuildMode) -> None:
+    """An "inline" merge (ingest-time auto-merge) runs the athlete-wide rebuild in its own
+    transaction, which takes the athlete's rebuild lock. Taken there - after this merge has written
+    the target's rows - it would be waited for while holding row locks a background rebuild may
+    need, and neither would give way until the lock wait ran out. So it is taken here, before
+    anything is written (issue #648). Mirrors backend_java's lockBeforeWritingIfInline."""
+    if not preview and mode == "inline":
+        rebuild_lock.acquire(target.athlete_id)
 
 
 def _is_multisport_linked(activity: Activity) -> bool:
@@ -233,6 +244,9 @@ def _run_attach(
     merge_row: Merge | None = None
 
     with transaction.atomic():
+        _lock_before_writing_if_inline(target, preview, threshold_rebuild)
+        # Before the attach and the hide change it.
+        already_hidden = _already_hidden_under(source, target)
         result = attach_stream(
             target_id,
             source_id,
@@ -248,21 +262,35 @@ def _run_attach(
                 copied=result.copied, kept_original=0, nulled=result.nulled, dropouts_nulled=result.dropouts_nulled
             )
         }
-        apply_hide = not preview and hide_source and not _already_hidden_under(source, target)
+        # What the rebuild covers: every field after an auto-swap - attach_stream's own trigger, as
+        # its inline recompute_after_merge(target_id) does - plus, when the source is hidden, its
+        # own sport's fields, since hiding it takes its best efforts out of the ledger (as run_merge
+        # does). A preview attaches and hides nothing, so it asks what the real one would.
+        swaps = result.would_become_primary if preview else result.became_primary
+        swap_fields = list(THRESHOLD_FIELDS) if swaps else []
+        hide_fields = [] if already_hidden else threshold_fields_for_sports(source.sport)
+        fields_if_hidden = [f for f in THRESHOLD_FIELDS if f in swap_fields or f in hide_fields]
+        rebuild_fields = fields_if_hidden if hide_source else swap_fields
+
+        apply_hide = not preview and hide_source and not already_hidden
         if apply_hide:
             source.primary_activity = target
             source.save(update_fields=["primary_activity"])
             apply_duplicate_change(source, was_duplicate=False, is_duplicate=True)
+            if threshold_rebuild == "inline" and hide_fields:
+                # attach_stream's inline cascade ran before the hide; the hide's own fields again.
+                recompute_after_duplicate_change(target.athlete, hide_fields, from_date=target.start_date.date())
         target.refresh_from_db()
         after = _summarize(target)
-        rebuild_activity_count = _rebuild_activity_count(
-            target, THRESHOLD_FIELDS if result.would_become_primary else ()
+        # With the source hidden: the same count query with it left out - computed rather than read
+        # back, since a preview never applies the hide.
+        count_if_hidden = (
+            None
+            if not fields_if_hidden or (not apply_hide and _hide_refusal(target, source))
+            else count_tss_candidates_from(target.athlete, target.start_date.date(), excluding_id=source.pk)
         )
-        rebuild_activity_count_hiding_source = (
-            rebuild_activity_count
-            if hide_source
-            else _rebuild_activity_count_hiding_source(target, source, rebuild_activity_count)
-        )
+        rebuild_activity_count = count_if_hidden if hide_source else _rebuild_activity_count(target, swap_fields)
+        rebuild_activity_count_hiding_source = count_if_hidden
         if preview:
             transaction.set_rollback(True)
         else:
@@ -285,9 +313,7 @@ def _run_attach(
 
     rebuild: tuple[str | None, str | None] = (None, None)
     if not preview:
-        # The rebuild only follows an auto-swap - attach_stream's own trigger - and covers every
-        # field, as attach_stream's inline recompute_after_merge(target_id) does.
-        rebuild = _rebuild_outcome(target, THRESHOLD_FIELDS if result.became_primary else (), threshold_rebuild)
+        rebuild = _rebuild_outcome(target, rebuild_fields, threshold_rebuild)
 
     return {
         "merge_id": merge_row.id if merge_row else None,
@@ -347,6 +373,7 @@ def run_merge(
     merge_row: Merge | None = None
 
     with transaction.atomic():
+        _lock_before_writing_if_inline(target, preview, threshold_rebuild)
         counts = apply_merge_fields(target_id, source_id, fields, null_policy, resolved_offset, zero_policy)
         # Code review finding on issue #540's own PR: an overwrite merge can rewrite a field
         # out from under an active StreamPatch with no conflict check - see

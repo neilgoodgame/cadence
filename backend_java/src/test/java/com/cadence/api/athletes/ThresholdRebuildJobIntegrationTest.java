@@ -13,6 +13,7 @@ import com.cadence.api.activities.ActivityService;
 import com.cadence.api.activities.Record;
 import com.cadence.api.activities.RecordId;
 import com.cadence.api.activities.RecordRepository;
+import com.cadence.api.activities.TssRecomputeService;
 import com.cadence.api.common.AthleteRebuildLock;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.support.IntegrationTest;
@@ -66,6 +67,8 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 	@Autowired
 	private ActivityService activityService;
 	@Autowired
+	private TssRecomputeService tssRecomputeService;
+	@Autowired
 	private PlatformTransactionManager transactionManager;
 	@Autowired
 	private AthleteRebuildLock rebuildLock;
@@ -73,8 +76,8 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 	private DataSource dataSource;
 
 	private ThresholdRebuildJobService backgroundService() {
-		return new ThresholdRebuildJobService(jobRepository, userRepository, activityService, rebuildLock,
-				transactionManager, false);
+		return new ThresholdRebuildJobService(jobRepository, userRepository, activityService, activityRepository,
+				tssRecomputeService, rebuildLock, transactionManager, false);
 	}
 
 	/** Holds the athlete's rebuild lock on a connection of the test's own, as another instance's

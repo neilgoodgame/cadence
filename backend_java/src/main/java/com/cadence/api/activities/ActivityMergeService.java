@@ -116,12 +116,16 @@ public class ActivityMergeService {
 	private final ActivitySourceService sourceService;
 	private final ThresholdRebuildJobService thresholdRebuildJobService;
 
+	private final com.cadence.api.common.AthleteRebuildLock rebuildLock;
+
 	public ActivityMergeService(ActivityRepository activityRepository, RecordRepository recordRepository,
 			MergeRepository mergeRepository, ActivitySourceRepository sourceRepository,
 			StreamPatchRepository streamPatchRepository, ActivityService activityService,
 			ActivityMergeApplyService mergeApplyService, ActivityPostProcessingService postProcessingService,
-			ActivitySourceService sourceService, ThresholdRebuildJobService thresholdRebuildJobService) {
+			ActivitySourceService sourceService, ThresholdRebuildJobService thresholdRebuildJobService,
+			com.cadence.api.common.AthleteRebuildLock rebuildLock) {
 		this.thresholdRebuildJobService = thresholdRebuildJobService;
+		this.rebuildLock = rebuildLock;
 		this.activityRepository = activityRepository;
 		this.recordRepository = recordRepository;
 		this.mergeRepository = mergeRepository;
@@ -166,6 +170,17 @@ public class ActivityMergeService {
 			if (refusal != null) {
 				throw new ValidationException(refusal, "source_id");
 			}
+		}
+	}
+
+	/** An INLINE merge (ingest-time auto-merge) runs the athlete-wide rebuild in its own
+	 * transaction, which takes the athlete's rebuild lock. Taken there - after this merge has
+	 * written the target's rows - it would be waited for while holding row locks a background
+	 * rebuild may need, and neither would give way until the lock wait ran out. So it is taken
+	 * here, before anything is written (issue #648). */
+	private void lockBeforeWritingIfInline(Activity target, boolean preview, ThresholdRebuildMode thresholdRebuild) {
+		if (!preview && thresholdRebuild == ThresholdRebuildMode.INLINE) {
+			rebuildLock.acquire(target.getAthlete().getId());
 		}
 	}
 
@@ -287,6 +302,7 @@ public class ActivityMergeService {
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		hideSource = previewHideSource(target, source, hideSource, preview);
 		validate(target, source, fields, hideSource);
+		lockBeforeWritingIfInline(target, preview, thresholdRebuild);
 
 		OffsetResolution offset = resolveOffset(target, source, offsetSecondsOverride);
 		ActivitySummary before = summarize(target);
@@ -478,41 +494,66 @@ public class ActivityMergeService {
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		hideSource = previewHideSource(target, source, hideSource, preview);
 		validate(target, source, fields, hideSource);
+		lockBeforeWritingIfInline(target, preview, thresholdRebuild);
 
 		ActivitySummary before = summarize(target);
 		boolean inlineRebuild = thresholdRebuild == ThresholdRebuildMode.INLINE;
+		// Before the attach and the hide change it.
+		boolean alreadyHidden = alreadyHiddenUnder(source, target);
 		ActivitySourceService.AttachResult attach = sourceService.attachStream(targetId, sourceId, field,
 				offsetSecondsOverride, preview, sourceKind, zeroPolicy, inlineRebuild);
-		// The rebuild only follows an auto-swap - attachStream's own trigger - and covers every
-		// field, as attachStream's inline recomputeAfterMerge(targetId) does.
-		RebuildOutcome rebuild = null;
-		if (!preview) {
-			if (!attach.becamePrimary()) {
-				rebuild = new RebuildOutcome(REBUILD_NOT_NEEDED, null);
-			}
-			else if (inlineRebuild) {
-				rebuild = new RebuildOutcome(REBUILD_DONE, null);
-			}
-			else {
-				rebuild = queueOrSkipRebuild(targetId, EnumSet.allOf(ThresholdField.class), thresholdRebuild);
-			}
-		}
 
-		boolean applyHide = !preview && hideSource && !alreadyHiddenUnder(source, target);
+		// What the rebuild covers: every field after an auto-swap - attachStream's own trigger, as
+		// its inline recomputeAfterMerge(targetId) does - plus, when the source is hidden, its own
+		// sport's fields, since hiding it takes its best efforts out of the ledger (as runMerge
+		// does). A preview attaches nothing and hides nothing, so it asks what the real one would.
+		boolean swaps = preview ? attach.wouldBecomePrimary() : attach.becamePrimary();
+		Set<ThresholdField> swapFields = swaps ? EnumSet.allOf(ThresholdField.class)
+				: EnumSet.noneOf(ThresholdField.class);
+		Set<ThresholdField> fieldsIfHidden = EnumSet.noneOf(ThresholdField.class);
+		fieldsIfHidden.addAll(swapFields);
+		if (!alreadyHidden) {
+			fieldsIfHidden.addAll(ThresholdField.forSport(source.getSport()));
+		}
+		Set<ThresholdField> rebuildFields = hideSource ? fieldsIfHidden : swapFields;
+
+		boolean applyHide = !preview && hideSource && !alreadyHidden;
 		if (applyHide) {
 			source.setPrimaryActivity(target);
 			activityRepository.save(source);
 			activityService.applyDuplicateGearMileageChange(source, false, true);
 		}
 
+		RebuildOutcome rebuild = null;
+		if (!preview) {
+			if (rebuildFields.isEmpty()) {
+				rebuild = new RebuildOutcome(REBUILD_NOT_NEEDED, null);
+			}
+			else if (inlineRebuild) {
+				if (applyHide) {
+					// attachStream's inline cascade ran before the hide; the hide's own fields again.
+					activityService.recomputeAfterDuplicateChange(target.getAthlete(),
+							ThresholdField.forSport(source.getSport()),
+							target.getStartDate().atZone(ZoneOffset.UTC).toLocalDate());
+				}
+				rebuild = new RebuildOutcome(REBUILD_DONE, null);
+			}
+			else {
+				rebuild = queueOrSkipRebuild(targetId, rebuildFields, thresholdRebuild);
+			}
+		}
+
 		Activity reloadedTarget = activityRepository.findById(targetId)
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		ActivitySummary after = attach.becamePrimary() ? summarize(reloadedTarget) : before;
-		Integer rebuildActivityCount = attach.wouldBecomePrimary()
-				? rebuildActivityCount(reloadedTarget, EnumSet.allOf(ThresholdField.class))
-				: null;
-		Integer rebuildActivityCountHidingSource = hideSource ? rebuildActivityCount
-				: rebuildActivityCountHidingSource(reloadedTarget, source, rebuildActivityCount);
+		// With the source hidden: the same count query with it left out - computed rather than
+		// read back, since a preview never applies the hide.
+		Integer countIfHidden = fieldsIfHidden.isEmpty() || (!applyHide && hideRefusal(target, source) != null)
+				? null
+				: Math.toIntExact(activityRepository.countRecomputeCandidatesAfterExcluding(
+						target.getAthlete().getId(), rebuildFrom(reloadedTarget), source.getId()));
+		Integer rebuildActivityCount = hideSource ? countIfHidden : rebuildActivityCount(reloadedTarget, swapFields);
+		Integer rebuildActivityCountHidingSource = countIfHidden;
 
 		Map<String, FieldRewriteCounts> counts = Map.of(field,
 				new FieldRewriteCounts(attach.copied(), 0, attach.nulled(), attach.dropoutsNulled()));

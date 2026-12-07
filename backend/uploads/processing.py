@@ -969,6 +969,28 @@ def recompute_after_duplicate_change(
     selected = ("ftp", "critical_run_power", "threshold_pace") if fields is None else tuple(fields)
     if not selected:
         return
+    rebuild_ledgers(athlete, selected, from_date, progress)
+    if from_date is None:
+        recompute_tss_for_athlete(athlete)
+    else:
+        on_progress = None if progress is None else (lambda current, total: progress("tss", current, total))
+        recompute_tss_for_athlete_from(athlete, from_date, on_progress=on_progress)
+
+
+@transaction.atomic  # the ledger half of recompute_after_duplicate_change, under the athlete's rebuild lock
+def rebuild_ledgers(
+    athlete: User,
+    fields: Iterable[str],
+    from_date: date | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
+) -> None:
+    """Rebuilds each of ``fields``' ledgers (from ``from_date``, or all of it when None), without
+    the TSS re-rate. athletes/threshold_rebuild.py commits this, then re-rates TSS in short batches
+    of its own (issue #648). Mirrors backend_java's ActivityService.rebuildLedgers."""
+    from athletes import rebuild_lock
+
+    rebuild_lock.acquire(athlete.id)
+    selected = set(fields)
     for field in ("ftp", "critical_run_power", "threshold_pace"):
         if field not in selected:
             continue
@@ -980,11 +1002,30 @@ def recompute_after_duplicate_change(
         for current, total in stream:
             if progress is not None:
                 progress(field, current, total)
-    if from_date is None:
-        recompute_tss_for_athlete(athlete)
-    else:
-        on_progress = None if progress is None else (lambda current, total: progress("tss", current, total))
-        recompute_tss_for_athlete_from(athlete, from_date, on_progress=on_progress)
+
+
+def tss_candidate_ids_from(athlete: User, start: date) -> list[str]:
+    """recompute_tss_for_athlete_from's activities, ids only and in date order - the job re-rates
+    them in batches (issue #648). As backend_java's ActivityRepository.findRecomputeCandidateIdsAfter."""
+    return list(_tss_candidates_from(athlete, start).order_by("start_date").values_list("id", flat=True))
+
+
+@transaction.atomic  # one short transaction per batch, under the athlete's rebuild lock
+def rerate_tss_batch(athlete: User, activity_ids: list[str]) -> int:
+    """Re-rates the given activities' TSS/intensity against the current ledger, in one
+    transaction; returns how many changed. The background rebuild's TSS half (issue #648)."""
+    from activities.models import Activity
+    from athletes import rebuild_lock
+
+    rebuild_lock.acquire(athlete.id)
+    updated = 0
+    for activity in Activity.objects.filter(pk__in=activity_ids).order_by("start_date"):
+        power_series = list(activity.records.order_by("t").values_list("power", flat=True))
+        hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
+        if rate_activity(activity, athlete, power_series, hr_series):
+            activity.save(update_fields=["intensity", "tss"])
+            updated += 1
+    return updated
 
 
 def threshold_fields_affected_by_demoted_duplicate(demoted_activity_id: str, sport: str) -> list[str]:

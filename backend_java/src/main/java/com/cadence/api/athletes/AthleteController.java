@@ -67,13 +67,17 @@ public class AthleteController {
 	private final RecomputeLockRegistry lockRegistry;
 	private final Executor taskExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
+	private final com.cadence.api.common.AthleteRebuildLock rebuildLock;
+
 	public AthleteController(UserService userService, UserMapper userMapper, AthleteService athleteService,
 			ZoneService zoneService, FitnessService fitnessService, TssRecomputeService tssRecomputeService,
 			DerivedStatsRecomputeService derivedStatsRecomputeService,
 			RunningPowerSourceRecomputeService runningPowerSourceRecomputeService,
 			ThresholdHistoryService thresholdHistoryService,
 			ThresholdSuggestionService thresholdSuggestionService, ActivityRepository activityRepository,
-			AgreementTrendService agreementTrendService, AccessGuard accessGuard, RecomputeLockRegistry lockRegistry) {
+			AgreementTrendService agreementTrendService, AccessGuard accessGuard, RecomputeLockRegistry lockRegistry,
+			com.cadence.api.common.AthleteRebuildLock rebuildLock) {
+		this.rebuildLock = rebuildLock;
 		this.userService = userService;
 		this.userMapper = userMapper;
 		this.athleteService = athleteService;
@@ -268,6 +272,10 @@ public class AthleteController {
 	@PostMapping(value = "/v1/athletes/{id}/recompute-threshold-history", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
 	public SseEmitter recomputeThresholdHistory(@PathVariable String id, @RequestParam ThresholdField field) {
 		accessGuard.requireWrite(id);
+		// Issue #648: before the stream opens, with a request's short wait - a rebuild already
+		// running for this athlete (a merge's background job, say) is a 409 now, rather than a
+		// stream that sits at zero for minutes. Mirrors Django's RecomputeThresholdHistoryView.
+		rebuildLock.waitUntilFree(id);
 		// Locked per-field, not per-athlete - rebuilding two different fields' ledgers
 		// concurrently doesn't race (see ThresholdHistoryService.rebuildHistory), only two
 		// rebuilds of the *same* field would.
@@ -287,6 +295,16 @@ public class AthleteController {
 				thresholdSuggestionService.invalidate(id);
 				emitter.send(SseEmitter.event().name("done").data("{\"total\":" + total + "}"));
 				emitter.complete();
+			} catch (ConflictException e) {
+				// Another rebuild took the athlete's lock after the check above and held it for the
+				// whole (background-length) wait: say so, as Django's stream does.
+				try {
+					emitter.send(SseEmitter.event().name("error")
+							.data("{\"message\":\"" + com.cadence.api.common.AthleteRebuildLock.BUSY_MESSAGE + "\"}"));
+					emitter.complete();
+				} catch (Exception sendFailed) {
+					emitter.completeWithError(e);
+				}
 			} catch (Exception e) {
 				emitter.completeWithError(e);
 			} finally {

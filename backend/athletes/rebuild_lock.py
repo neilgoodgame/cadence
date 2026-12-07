@@ -15,8 +15,8 @@ bulk re-rates (uploads/processing.py) are @transaction.atomic, so they always ho
 
 A request waits REQUEST_WAIT_SECONDS, then fails with a 409 - waiting out a minutes-long rebuild
 would hit CloudFront's timeout, and the request may hold row locks the rebuild needs. Background
-work (inside background_wait(): the job, the manual recompute's stream) waits up to
-BACKGROUND_WAIT_SECONDS. Mirrors backend_java's common.AthleteRebuildLock.
+work (inside background_wait(): the job, the manual recompute's stream, and every Celery task - see
+_task_started) waits up to BACKGROUND_WAIT_SECONDS. Mirrors backend_java's common.AthleteRebuildLock.
 """
 
 import contextvars
@@ -64,6 +64,31 @@ def background_wait() -> Iterator[None]:
         yield
     finally:
         _background.reset(token)
+
+
+# Celery task id -> the token its task_prerun set, for task_postrun to reset.
+_task_tokens: dict[str, contextvars.Token[bool]] = {}
+
+
+def _task_started(task_id: str | None = None, **_: object) -> None:
+    """Celery task_prerun: every task is background work, so its lock waits are background-length
+    - a 5s wait would fail an upload's or a batch's cascade the moment a merge's rebuild job was
+    running (issue #648). Connected in AthletesConfig.ready, as backend_java treats anything
+    outside a web request."""
+    if task_id is not None:
+        _task_tokens[task_id] = _background.set(True)
+
+
+def _task_finished(task_id: str | None = None, **_: object) -> None:
+    """Celery task_postrun."""
+    token = _task_tokens.pop(task_id, None) if task_id is not None else None
+    if token is not None:
+        try:
+            _background.reset(token)
+        except ValueError:
+            # Set in another context (shouldn't happen: prerun and postrun run on the task's
+            # thread). Leave it rather than fail the task's teardown.
+            logger.warning("Could not reset the rebuild lock's background wait for task %s", task_id)
 
 
 def _wait_for(sql: str, athlete_id: str) -> None:
