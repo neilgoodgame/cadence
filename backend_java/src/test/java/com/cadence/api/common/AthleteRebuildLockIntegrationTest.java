@@ -63,6 +63,23 @@ class AthleteRebuildLockIntegrationTest extends IntegrationTest {
 		connection.close();
 	}
 
+	/** Issue #648 review: a failed unlock mustn't leave the lock on a pooled connection, whose
+	 * close() keeps the session (and the lock) open. Here the unlock fails because the
+	 * connection's transaction is aborted; the connection is evicted and the lock goes with it. */
+	@Test
+	void aFailedUnlockDiscardsTheConnectionSoTheLockDoesNotLeak() throws Exception {
+		User athlete = newAthlete("rebuild-lock-failed-unlock@example.cc");
+		Connection connection = holdLock(athlete.getId());
+		connection.setAutoCommit(false);
+		try (PreparedStatement statement = connection.prepareStatement("select 1 / 0")) {
+			assertThatThrownBy(statement::execute).isInstanceOf(java.sql.SQLException.class);
+		}
+
+		rebuildLock.release(connection, athlete.getId());
+
+		rebuildLock.waitUntilFree(athlete.getId());
+	}
+
 	@Test
 	void aRequestGivesUpWithAConflictWhileAnotherRebuildHoldsTheLock() throws Exception {
 		User athlete = newAthlete("rebuild-lock-request@example.cc");

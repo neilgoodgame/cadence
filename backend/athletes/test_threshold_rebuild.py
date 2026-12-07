@@ -293,6 +293,38 @@ class ThresholdRebuildJobTests(TestCase):
         self.athlete.refresh_from_db()
         self.assertEqual(self.athlete.ftp, 250)
 
+    def test_a_conflict_inside_the_rebuild_fails_the_job_rather_than_retrying_it(self):
+        """Issue #648 review: only the job's own lock wait means "try again later"; a
+        ConflictError from inside the rebuild is a failure like any other."""
+        job = ThresholdRebuildJob.objects.create(athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1))
+
+        with (
+            patch("uploads.processing.rebuild_ledgers", side_effect=ConflictError("inner conflict")),
+            patch("athletes.threshold_rebuild._retry_later") as retry,
+        ):
+            run_job(job.id)
+
+        retry.assert_not_called()
+        job.refresh_from_db()
+        self.assertEqual(job.status, "failed")
+
+    def test_a_failed_progress_write_is_skipped_rather_than_failing_the_rebuild(self):
+        job = ThresholdRebuildJob.objects.create(athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1))
+
+        def ledger_phase(athlete, fields, from_date, progress):
+            progress("ftp", 1, 2)
+
+        with (
+            patch("uploads.processing.rebuild_ledgers", side_effect=ledger_phase),
+            patch("athletes.threshold_rebuild.connections") as connections_,
+        ):
+            cursor = connections_.create_connection.return_value.cursor.return_value.__enter__.return_value
+            cursor.execute.side_effect = RuntimeError("progress down")
+            run_job(job.id)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, "ready")
+
     def test_a_tss_failure_keeps_the_rebuilt_ledgers_and_fails_the_job(self):
         """The ledgers commit before TSS is re-rated in batches (issue #648: so the job never holds
         activity rows locked for minutes). A failed batch leaves them, and the job is failed."""
@@ -346,6 +378,22 @@ class ThresholdRebuildJobTests(TestCase):
             rerate_tss_batch(self.athlete, date(2026, 3, 1), ids)
 
         self.assertEqual([call.args[0].id for call in rate.call_args_list], [kept.id])
+
+    def test_a_tss_batch_leaves_seconds_excluded_from_hr_metrics_out_as_every_re_rate_does(self):
+        """Issue #648 review: the background rebuild scores HR as the manual recompute does - a
+        second excluded from HR metrics (issue #636) is None, not its raw heart rate."""
+        from uploads.processing import recompute_tss_for_athlete_from, rerate_tss_batch
+
+        activity = self._activity(name="Excluded HR")
+        Record.objects.filter(activity=activity).update(heartrate=150)
+        Record.objects.filter(activity=activity, t__lt=3).update(hr_excluded=True)
+        expected = [None, None, None] + [150] * 7
+
+        with patch("uploads.processing.rate_activity", return_value=False) as rate:
+            rerate_tss_batch(self.athlete, date(2026, 3, 1), [activity.id])
+            recompute_tss_for_athlete_from(self.athlete, date(2026, 3, 1))
+
+        self.assertEqual([call.args[3] for call in rate.call_args_list], [expected, expected])
 
     def test_a_broker_failure_still_returns_the_merge_and_fails_the_job(self):
         target = self._activity(name="Target")
@@ -523,7 +571,7 @@ class AthleteRebuildLockTests(TransactionTestCase):
         timer = threading.Timer(0.5, first_run_finishes)
         timer.start()
         with (
-            patch.object(rebuild_lock, "BACKGROUND_WAIT_SECONDS", 10),
+            patch("athletes.threshold_rebuild.LOCK_WAIT_SECONDS", 10),
             patch("uploads.processing.rebuild_ledgers") as cascade,
         ):
             run_job(job.id)
@@ -556,7 +604,7 @@ class AthleteRebuildLockTests(TransactionTestCase):
             athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1), status="processing"
         )
 
-        with patch.object(rebuild_lock, "BACKGROUND_WAIT_SECONDS", 0.5):
+        with patch("athletes.threshold_rebuild.LOCK_WAIT_SECONDS", 0.5):
             run_job(job.id)
 
         job.refresh_from_db()
@@ -573,7 +621,7 @@ class AthleteRebuildLockTests(TransactionTestCase):
             created_at=timezone.now() - LOCK_RETRY_DEADLINE - timedelta(minutes=1)
         )
 
-        with patch.object(rebuild_lock, "BACKGROUND_WAIT_SECONDS", 0.5):
+        with patch("athletes.threshold_rebuild.LOCK_WAIT_SECONDS", 0.5):
             run_job(job.id)
 
         job.refresh_from_db()
@@ -591,6 +639,22 @@ class AthleteRebuildLockTests(TransactionTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("event: error", body)
         self.assertNotIn("event: done", body)
+        self._release()
+
+    def test_a_failed_unlock_closes_the_connection_so_the_lock_does_not_leak(self):
+        """Issue #648 review: a session lock whose unlock fails mustn't stay held on a connection
+        that lives on - closing it ends the session, and the lock with it."""
+        other_athlete = User.objects.create_user(email="rebuild-lock-unlock@example.cc", password="x", name="Other")
+        key = f"threshold-rebuild:{other_athlete.id}"
+        failing_unlock = patch.object(rebuild_lock, "_key", side_effect=RuntimeError("unlock failed"))
+        with rebuild_lock.session_lock(other_athlete.id):
+            failing_unlock.start()
+        failing_unlock.stop()
+
+        with self.other.cursor() as cursor:
+            cursor.execute("SELECT pg_try_advisory_lock(hashtext(%s))", [key])
+            self.assertTrue(cursor.fetchone()[0])
+            cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [key])
         self._release()
 
     def test_another_athlete_does_not_wait(self):

@@ -91,8 +91,11 @@ def _task_finished(task_id: str | None = None, **_: object) -> None:
             logger.warning("Could not reset the rebuild lock's background wait for task %s", task_id)
 
 
-def _wait_for(sql: str, athlete_id: str) -> None:
-    wait = BACKGROUND_WAIT_SECONDS if _background.get() else REQUEST_WAIT_SECONDS
+def _wait_for(sql: str, athlete_id: str, wait_seconds: float | None = None) -> None:
+    if wait_seconds is not None:
+        wait = wait_seconds
+    else:
+        wait = BACKGROUND_WAIT_SECONDS if _background.get() else REQUEST_WAIT_SECONDS
     deadline = time.monotonic() + wait
     with connection.cursor() as cursor:
         while True:
@@ -117,15 +120,16 @@ def acquire(athlete_id: str) -> None:
 
 
 @contextmanager
-def session_lock(athlete_id: str, *, background: bool = True) -> Iterator[None]:
+def session_lock(athlete_id: str, *, background: bool = True, wait_seconds: float | None = None) -> Iterator[None]:
     """Holds the athlete's rebuild lock for the block, outside any transaction - take, use and
     release it all on one thread, since a session lock belongs to the connection that took it.
-    Waits as background work does, or as a request does with background=False."""
+    Waits as background work does, or as a request does with background=False - or exactly
+    wait_seconds, when given."""
     if background:
         with background_wait():
-            _wait_for("SELECT pg_try_advisory_lock(hashtext(%s))", athlete_id)
+            _wait_for("SELECT pg_try_advisory_lock(hashtext(%s))", athlete_id, wait_seconds)
     else:
-        _wait_for("SELECT pg_try_advisory_lock(hashtext(%s))", athlete_id)
+        _wait_for("SELECT pg_try_advisory_lock(hashtext(%s))", athlete_id, wait_seconds)
     _session_held().add(athlete_id)
     try:
         yield
@@ -135,9 +139,16 @@ def session_lock(athlete_id: str, *, background: bool = True) -> Iterator[None]:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [_key(athlete_id)])
         except Exception:
-            # The connection is gone (and its session lock with it) - don't let the unlock fail
-            # the response's teardown.
-            logger.exception("Could not release the rebuild lock for athlete %s", athlete_id)
+            # Don't let the unlock fail the response's teardown - but don't keep the connection
+            # either: if its session is still open (an aborted transaction makes the unlock fail
+            # too), the lock would stay held on it. Closing it ends the session, and the lock with
+            # it; Django opens a new connection on next use. As backend_java's
+            # AthleteRebuildLock.release.
+            logger.exception("Could not release the rebuild lock for athlete %s; closing the connection", athlete_id)
+            try:
+                connection.close()
+            except Exception:
+                logger.exception("Could not close the rebuild lock's connection")
 
 
 def wait_until_free(athlete_id: str) -> None:

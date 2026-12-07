@@ -55,7 +55,7 @@ class ThresholdRebuildJobServiceTest {
 		when(transactionManager.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
 		when(athlete.getId()).thenReturn(ATHLETE_ID);
 		when(userRepository.findById(ATHLETE_ID)).thenReturn(Optional.of(athlete));
-		when(rebuildLock.holdForThread(ATHLETE_ID)).thenReturn(hold);
+		when(rebuildLock.holdForThread(ATHLETE_ID, ThresholdRebuildJobService.LOCK_WAIT)).thenReturn(hold);
 		// Progress goes through the lock's own connection (no third connection per job).
 		when(hold.update(anyString(), any(Object[].class))).thenAnswer(invocation -> {
 			Object[] params = (Object[]) invocation.getRawArguments()[1];
@@ -151,6 +151,20 @@ class ThresholdRebuildJobServiceTest {
 	}
 
 	@Test
+	void aFailedProgressWriteIsSkippedRatherThanFailingTheRebuild() {
+		when(hold.update(anyString(), any(Object[].class))).thenThrow(new IllegalStateException("progress down"));
+		doAnswer(invocation -> {
+			ActivityService.RebuildProgress progress = invocation.getArgument(3);
+			progress.report("ftp", 1, 2);
+			return null;
+		}).when(activityService).rebuildLedgers(eq(athlete), anySet(), any(), any());
+
+		service.run(JOB_ID);
+
+		assertThat(job.getStatus()).isEqualTo(ThresholdRebuildJobStatus.READY);
+	}
+
+	@Test
 	void aFinishedJobIsNotRunAgain() {
 		job.setStatus(ThresholdRebuildJobStatus.READY);
 
@@ -163,7 +177,7 @@ class ThresholdRebuildJobServiceTest {
 	void givingUpOnTheLockLeavesTheJobAloneRatherThanFailingIt() {
 		// A duplicate run that waited out the whole lock wait while the first run is still going.
 		job.setStatus(ThresholdRebuildJobStatus.PROCESSING);
-		when(rebuildLock.holdForThread(ATHLETE_ID)).thenThrow(new ConflictException(AthleteRebuildLock.BUSY_MESSAGE));
+		when(rebuildLock.holdForThread(ATHLETE_ID, ThresholdRebuildJobService.LOCK_WAIT)).thenThrow(new ConflictException(AthleteRebuildLock.BUSY_MESSAGE));
 
 		service.run(JOB_ID);
 
@@ -180,7 +194,7 @@ class ThresholdRebuildJobServiceTest {
 		java.lang.reflect.Field createdAt = ThresholdRebuildJob.class.getDeclaredField("createdAt");
 		createdAt.setAccessible(true);
 		createdAt.set(job, Instant.now().minus(ThresholdRebuildJobService.LOCK_RETRY_DEADLINE).minusSeconds(60));
-		when(rebuildLock.holdForThread(ATHLETE_ID)).thenThrow(new ConflictException(AthleteRebuildLock.BUSY_MESSAGE));
+		when(rebuildLock.holdForThread(ATHLETE_ID, ThresholdRebuildJobService.LOCK_WAIT)).thenThrow(new ConflictException(AthleteRebuildLock.BUSY_MESSAGE));
 
 		service.run(JOB_ID);
 
@@ -194,7 +208,7 @@ class ThresholdRebuildJobServiceTest {
 		// waits for the athlete's rebuild lock; by the time it has it, the job is done.
 		job.setStatus(ThresholdRebuildJobStatus.PROCESSING);
 		job.setProcessedItems(40);
-		when(rebuildLock.holdForThread(ATHLETE_ID)).thenAnswer(invocation -> {
+		when(rebuildLock.holdForThread(ATHLETE_ID, ThresholdRebuildJobService.LOCK_WAIT)).thenAnswer(invocation -> {
 			job.setStatus(ThresholdRebuildJobStatus.READY);
 			return hold;
 		});

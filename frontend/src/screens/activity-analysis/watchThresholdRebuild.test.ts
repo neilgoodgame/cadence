@@ -61,7 +61,7 @@ describe("watchThresholdRebuild", () => {
     expect(invalidated).toContain("calendar");
   });
 
-  it("refreshes nothing when the rebuild failed", async () => {
+  it("still refreshes when the rebuild failed, since part of it may have committed", async () => {
     getThresholdRebuildJob.mockResolvedValueOnce(reply("failed"));
     const queryClient = new QueryClient();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
@@ -69,7 +69,7 @@ describe("watchThresholdRebuild", () => {
     const finished = await watchThresholdRebuild(queryClient, "usr_1", "trb_1", noSleep);
 
     expect(finished?.status).toBe("failed");
-    expect(invalidate).not.toHaveBeenCalled();
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey?.[0])).toEqual(REBUILD_INVALIDATES);
   });
 
   it("gives up with null after repeated failed polls instead of polling forever", async () => {

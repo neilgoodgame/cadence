@@ -89,6 +89,12 @@ public class ThresholdRebuildJobService {
 	 * writes its own target's row, never waits long behind the job's row locks. */
 	static final int TSS_BATCH_SIZE = 50;
 
+	/** How long a job waits for the athlete's rebuild lock before handing its worker back and
+	 * trying again {@link #LOCK_RETRY_DELAY_SECONDS} later - not the 30 minutes other background
+	 * work waits: with {@link #MAX_CONCURRENT_JOBS} workers, two jobs blocked that long would stop
+	 * every other athlete's. As Django's LOCK_WAIT_SECONDS. */
+	static final Duration LOCK_WAIT = Duration.ofSeconds(30);
+
 	/** A job that gave up waiting for the athlete's rebuild lock is tried again after this. */
 	static final long LOCK_RETRY_DELAY_SECONDS = 60;
 
@@ -253,7 +259,7 @@ public class ThresholdRebuildJobService {
 		try {
 			// Waits out any other rewrite of this athlete's ledgers - including this same job, run
 			// by another instance.
-			hold = rebuildLock.holdForThread(athleteId);
+			hold = rebuildLock.holdForThread(athleteId, LOCK_WAIT);
 		}
 		catch (ConflictException e) {
 			// Another rebuild held the lock for the whole wait - most likely this same job, still
@@ -405,7 +411,14 @@ public class ThresholdRebuildJobService {
 			}
 			lastPhase = phase;
 			lastWriteMillis = now;
-			hold.update(SQL, phase, current, total, jobId);
+			try {
+				hold.update(SQL, phase, current, total, jobId);
+			}
+			catch (RuntimeException e) {
+				// Progress is only for the progress bar: a failed write is skipped, not allowed to
+				// fail a rebuild minutes in.
+				log.warn("Could not record threshold rebuild job {}'s progress", jobId, e);
+			}
 		}
 	}
 }

@@ -888,6 +888,20 @@ def rate_activity(
     return changed
 
 
+def rerate_activity(activity: Activity, athlete: User) -> bool:
+    """Re-rates one stored activity's TSS/intensity from its records and saves it if they changed;
+    returns whether they did. The one path every bulk re-rate (recompute_tss_for_athlete,
+    recompute_tss_for_athlete_from, the background rebuild's rerate_tss_batch) goes through, so
+    they can't score the same activity differently - HR via hr_series_for, so seconds excluded
+    from HR metrics (issue #636) stay out of HR-based TSS. As backend_java's
+    TssRecomputeService.rate."""
+    power_series = list(activity.records.order_by("t").values_list("power", flat=True))
+    if not rate_activity(activity, athlete, power_series, hr_series_for(activity)):
+        return False
+    activity.save(update_fields=["intensity", "tss"])
+    return True
+
+
 @transaction.atomic  # holds the athlete's rebuild lock to the end (rebuild_lock.acquire), as Java's @Transactional
 def recompute_tss_for_athlete(athlete: User) -> int:
     """Bulk equivalent of rate_activity - re-rates every one of the athlete's activities (same
@@ -905,10 +919,7 @@ def recompute_tss_for_athlete(athlete: User) -> int:
     )
     updated = 0
     for activity in candidates:
-        power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = hr_series_for(activity)
-        if rate_activity(activity, athlete, power_series, hr_series):
-            activity.save(update_fields=["intensity", "tss"])
+        if rerate_activity(activity, athlete):
             updated += 1
     return updated
 
@@ -960,10 +971,7 @@ def recompute_tss_for_athlete_from(
         on_progress(0, total)
     updated = 0
     for processed, activity in enumerate(activities, start=1):
-        power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = hr_series_for(activity)
-        if rate_activity(activity, athlete, power_series, hr_series):
-            activity.save(update_fields=["intensity", "tss"])
+        if rerate_activity(activity, athlete):
             updated += 1
         if on_progress is not None:
             on_progress(processed, total)
@@ -1061,10 +1069,7 @@ def rerate_tss_batch(athlete: User, start: date, activity_ids: list[str]) -> int
     rebuild_lock.acquire(athlete.id)
     updated = 0
     for activity in _tss_candidates_from(athlete, start).filter(pk__in=activity_ids).order_by("start_date"):
-        power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
-        if rate_activity(activity, athlete, power_series, hr_series):
-            activity.save(update_fields=["intensity", "tss"])
+        if rerate_activity(activity, athlete):
             updated += 1
     return updated
 

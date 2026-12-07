@@ -23,6 +23,7 @@ ThresholdRebuildJobService otherwise - keep the two in sync.
 import logging
 import time
 from collections.abc import Iterable
+from contextlib import ExitStack
 from datetime import date, timedelta
 
 from django.conf import settings
@@ -55,6 +56,11 @@ TSS_BATCH_SIZE = 50
 
 # A job that gave up waiting for the athlete's rebuild lock is tried again after this.
 LOCK_RETRY_DELAY_SECONDS = 60
+
+# How long a job waits for the athlete's rebuild lock before giving the worker back and trying
+# again LOCK_RETRY_DELAY_SECONDS later - not the 30 minutes other background work waits: a worker
+# blocked that long is one fewer for every other athlete's jobs. As backend_java's LOCK_WAIT.
+LOCK_WAIT_SECONDS = 30
 
 # ...but not once it is this old: by then the lock is held by something stuck (or leaked), not a
 # rebuild that will finish, so the job is marked failed rather than retried forever. As
@@ -132,16 +138,37 @@ def _run_job(job_id: str) -> None:
         if phase == last_phase and current < total and now - last_write < PROGRESS_WRITE_INTERVAL_SECONDS:
             return
         last_phase, last_write = phase, now
-        with progress_connection.cursor() as cursor:
-            cursor.execute(progress_sql, [phase, current, total, job_id])
+        try:
+            with progress_connection.cursor() as cursor:
+                cursor.execute(progress_sql, [phase, current, total, job_id])
+        except Exception:
+            # Progress is only for the progress bar: a failed write is skipped, not allowed to
+            # fail a rebuild minutes in. The final update writes the latest progress anyway.
+            logger.warning("Could not record threshold rebuild job %s's progress", job_id, exc_info=True)
 
     started = time.monotonic()
     try:
         # The athlete's rebuild lock for the whole run, as a session lock on this worker's own
         # connection: it lasts across the ledger transaction and every TSS batch, and the
-        # transaction-scoped acquire() inside them is re-entrant on it. Waits as background work
-        # does - out any other rebuild of this athlete's, including this job run elsewhere.
-        with rebuild_lock.session_lock(job.athlete_id):
+        # transaction-scoped acquire() inside them is re-entrant on it. Waits LOCK_WAIT_SECONDS for
+        # any other rebuild of this athlete's, including this job run elsewhere.
+        with ExitStack() as held:
+            try:
+                held.enter_context(rebuild_lock.session_lock(job.athlete_id, wait_seconds=LOCK_WAIT_SECONDS))
+            except ConflictError:
+                # Another rebuild still holds the lock - most likely this same job, running on
+                # another worker after Celery delivered it again. Not failed (that would contradict
+                # the run still going) and not dropped (it may just have been a long manual
+                # rebuild): tried again shortly. Only the lock's own wait is caught here - a
+                # ConflictError from inside the rebuild fails the job like any other error.
+                logger.warning(
+                    "Threshold rebuild job %s could not get athlete %s's rebuild lock; retrying in %ss",
+                    job_id,
+                    job.athlete_id,
+                    LOCK_RETRY_DELAY_SECONDS,
+                )
+                _retry_later(job_id)
+                return
             current = ThresholdRebuildJob.objects.filter(pk=job_id).values_list("status", flat=True).first()
             if current is None or current in _FINISHED:
                 return
@@ -181,19 +208,6 @@ def _run_job(job_id: str) -> None:
                 processed_items=latest[1],
                 total_items=latest[2],
             )
-    except ConflictError:
-        # Another rebuild held the lock for the whole wait - most likely this same job, still
-        # running on another worker after Celery delivered it again. Not failed (that would
-        # contradict the run still going) and not dropped (it may just have been a long manual
-        # rebuild): tried again shortly.
-        logger.warning(
-            "Threshold rebuild job %s gave up waiting for athlete %s's rebuild lock; retrying in %ss",
-            job_id,
-            job.athlete_id,
-            LOCK_RETRY_DELAY_SECONDS,
-        )
-        _retry_later(job_id)
-        return
     except BaseException as error:
         # BaseException, as Java catches Throwable: a worker shutting down mid-rebuild
         # (SystemExit/KeyboardInterrupt) still leaves the job failed rather than processing forever.

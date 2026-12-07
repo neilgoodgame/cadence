@@ -1,6 +1,7 @@
 package com.cadence.api.common;
 
 import com.cadence.api.common.error.ConflictException;
+import com.zaxxer.hikari.HikariDataSource;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import java.sql.Connection;
@@ -108,6 +109,11 @@ public class AthleteRebuildLock {
 	 * of transactions on this thread - until the returned {@link Hold} is closed. Throws {@link
 	 * ConflictException} if it is still held elsewhere when the wait runs out. */
 	public Hold holdForThread(String athleteId) {
+		return holdForThread(athleteId, BACKGROUND_WAIT);
+	}
+
+	/** As {@link #holdForThread(String)}, waiting {@code wait} instead. */
+	public Hold holdForThread(String athleteId, Duration wait) {
 		Connection connection;
 		try {
 			connection = dataSource.getConnection();
@@ -116,7 +122,7 @@ public class AthleteRebuildLock {
 			throw new IllegalStateException("No connection for the rebuild lock.", e);
 		}
 		try {
-			long deadline = System.nanoTime() + BACKGROUND_WAIT.toNanos();
+			long deadline = System.nanoTime() + wait.toNanos();
 			while (!trySessionLock(connection, athleteId)) {
 				if (System.nanoTime() >= deadline) {
 					throw new ConflictException(BUSY_MESSAGE);
@@ -158,18 +164,7 @@ public class AthleteRebuildLock {
 			@Override
 			public void close() {
 				HELD_BY_THREAD.get().remove(athleteId);
-				try (PreparedStatement statement = connection.prepareStatement(
-						"select pg_advisory_unlock(hashtext(?))")) {
-					statement.setString(1, key(athleteId));
-					statement.execute();
-				}
-				catch (SQLException e) {
-					// Closing the connection below ends its session, which releases the lock anyway.
-					log.warn("Could not release athlete {}'s rebuild lock", athleteId, e);
-				}
-				finally {
-					closeQuietly(connection);
-				}
+				release(connection, athleteId);
 			}
 		};
 	}
@@ -178,7 +173,15 @@ public class AthleteRebuildLock {
 	 * athlete's lock, without keeping it: takes it and lets go at once. For a streamed response to
 	 * fail with a 409 before it starts rather than mid-stream. Throws {@link ConflictException}. */
 	public void waitUntilFree(String athleteId) {
-		try (Connection connection = dataSource.getConnection()) {
+		Connection connection;
+		try {
+			connection = dataSource.getConnection();
+		}
+		catch (SQLException e) {
+			throw new IllegalStateException("No connection for the rebuild lock.", e);
+		}
+		boolean locked = false;
+		try {
 			long deadline = System.nanoTime() + REQUEST_WAIT.toNanos();
 			while (!trySessionLock(connection, athleteId)) {
 				if (System.nanoTime() >= deadline) {
@@ -186,10 +189,7 @@ public class AthleteRebuildLock {
 				}
 				Thread.sleep(POLL_MILLIS);
 			}
-			try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtext(?))")) {
-				statement.setString(1, key(athleteId));
-				statement.execute();
-			}
+			locked = true;
 		}
 		catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
@@ -197,6 +197,48 @@ public class AthleteRebuildLock {
 		}
 		catch (SQLException e) {
 			throw new IllegalStateException("Could not check the rebuild lock.", e);
+		}
+		finally {
+			if (locked) {
+				release(connection, athleteId);
+			}
+			else {
+				closeQuietly(connection);
+			}
+		}
+	}
+
+	/** Releases a session lock taken on {@code connection} and hands the connection back. If the
+	 * unlock fails, the connection is evicted from the pool instead of returned to it: a pooled
+	 * connection's close() keeps its Postgres session open, so the athlete's lock would stay held
+	 * - every rebuild of theirs blocked - until Hikari happened to retire it. Evicting closes the
+	 * physical connection, and ending the session releases the lock. */
+	void release(Connection connection, String athleteId) {
+		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtext(?))")) {
+			statement.setString(1, key(athleteId));
+			statement.execute();
+		}
+		catch (SQLException | RuntimeException e) {
+			log.warn("Could not release athlete {}'s rebuild lock; discarding its connection to end the session",
+					athleteId, e);
+			discard(connection);
+			return;
+		}
+		closeQuietly(connection);
+	}
+
+	private void discard(Connection connection) {
+		try {
+			if (dataSource.isWrapperFor(HikariDataSource.class)) {
+				// Closes the physical connection now, rather than when it is next returned.
+				dataSource.unwrap(HikariDataSource.class).evictConnection(connection);
+			}
+			else {
+				connection.abort(Runnable::run);
+			}
+		}
+		catch (SQLException | RuntimeException e) {
+			log.error("Could not discard the rebuild lock's connection; the lock stays held until it closes", e);
 		}
 	}
 

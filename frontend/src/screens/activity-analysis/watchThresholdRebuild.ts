@@ -18,8 +18,8 @@ export const MAX_FAILED_POLLS = 5;
 /** How long a job may go without any change - status, phase or progress - before it's taken to
  * be stuck (say, queued with no worker to run it) and watching on would only keep Undo disabled.
  * Measured from the last change, not from the start: a job can legitimately sit queued behind the
- * athlete's earlier jobs, and the server waits up to 30 minutes for another rebuild's lock, so
- * this is a little longer than that. */
+ * athlete's earlier jobs, or behind another rebuild's lock (the server retries it every minute or
+ * so, for up to 2 hours). Past this, the dialog stops waiting rather than keep Undo disabled. */
 export const MAX_STALL_MS = 35 * 60 * 1000;
 
 /** Everything that shows TSS, intensity or a threshold - all of which the rebuild can change. */
@@ -45,7 +45,7 @@ function pollDelayMs(retryAfterSeconds: number | null): number {
 }
 
 /** Polls a merge's ThresholdRebuildJob until it finishes, keeping its query cache entry current,
- * then refreshes every view the rebuild changed. Polls as often as the server's Retry-After asks.
+ * then refreshes every view the rebuild changed (even when it failed, since part of it may have committed). Polls as often as the server's Retry-After asks.
  * Runs outside any component, so the refresh still happens when the merge dialog was closed
  * straight away ("In the background"). Resolves with the finished job, or null if it couldn't be
  * read MAX_FAILED_POLLS times running or went MAX_STALL_MS without changing. */
@@ -71,10 +71,10 @@ export async function watchThresholdRebuild(
         deadline = now() + MAX_STALL_MS;
       }
       if (isRebuildFinished(job)) {
-        if (job.status === "ready") {
-          for (const key of REBUILD_INVALIDATES) {
-            queryClient.invalidateQueries({ queryKey: [key] });
-          }
+        // A failed job too: it commits the ledgers, then TSS in batches, so a failure part-way
+        // still leaves some of its changes in place for the views to pick up.
+        for (const key of REBUILD_INVALIDATES) {
+          queryClient.invalidateQueries({ queryKey: [key] });
         }
         return job;
       }
