@@ -1,0 +1,115 @@
+package com.cadence.api.common;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.cadence.api.activities.TssRecomputeService;
+import com.cadence.api.common.error.ConflictException;
+import com.cadence.api.support.IntegrationTest;
+import com.cadence.api.users.User;
+import com.cadence.api.users.UserRepository;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+/** Issue #648: AthleteRebuildLock keeps two athlete-wide rebuilds of one athlete from
+ * overlapping. The "other rebuild" here is a session-level advisory lock on the same key, held on
+ * a connection of the test's own - the same key a running ThresholdRebuildJob's transaction
+ * holds. */
+class AthleteRebuildLockIntegrationTest extends IntegrationTest {
+
+	@Autowired
+	private DataSource dataSource;
+	@Autowired
+	private UserRepository userRepository;
+	@Autowired
+	private TssRecomputeService tssRecomputeService;
+
+	@AfterEach
+	void clearRequest() {
+		RequestContextHolder.resetRequestAttributes();
+	}
+
+	private User newAthlete(String email) {
+		User user = new User();
+		user.setEmail(email);
+		user.setName("Rebuild Lock Test");
+		user.setPassword("irrelevant-for-this-test");
+		return userRepository.save(user);
+	}
+
+	private Connection holdLock(String athleteId) throws Exception {
+		Connection connection = dataSource.getConnection();
+		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_lock(hashtext(?))")) {
+			statement.setString(1, "threshold-rebuild:" + athleteId);
+			statement.execute();
+		}
+		return connection;
+	}
+
+	private void release(Connection connection, String athleteId) throws Exception {
+		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtext(?))")) {
+			statement.setString(1, "threshold-rebuild:" + athleteId);
+			statement.execute();
+		}
+		connection.close();
+	}
+
+	@Test
+	void aRequestGivesUpWithAConflictWhileAnotherRebuildHoldsTheLock() throws Exception {
+		User athlete = newAthlete("rebuild-lock-request@example.cc");
+		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+		Connection held = holdLock(athlete.getId());
+		try {
+			long started = System.nanoTime();
+			assertThatThrownBy(() -> tssRecomputeService.recomputeForAthlete(athlete))
+					.isInstanceOf(ConflictException.class)
+					.hasMessage(AthleteRebuildLock.BUSY_MESSAGE);
+			assertThat(System.nanoTime() - started).isGreaterThanOrEqualTo(AthleteRebuildLock.REQUEST_WAIT.toNanos());
+		}
+		finally {
+			release(held, athlete.getId());
+		}
+		// Free again once the other rebuild is done.
+		assertThat(tssRecomputeService.recomputeForAthlete(athlete)).isZero();
+	}
+
+	@Test
+	void backgroundWorkWaitsForTheOtherRebuildToFinish() throws Exception {
+		User athlete = newAthlete("rebuild-lock-background@example.cc");
+		Connection held = holdLock(athlete.getId());
+		CompletableFuture<Integer> rebuild;
+		try {
+			// No request bound to this thread, so it waits rather than failing.
+			rebuild = CompletableFuture.supplyAsync(() -> tssRecomputeService.recomputeForAthlete(athlete));
+			Thread.sleep(1000);
+			assertThat(rebuild).isNotDone();
+		}
+		finally {
+			release(held, athlete.getId());
+		}
+		assertThat(rebuild.get(10, TimeUnit.SECONDS)).isZero();
+	}
+
+	@Test
+	void differentAthletesDoNotWaitForEachOther() throws Exception {
+		User busy = newAthlete("rebuild-lock-busy@example.cc");
+		User other = newAthlete("rebuild-lock-other@example.cc");
+		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+		Connection held = holdLock(busy.getId());
+		try {
+			assertThat(tssRecomputeService.recomputeForAthlete(other)).isZero();
+		}
+		finally {
+			release(held, busy.getId());
+		}
+	}
+}

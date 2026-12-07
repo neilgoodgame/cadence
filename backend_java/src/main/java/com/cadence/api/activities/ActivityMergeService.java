@@ -464,7 +464,7 @@ public class ActivityMergeService {
 		Activity reloadedTarget = activityRepository.findById(targetId)
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		ActivitySummary after = attach.becamePrimary() ? summarize(reloadedTarget) : before;
-		Integer rebuildActivityCount = attach.becamePrimary()
+		Integer rebuildActivityCount = attach.wouldBecomePrimary()
 				? rebuildActivityCount(reloadedTarget, EnumSet.allOf(ThresholdField.class))
 				: null;
 

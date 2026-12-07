@@ -6645,9 +6645,10 @@ components:
           type: [integer, "null"]
           description: >-
             How many activities the threshold ledger/TSS rebuild re-rates - the target and every
-            later activity that isn't a duplicate or a multisport child. Set on a preview too, so a
-            client can show it before the merge runs. Null when nothing merged can define a
-            threshold.
+            later activity, leaving out duplicates, multisport children and the multisport or
+            transition containers themselves. Set on a preview too (an attach preview counts only
+            if the attach would make the new stream primary), so a client can show it before the
+            merge runs. Null when nothing merged can define a threshold.
           example: 312
 
     ThresholdRebuildJob:

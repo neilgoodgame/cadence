@@ -156,6 +156,34 @@ class ActivityMergeControllerIntegrationTest extends IntegrationTest {
 				.andExpect(status().isBadRequest());
 	}
 
+	/** Issue #648: an attach preview attaches nothing, but still reports how many activities the
+	 * real attach's rebuild would re-rate when it would auto-swap the primary stream - and none when
+	 * it wouldn't (no swap, no rebuild). */
+	@Test
+	void attachPreviewCountsTheRebuildOnlyWhenTheAttachWouldSwapThePrimaryStream() throws Exception {
+		User athlete = newAthlete("merge-controller-attach-preview-count@example.cc");
+		athlete.setHrSource(HrSource.STRAP);
+		athlete = userRepository.save(athlete);
+		Activity target = newActivity(athlete, "Target");
+		Activity source = newActivity(athlete, "Source");
+		addHeartrateRecords(target, 10, 140);
+		addHeartrateRecords(source, 10, 150);
+		String body = "{\"source_id\":\"" + source.getId() + "\",\"fields\":[\"heartrate\"],"
+				+ "\"null_policy\":\"keep_original\",\"offset_seconds\":0,\"preview\":true,"
+				+ "\"copy_mode\":\"attach\",\"source_kind\":\"%s\"}";
+
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body.formatted("strap")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.merge_id").doesNotExist())
+				// The target and the (unhidden) source, both on the target's date.
+				.andExpect(jsonPath("$.threshold_rebuild_activity_count").value(2));
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body.formatted("wrist")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.threshold_rebuild_activity_count").doesNotExist());
+	}
+
 	@Test
 	void mergeWithAttachCopyModeAndHeartrateFieldCreatesASourceAndAutoSwapsWhenSourceKindMatches() throws Exception {
 		User athlete = newAthlete("merge-controller-attach-heartrate@example.cc");

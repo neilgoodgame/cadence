@@ -2,15 +2,21 @@
 eagerly under test (config/settings_test.py), so a queued job has already finished when the merge
 returns. Mirrors backend_java's ThresholdRebuildJobIntegrationTest and ThresholdRebuildJobServiceTest."""
 
+import threading
+import time
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 
-from django.test import TestCase
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
+from django.test import TestCase, TransactionTestCase
 
 from accounts.models import User
 from activities.models import Record
 from activities.tests.helpers import _bearer_client, _make_activity
+from core.exceptions import ConflictError
+from uploads.processing import recompute_tss_for_athlete
 
+from . import rebuild_lock
 from .models import ThresholdRebuildJob
 from .threshold_rebuild import FAILURE_MESSAGE, run_job
 
@@ -104,6 +110,38 @@ class ThresholdRebuildJobTests(TestCase):
         self.assertEqual(response.json()["threshold_rebuild_activity_count"], 2)
         self.assertFalse(ThresholdRebuildJob.objects.filter(athlete=self.athlete).exists())
 
+    def test_a_preview_that_hides_the_source_leaves_it_out_of_the_count(self):
+        target = self._activity(name="Target")
+        source = self._activity(name="Source")
+
+        response = self._merge(target, source, preview=True, hide_source=True)
+
+        self.assertEqual(response.json()["threshold_rebuild_activity_count"], 1)
+
+    def test_an_attach_preview_counts_the_rebuild_only_when_the_attach_would_swap_the_primary_stream(self):
+        self.athlete.hr_source = "strap"
+        self.athlete.save(update_fields=["hr_source"])
+        target = _make_activity(self.athlete, sport="bike", start_date=self.start, moving_time=600, name="Target")
+        source = _make_activity(self.athlete, sport="bike", start_date=self.start, moving_time=600, name="Source")
+        for activity, heartrate in ((target, 140), (source, 150)):
+            for t in range(10):
+                Record.objects.create(activity=activity, t=t, ts=self.start + timedelta(seconds=t), heartrate=heartrate)
+        body = {
+            "fields": ["heartrate"],
+            "null_policy": "keep_original",
+            "offset_seconds": 0,
+            "preview": True,
+            "copy_mode": "attach",
+        }
+
+        swapping = self._merge(target, source, **body, source_kind="strap")
+        not_swapping = self._merge(target, source, **body, source_kind="wrist")
+
+        self.assertEqual(swapping.status_code, 200)
+        self.assertIsNone(swapping.json()["merge_id"])
+        self.assertEqual(swapping.json()["threshold_rebuild_activity_count"], 2)
+        self.assertIsNone(not_swapping.json()["threshold_rebuild_activity_count"])
+
     def test_inline_is_not_accepted_from_the_api(self):
         target = self._activity(name="Target")
         source = self._activity(name="Source")
@@ -144,6 +182,28 @@ class ThresholdRebuildJobTests(TestCase):
         self.assertEqual(job.error_message, FAILURE_MESSAGE)
         self.assertIsNotNone(job.completed_at)
 
+    def test_a_rebuild_that_fails_part_way_leaves_nothing_half_written(self):
+        """The ledger phase writes, then the TSS phase throws: the job's one transaction rolls the
+        ledger write back too, as backend_java's does."""
+        self.athlete.ftp = 250
+        self.athlete.save(update_fields=["ftp"])
+        job = ThresholdRebuildJob.objects.create(athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1))
+
+        def ledger_phase_that_writes(athlete, field, from_date):
+            User.objects.filter(pk=athlete.pk).update(ftp=999)
+            yield 1, 1
+
+        with (
+            patch("uploads.processing.rebuild_history_stream_from", side_effect=ledger_phase_that_writes),
+            patch("uploads.processing.recompute_tss_for_athlete_from", side_effect=RuntimeError("TSS failed")),
+        ):
+            run_job(job.id)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, "failed")
+        self.athlete.refresh_from_db()
+        self.assertEqual(self.athlete.ftp, 250)
+
     def test_a_finished_job_is_not_run_again(self):
         job = ThresholdRebuildJob.objects.create(
             athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1), status="ready"
@@ -153,3 +213,54 @@ class ThresholdRebuildJobTests(TestCase):
             run_job(job.id)
 
         cascade.assert_not_called()
+
+
+class AthleteRebuildLockTests(TransactionTestCase):
+    """Issue #648: rebuild_lock keeps two athlete-wide rebuilds of one athlete from overlapping. The
+    "other rebuild" is a session-level advisory lock on the same key, held on a connection of the
+    test's own - the same key a running ThresholdRebuildJob's transaction holds. A
+    TransactionTestCase, so the two connections really are separate sessions."""
+
+    def setUp(self):
+        self.athlete = User.objects.create_user(email="rebuild-lock@example.cc", password="x", name="Athlete")
+        self.other = connections.create_connection(DEFAULT_DB_ALIAS)
+        # The background test releases it from a timer thread.
+        self.other.inc_thread_sharing()
+        with self.other.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_lock(hashtext(%s))", [f"threshold-rebuild:{self.athlete.id}"])
+
+    def tearDown(self):
+        self.other.close()
+        self.other.dec_thread_sharing()
+
+    def _release(self):
+        with self.other.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [f"threshold-rebuild:{self.athlete.id}"])
+
+    def test_a_request_gives_up_with_a_conflict_while_another_rebuild_holds_the_lock(self):
+        with patch.object(rebuild_lock, "REQUEST_WAIT_SECONDS", 0.5), self.assertRaises(ConflictError):
+            with transaction.atomic():
+                recompute_tss_for_athlete(self.athlete)
+        self._release()
+        with transaction.atomic():
+            self.assertEqual(recompute_tss_for_athlete(self.athlete), 0)
+
+    def test_background_work_waits_for_the_other_rebuild_to_finish(self):
+        timer = threading.Timer(0.5, self._release)
+        timer.start()
+        started = time.monotonic()
+        # A short ceiling, so a release that never comes fails the test rather than hanging it.
+        with (
+            patch.object(rebuild_lock, "BACKGROUND_WAIT_SECONDS", 10),
+            rebuild_lock.background_wait(),
+            transaction.atomic(),
+        ):
+            recompute_tss_for_athlete(self.athlete)
+        timer.join()
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+
+    def test_another_athlete_does_not_wait(self):
+        other_athlete = User.objects.create_user(email="rebuild-lock-other@example.cc", password="x", name="Other")
+        with transaction.atomic():
+            self.assertEqual(recompute_tss_for_athlete(other_athlete), 0)
+        self._release()

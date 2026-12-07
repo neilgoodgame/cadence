@@ -224,7 +224,9 @@ def _run_attach(
             apply_duplicate_change(source, was_duplicate=False, is_duplicate=True)
         target.refresh_from_db()
         after = _summarize(target)
-        rebuild_activity_count = _rebuild_activity_count(target, THRESHOLD_FIELDS if result.became_primary else ())
+        rebuild_activity_count = _rebuild_activity_count(
+            target, THRESHOLD_FIELDS if result.would_become_primary else ()
+        )
         if preview:
             transaction.set_rollback(True)
         else:

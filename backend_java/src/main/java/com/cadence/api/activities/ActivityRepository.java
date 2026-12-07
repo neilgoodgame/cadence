@@ -125,10 +125,14 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 			+ "and a.parentActivity is null and a.primaryActivity is null")
 	List<Activity> findRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
 
-	// The size of findRecomputeCandidatesAfter, without loading the activities - the merge
-	// preview's "this rebuild re-rates N activities" count (issue #648).
+	// The merge preview's "N activities affected" count (issue #648), without loading anything:
+	// the activities a rebuild from :start re-rates - not multisport children, duplicates, or the
+	// multisport/transition containers themselves (which carry no TSS of their own). Django's
+	// count_tss_candidates_from counts the same set.
 	@Query("select count(a) from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
-			+ "and a.parentActivity is null and a.primaryActivity is null")
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
+			+ "com.cadence.api.common.domain.Sport.TRANSITION)")
 	long countRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
 
 	// As findRecomputeCandidatesAfter, one sport only (issue #616): a threshold exclusion changes

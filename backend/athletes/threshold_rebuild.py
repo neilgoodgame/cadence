@@ -9,9 +9,10 @@ id in seconds; the client either moves on or polls
 GET /v1/athletes/{id}/threshold-rebuild-jobs/{job_id} to show a progress bar.
 
 The job runs as a Celery task (athletes.tasks.run_threshold_rebuild), the same as
-BestEffortRecomputeJob. Unlike backend_java's ThresholdRebuildJobService it doesn't serialise
-jobs per athlete or resume unfinished ones at startup: this backend isn't deployed, and Celery's
-own delivery covers a worker restart for a queued task. Mirrors backend_java's
+BestEffortRecomputeJob, in one transaction holding the athlete's rebuild lock
+(athletes/rebuild_lock.py), so it never overlaps another rewrite of the same ledgers. Unlike
+backend_java's ThresholdRebuildJobService it doesn't resume unfinished jobs at startup: this
+backend isn't deployed, and Celery's own delivery covers a worker restart for a queued task. Mirrors backend_java's
 ThresholdRebuildJobService otherwise - keep the two in sync.
 """
 
@@ -20,12 +21,14 @@ import time
 from collections.abc import Iterable
 from datetime import date
 
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.utils import timezone
 
 from accounts.models import User
 from activities.models import Activity
 
 from .models import ThresholdRebuildJob
+from .rebuild_lock import background_wait
 
 logger = logging.getLogger(__name__)
 
@@ -73,14 +76,26 @@ def run_job(job_id: str) -> None:
 
     last_phase: str | None = None
     last_write = 0.0
+    latest: tuple[str | None, int, int | None] = (None, 0, None)
+
+    # Progress goes over a connection of its own: the rebuild's transaction stays open until it
+    # finishes, so writes through the default connection would only become visible to a poller at
+    # the very end. Same reason backend_java's ProgressWriter uses a REQUIRES_NEW transaction.
+    progress_connection = connections.create_connection(DEFAULT_DB_ALIAS)
+    progress_sql = (
+        f"UPDATE {ThresholdRebuildJob._meta.db_table} SET phase = %s, processed_items = %s, total_items = %s "
+        "WHERE id = %s"
+    )
 
     def progress(phase: str, current: int, total: int) -> None:
-        nonlocal last_phase, last_write
+        nonlocal last_phase, last_write, latest
+        latest = (phase, current, total)
         now = time.monotonic()
         if phase == last_phase and current < total and now - last_write < PROGRESS_WRITE_INTERVAL_SECONDS:
             return
         last_phase, last_write = phase, now
-        ThresholdRebuildJob.objects.filter(pk=job_id).update(phase=phase, processed_items=current, total_items=total)
+        with progress_connection.cursor() as cursor:
+            cursor.execute(progress_sql, [phase, current, total, job_id])
 
     started = time.monotonic()
     logger.info(
@@ -91,12 +106,23 @@ def run_job(job_id: str) -> None:
         job.from_date,
     )
     try:
-        recompute_after_duplicate_change(job.athlete, job.fields, from_date=job.from_date, progress=progress)
+        # One transaction, so a failure part-way leaves the ledgers and TSS as they were rather
+        # than half rewritten - as backend_java's job does. background_wait: the rebuild lock
+        # (athletes/rebuild_lock.py) waits out another rebuild of this athlete's instead of
+        # failing after a request's few seconds.
+        with background_wait(), transaction.atomic():
+            recompute_after_duplicate_change(job.athlete, job.fields, from_date=job.from_date, progress=progress)
     except Exception:
         logger.exception("Threshold rebuild job %s failed after %.0f ms", job_id, (time.monotonic() - started) * 1000)
         ThresholdRebuildJob.objects.filter(pk=job_id).update(
             status="failed", error_message=FAILURE_MESSAGE, completed_at=timezone.now()
         )
         return
-    ThresholdRebuildJob.objects.filter(pk=job_id).update(status="ready", completed_at=timezone.now())
+    finally:
+        progress_connection.close()
+    # The final progress too, through this connection - the progress connection's last write may
+    # have been throttled away.
+    ThresholdRebuildJob.objects.filter(pk=job_id).update(
+        status="ready", completed_at=timezone.now(), phase=latest[0], processed_items=latest[1], total_items=latest[2]
+    )
     logger.info("Threshold rebuild job %s finished in %.0f ms", job_id, (time.monotonic() - started) * 1000)

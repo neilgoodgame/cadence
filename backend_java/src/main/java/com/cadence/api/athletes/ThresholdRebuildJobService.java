@@ -40,11 +40,13 @@ import org.springframework.transaction.support.TransactionTemplate;
  * in seconds and returns the job id; the client either moves on or polls {@code GET
  * /v1/athletes/{id}/threshold-rebuild-jobs/{job_id}} to show a progress bar.
  *
- * <p>Jobs for one athlete run one at a time, in the order they were dispatched: two overlapping
- * rebuilds of the same ledger would race on its delete-then-rewrite (same hazard {@code
- * RecomputeLockRegistry} guards against). In-memory, like that registry - correct because the API
- * runs as a single instance. A job left queued/processing by a restart (a deploy mid-rebuild rolls
- * its transaction back) is picked up again at startup.
+ * <p>Jobs for one athlete run one at a time, in the order they were dispatched, and at most
+ * {@link #MAX_CONCURRENT_JOBS} run at once overall. The rebuild itself also takes {@link
+ * com.cadence.api.common.AthleteRebuildLock}, so it never overlaps any other rewrite of the same
+ * athlete's ledgers or TSS (a manual rebuild, an unmerge's or duplicate change's inline cascade) -
+ * it waits for one already running, and those wait briefly for it, then fail with a 409. A job
+ * left queued/processing by a restart (a deploy mid-rebuild rolls its transaction back) is picked
+ * up again at startup.
  *
  * <p>{@code cadence.threshold-rebuild-jobs.inline=true} runs each job on the committing thread
  * instead of in the background - for tests that assert on the rebuild's effects straight after
@@ -59,6 +61,12 @@ public class ThresholdRebuildJobService {
 	 * of each phase), so a rebuild over thousands of activities isn't also thousands of commits. */
 	private static final long PROGRESS_WRITE_INTERVAL_MS = 1000;
 
+	/** At most this many jobs run at once; the rest wait their turn. Each running job holds one
+	 * database connection for its rebuild transaction and briefly takes a second for every
+	 * progress write, so an unbounded number (say, every job a restart left unfinished, resumed
+	 * together) could drain Hikari's pool and stall ordinary requests. */
+	static final int MAX_CONCURRENT_JOBS = 2;
+
 	/** Shown to the athlete; the real cause is logged. An exception message can carry SQL or
 	 * internal ids, so it isn't passed through. */
 	static final String FAILURE_MESSAGE = "The rebuild failed. Run it again from Preferences > Best efforts.";
@@ -68,7 +76,8 @@ public class ThresholdRebuildJobService {
 	private final ActivityService activityService;
 	private final TransactionTemplate newTransaction;
 	private final boolean inline;
-	private final Executor executor = Executors.newVirtualThreadPerTaskExecutor();
+	private final Executor executor = Executors.newFixedThreadPool(MAX_CONCURRENT_JOBS,
+			Thread.ofVirtual().name("threshold-rebuild-", 0).factory());
 	private final ConcurrentHashMap<String, ReentrantLock> athleteLocks = new ConcurrentHashMap<>();
 
 	public ThresholdRebuildJobService(ThresholdRebuildJobRepository jobRepository, UserRepository userRepository,

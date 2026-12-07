@@ -21,7 +21,7 @@ from core.auth_context import get_effective_athlete_id
 from core.derived import DEFAULT_FITNESS_WINDOW_DAYS, compute_fitness_series
 from core.permissions import user_may_read, user_may_write
 
-from . import threshold_exclusions, threshold_suggestions
+from . import rebuild_lock, threshold_exclusions, threshold_suggestions
 from .decay_load import load_by_day_for_athlete
 from .models import (
     BestEffortRecomputeJob,
@@ -973,8 +973,11 @@ def _recompute_threshold_history_stream(athlete: User, field: str) -> Iterator[s
     # dataflow from request.query_params through here as a reflected-XSS pattern even though
     # _validate_threshold_field's whitelist check already makes it safe).
     total = 0
-    for current, total in rebuild_history_stream(athlete, field):
-        yield f"data: {json.dumps({'current': current, 'total': total})}\n\n"
+    # Outside a transaction, so rebuild_history_stream's own transaction-scoped lock can't hold -
+    # this waits out (and then blocks) a background ThresholdRebuildJob or inline cascade instead.
+    with rebuild_lock.session_lock(athlete.id):
+        for current, total in rebuild_history_stream(athlete, field):
+            yield f"data: {json.dumps({'current': current, 'total': total})}\n\n"
     threshold_suggestions.invalidate(athlete.id)
     yield f"event: done\ndata: {json.dumps({'total': total})}\n\n"
 

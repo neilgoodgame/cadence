@@ -50,6 +50,9 @@ class AttachResult:
     # than a genuine 0 W reading or a missing sample - always 0 outside field="power", and for
     # power whenever zero_policy="keep".
     dropouts_nulled: int = 0
+    # Issue #648: whether the attach auto-swaps the primary stream - set on a preview too, where
+    # became_primary is always False because nothing was attached.
+    would_become_primary: bool = False
 
 
 class SourceSummary(NamedTuple):
@@ -209,7 +212,17 @@ def attach_stream(
             nulled += 1
 
     if preview:
-        return AttachResult(None, resolved_offset, score, False, None, copied, nulled, dropouts_nulled)
+        return AttachResult(
+            None,
+            resolved_offset,
+            score,
+            False,
+            None,
+            copied,
+            nulled,
+            dropouts_nulled,
+            would_become_primary=_should_auto_swap_on_attach(field, source_kind, source, target, target.athlete),
+        )
 
     with transaction.atomic():
         activity_source = ActivitySource.objects.create(
@@ -240,7 +253,15 @@ def attach_stream(
             became_primary = True
 
     return AttachResult(
-        activity_source.id, resolved_offset, score, became_primary, demoted_source_id, copied, nulled, dropouts_nulled
+        activity_source.id,
+        resolved_offset,
+        score,
+        became_primary,
+        demoted_source_id,
+        copied,
+        nulled,
+        dropouts_nulled,
+        would_become_primary=became_primary,
     )
 
 

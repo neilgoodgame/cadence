@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { mergeActivity, unmergeActivity } from "../../api/activities";
-import { getThresholdRebuildJob } from "../../api/athletes";
 import {
   ApiError,
   MERGE_ACTIVITY_FIELDS,
@@ -14,6 +13,7 @@ import {
   type ThresholdRebuildJob,
 } from "../../api/types";
 import { MergeOverlayChart } from "./MergeOverlayChart";
+import { rebuildJobQueryKey, watchThresholdRebuild } from "./watchThresholdRebuild";
 import {
   REBUILD_CHOICES,
   rebuildScopeLabel,
@@ -25,7 +25,6 @@ import {
 } from "./mergeThresholdRebuild";
 
 // How often the dialog polls a queued rebuild while it's open.
-const REBUILD_POLL_MS = 2000;
 
 function errorMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
@@ -200,6 +199,7 @@ export function MergeDialog({
   const [hideSource, setHideSource] = useState(defaultHideSource);
   const [applied, setApplied] = useState<MergeResult | null>(null);
   const [rebuildChoice, setRebuildChoice] = useState<RebuildChoice>("background");
+  const [rebuildUnreadable, setRebuildUnreadable] = useState(false);
 
   const fieldsArray = useMemo(() => Array.from(fields).sort(), [fields]);
 
@@ -231,6 +231,13 @@ export function MergeDialog({
       }),
     onSuccess: (result) => {
       setApplied(result);
+      // Watched outside the dialog, so the refresh when it lands still happens if the dialog is
+      // closed first. The dialog reads the job from the cache entry the watcher keeps current.
+      if (result.threshold_rebuild_job_id) {
+        void watchThresholdRebuild(queryClient, target.athlete_id, result.threshold_rebuild_job_id).then((job) => {
+          if (job === null) setRebuildUnreadable(true);
+        });
+      }
       queryClient.invalidateQueries({ queryKey: ["activity"] });
       queryClient.invalidateQueries({ queryKey: ["activities"] });
       queryClient.invalidateQueries({ queryKey: ["duplicate-candidates"] });
@@ -239,24 +246,15 @@ export function MergeDialog({
   });
 
   const rebuildJobId = applied?.threshold_rebuild_job_id ?? null;
-  const rebuildJobQuery = useQuery({
-    queryKey: ["threshold-rebuild-job", rebuildJobId],
-    queryFn: () => getThresholdRebuildJob(target.athlete_id, rebuildJobId!),
-    enabled: rebuildJobId != null,
-    refetchInterval: (query) => (isRebuildFinished(query.state.data) ? false : REBUILD_POLL_MS),
-  });
-  const rebuildJob = rebuildJobQuery.data;
-  const rebuildRunning = rebuildJobId != null && !isRebuildFinished(rebuildJob);
-
-  // The rebuild re-rates TSS/intensity on every later activity and can move thresholds, so
-  // refresh what shows them once it lands.
-  const rebuildStatus = rebuildJob?.status;
-  useEffect(() => {
-    if (rebuildStatus !== "ready") return;
-    for (const key of ["activity", "activities", "thresholds", "threshold-history", "threshold-suggestions", "fitness"]) {
-      queryClient.invalidateQueries({ queryKey: [key] });
-    }
-  }, [rebuildStatus, queryClient]);
+  // Never fetches itself: watchThresholdRebuild polls and writes this cache entry.
+  const rebuildJob = useQuery<ThresholdRebuildJob>({
+    queryKey: rebuildJobQueryKey(rebuildJobId ?? ""),
+    queryFn: () => Promise.reject(new Error("Read from the cache only.")),
+    enabled: false,
+  }).data;
+  // Not "running" once the job can't be read any more either - otherwise a lost job would keep
+  // Undo disabled for good.
+  const rebuildRunning = rebuildJobId != null && !rebuildUnreadable && !isRebuildFinished(rebuildJob);
 
   const undoMutation = useMutation({
     mutationFn: () => unmergeActivity(target.id),
@@ -320,8 +318,10 @@ export function MergeDialog({
                 <SummaryRow label="TSS" before={applied.before.tss} after={applied.after.tss} unit="" />
               </div>
               <RebuildStatus choice={rebuildChoice} outcome={applied.threshold_rebuild} job={rebuildJob} />
-              {rebuildJobQuery.isError && (
-                <div style={{ fontSize: 13, color: "var(--danger, #c0392b)" }}>{errorMessage(rebuildJobQuery.error)}</div>
+              {rebuildUnreadable && (
+                <div style={{ fontSize: 13, color: "var(--danger, #c0392b)" }}>
+                  Couldn't check on the rebuild. If thresholds or TSS look out of date, rebuild them from Preferences &gt; Best efforts.
+                </div>
               )}
               {undoMutation.isError && <div style={{ fontSize: 13, color: "var(--danger, #c0392b)" }}>{errorMessage(undoMutation.error)}</div>}
             </>

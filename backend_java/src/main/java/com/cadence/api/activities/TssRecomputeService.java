@@ -4,6 +4,7 @@ import com.cadence.api.activities.calc.NormalizedPowerCalculator;
 import com.cadence.api.activities.calc.RunningPowerSanitizer;
 import com.cadence.api.activities.calc.TssCalculator;
 import com.cadence.api.athletes.ZoneService;
+import com.cadence.api.common.AthleteRebuildLock;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.athletes.ZoneSet;
 import com.cadence.api.athletes.ZoneType;
@@ -22,8 +23,11 @@ public class TssRecomputeService {
 	private final RecordRepository recordRepository;
 	private final ZoneService zoneService;
 
+	private final AthleteRebuildLock rebuildLock;
+
 	public TssRecomputeService(ActivityRepository activityRepository, RecordRepository recordRepository,
-			ZoneService zoneService) {
+			ZoneService zoneService, AthleteRebuildLock rebuildLock) {
+		this.rebuildLock = rebuildLock;
 		this.activityRepository = activityRepository;
 		this.recordRepository = recordRepository;
 		this.zoneService = zoneService;
@@ -44,6 +48,7 @@ public class TssRecomputeService {
 
 	@Transactional
 	public int recomputeForAthlete(User athlete) {
+		rebuildLock.acquire(athlete.getId());
 		List<Activity> activities = activityRepository.findRecomputeCandidates(athlete.getId());
 		int updated = 0;
 		for (Activity activity : activities) {
@@ -68,6 +73,7 @@ public class TssRecomputeService {
 	@Transactional
 	public int recomputeForAthleteFromWithProgress(User athlete, Instant start,
 			java.util.function.BiConsumer<Integer, Integer> onProgress) {
+		rebuildLock.acquire(athlete.getId());
 		List<Activity> activities = activityRepository.findRecomputeCandidatesAfter(athlete.getId(), start);
 		int updated = 0;
 		int processed = 0;
@@ -87,6 +93,7 @@ public class TssRecomputeService {
 	 * Mirrors Django's recompute_tss_for_athlete_from(sport=...). */
 	@Transactional
 	public int recomputeForAthleteFrom(User athlete, Instant start, com.cadence.api.common.domain.Sport sport) {
+		rebuildLock.acquire(athlete.getId());
 		return rateAll(activityRepository.findRecomputeCandidatesAfterForSport(athlete.getId(), start, sport), athlete);
 	}
 

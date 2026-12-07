@@ -858,7 +858,9 @@ def recompute_tss_for_athlete(athlete: User) -> int:
     from the "Recompute TSS" action it reuses, same reason rate_activity itself is a shared
     helper (issue #481)."""
     from activities.models import Activity
+    from athletes import rebuild_lock
 
+    rebuild_lock.acquire(athlete.id)
     candidates = Activity.objects.filter(athlete=athlete, parent_activity__isnull=True).exclude(
         sport__in=("multisport", "transition")
     )
@@ -884,9 +886,10 @@ def _tss_candidates_from(athlete: User, start: date, sport: str | None = None):
 
 
 def count_tss_candidates_from(athlete: User, start: date) -> int:
-    """How many activities recompute_tss_for_athlete_from(athlete, start) would re-rate - the merge
-    preview's "this rebuild re-rates N activities" count (issue #648)."""
-    return _tss_candidates_from(athlete, start).count()
+    """The merge preview's "N activities affected" count (issue #648): the activities a rebuild from
+    `start` re-rates, leaving out duplicates too - the same set backend_java's
+    ActivityRepository.countRecomputeCandidatesAfter counts."""
+    return _tss_candidates_from(athlete, start).filter(primary_activity__isnull=True).count()
 
 
 def recompute_tss_for_athlete_from(
@@ -901,6 +904,9 @@ def recompute_tss_for_athlete_from(
     narrows it further to one sport, for a change to one threshold field's ledger, which only
     that field's sport is rated against. Mirrors backend_java's
     TssRecomputeService.recomputeForAthleteFrom - keep the two in sync when changing either."""
+    from athletes import rebuild_lock
+
+    rebuild_lock.acquire(athlete.id)
     activities = list(_tss_candidates_from(athlete, start, sport))
     total = len(activities)
     if on_progress is not None:

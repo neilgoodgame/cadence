@@ -2,6 +2,7 @@ package com.cadence.api.activities;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
+import java.util.Locale;
 
 /** When a real merge runs the athlete-wide threshold-ledger/TSS rebuild that follows it (the
  * target's own stats are always re-derived straight away).
@@ -19,15 +20,18 @@ public enum ThresholdRebuildMode {
 
 	@JsonValue
 	public String wireValue() {
-		return name().toLowerCase();
+		return name().toLowerCase(Locale.ROOT);
 	}
 
+	/** Only the exact lowercase API values - the same set Django's serializer accepts. */
 	@JsonCreator
 	public static ThresholdRebuildMode fromWireValue(String value) {
-		ThresholdRebuildMode mode = ThresholdRebuildMode.valueOf(value.toUpperCase());
-		if (mode == INLINE) {
-			throw new IllegalArgumentException("threshold_rebuild must be queue or skip.");
+		if (QUEUE.wireValue().equals(value)) {
+			return QUEUE;
 		}
-		return mode;
+		if (SKIP.wireValue().equals(value)) {
+			return SKIP;
+		}
+		throw new IllegalArgumentException("threshold_rebuild must be queue or skip.");
 	}
 }

@@ -21,6 +21,7 @@ from accounts.models import User
 from activities.models import Activity, Record
 from races.models import Race
 
+from . import rebuild_lock
 from .models import AcceptedThresholdCandidate, ExcludedThresholdCandidate, ThresholdHistory
 from .threshold_decay import DecaySettings, Step, decay_load_ratio, decay_target
 
@@ -1242,6 +1243,7 @@ def rebuild_history_stream(athlete: User, field: str) -> Iterator[tuple[int, int
     resimulate_suffix isn't a generator (simulate's day loop has no natural per-activity hook),
     so this yields a single (1, 1) progress tuple instead of one per activity - a known,
     disclosed limitation of this slice, not a correctness gap."""
+    rebuild_lock.acquire(athlete.id)
     if athlete.threshold_decay_enabled:
         from .threshold_decay_recompute import resimulate_suffix
 
@@ -1309,6 +1311,7 @@ def rebuild_history_stream_from(athlete: User, field: str, from_date: date) -> I
     state. rerate_activities=False: the caller re-rates once for all changed fields, so this
     yields a single (1, 1) progress tuple instead of one per activity, same disclosed limitation
     as rebuild_history_stream's own decay branch."""
+    rebuild_lock.acquire(athlete.id)
     if athlete.threshold_decay_enabled:
         from .threshold_decay_recompute import resimulate_suffix
 
