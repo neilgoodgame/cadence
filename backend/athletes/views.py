@@ -1057,8 +1057,10 @@ class ThresholdRebuildJobDetailView(APIView):
     backend_java's ThresholdRebuildJobController."""
 
     def get(self, request: Request, id: str, job_id: str) -> Response:
+        # Access first, as Java does: looking the job up first would answer 404 or 403 depending
+        # on whether the id exists, telling a caller without access which job ids are real.
+        _require_read(request, id)
         job = get_object_or_404(ThresholdRebuildJob, pk=job_id, athlete_id=id)
-        _require_read(request, job.athlete_id)
 
         response = Response(ThresholdRebuildJobSerializer(job).data)
         if job.status in ("queued", "processing"):

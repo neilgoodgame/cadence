@@ -129,12 +129,29 @@ def _validate(target: Activity, source: Activity, fields: list[str], hide_source
     if unknown:
         raise ValidationError({"fields": f"Unknown field(s): {', '.join(unknown)}."})
     if hide_source:
-        # Already a duplicate of *this* target (e.g. auto-marked at import) is fine - see
-        # _already_hidden_under; only a duplicate of some other activity is refused.
-        if source.primary_activity_id is not None and not _already_hidden_under(source, target):
-            raise ValidationError({"source_id": "This activity is already a duplicate of another activity."})
-        if _is_multisport_linked(source) or _is_multisport_linked(target):
-            raise ValidationError({"source_id": "Multisport sessions and their legs cannot be hidden as duplicates."})
+        refusal = _hide_refusal(target, source)
+        if refusal:
+            raise ValidationError({"source_id": refusal})
+
+
+def _hide_refusal(target: Activity, source: Activity) -> str | None:
+    """Why hide_source can't apply to this pair, or None if it can."""
+    # Already a duplicate of *this* target (e.g. auto-marked at import) is fine - see
+    # _already_hidden_under; only a duplicate of some other activity is refused.
+    if source.primary_activity_id is not None and not _already_hidden_under(source, target):
+        return "This activity is already a duplicate of another activity."
+    if _is_multisport_linked(source) or _is_multisport_linked(target):
+        return "Multisport sessions and their legs cannot be hidden as duplicates."
+    return None
+
+
+def _preview_hide_source(target: Activity, source: Activity, hide_source: bool, preview: bool) -> bool:
+    """A preview sends hide_source only so its activity count leaves the hidden source out (issue
+    #648). One that can't apply is ignored there rather than failing the whole preview - the merge
+    itself still refuses it, with the reason."""
+    if preview and hide_source and _hide_refusal(target, source):
+        return False
+    return hide_source
 
 
 def _resolve_offset(target: Activity, source: Activity, offset_seconds: int | None) -> tuple[int, float | None]:
@@ -192,6 +209,7 @@ def _run_attach(
     (issue #541) is likewise only meaningful for fields=["power"]."""
     target = get_object_or_404(Activity, pk=target_id)
     source = get_object_or_404(Activity, pk=source_id)
+    hide_source = _preview_hide_source(target, source, hide_source, preview)
     _validate(target, source, fields, hide_source)
     if len(fields) != 1 or fields[0] not in ATTACHABLE_FIELDS:
         raise ValidationError(
@@ -299,6 +317,7 @@ def run_merge(
 
     target = get_object_or_404(Activity, pk=target_id)
     source = get_object_or_404(Activity, pk=source_id)
+    hide_source = _preview_hide_source(target, source, hide_source, preview)
     _validate(target, source, fields, hide_source)
 
     resolved_offset, score = _resolve_offset(target, source, offset_seconds)

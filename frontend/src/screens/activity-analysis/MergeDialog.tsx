@@ -32,6 +32,11 @@ function errorMessage(err: unknown): string {
 
 /** The bike default is power-only (the Kickr/pedal-offset case #501 was written for); other
  * sports start with nothing pre-ticked, since there's no one obviously-right channel to prefer. */
+/** Whether `key` is `prefix` plus exactly one more element. */
+function sameExceptLast(key: readonly unknown[], prefix: readonly unknown[]): boolean {
+  return key.length === prefix.length + 1 && prefix.every((part, i) => Object.is(part, key[i]));
+}
+
 function defaultFields(sport: Activity["sport"]): string[] {
   return sport === "bike" ? ["power"] : [];
 }
@@ -203,8 +208,9 @@ export function MergeDialog({
 
   const fieldsArray = useMemo(() => Array.from(fields).sort(), [fields]);
 
+  const previewKeyWithoutHide = ["merge-preview", target.id, source.id, fieldsArray.join(","), nullPolicy, offsetOverride];
   const previewQuery = useQuery({
-    queryKey: ["merge-preview", target.id, source.id, fieldsArray.join(","), nullPolicy, offsetOverride, hideSource],
+    queryKey: [...previewKeyWithoutHide, hideSource],
     queryFn: () =>
       mergeActivity(target.id, {
         source_id: source.id,
@@ -216,6 +222,10 @@ export function MergeDialog({
         preview: true,
       }),
     enabled: fieldsArray.length > 0 && !applied,
+    // Toggling "hide source" re-runs the preview (it changes only the activity count): keep the
+    // diff on screen meanwhile. Any other change starts from an empty preview, never a stale one.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery && sameExceptLast(previousQuery.queryKey, previewKeyWithoutHide) ? previous : undefined,
   });
 
   const mergeMutation = useMutation({
@@ -320,7 +330,7 @@ export function MergeDialog({
               <RebuildStatus choice={rebuildChoice} outcome={applied.threshold_rebuild} job={rebuildJob} />
               {rebuildUnreadable && (
                 <div style={{ fontSize: 13, color: "var(--danger, #c0392b)" }}>
-                  Couldn't check on the rebuild. If thresholds or TSS look out of date, rebuild them from Preferences &gt; Best efforts.
+                  Stopped checking on the rebuild: it couldn't be read, or it's taking far longer than it should. If thresholds or TSS look out of date, rebuild them from Preferences &gt; Best efforts.
                 </div>
               )}
               {undoMutation.isError && <div style={{ fontSize: 13, color: "var(--danger, #c0392b)" }}>{errorMessage(undoMutation.error)}</div>}

@@ -154,16 +154,31 @@ public class ActivityMergeService {
 			throw new ValidationException("Unknown field(s): " + String.join(", ", unknown), "fields");
 		}
 		if (hideSource) {
-			// Already a duplicate of *this* target (e.g. auto-marked at import) is fine - see
-			// alreadyHiddenUnder; only a duplicate of some other activity is refused.
-			if (source.getPrimaryActivity() != null && !alreadyHiddenUnder(source, target)) {
-				throw new ValidationException("This activity is already a duplicate of another activity.", "source_id");
-			}
-			if (isMultisportLinked(source) || isMultisportLinked(target)) {
-				throw new ValidationException(
-						"Multisport sessions and their legs cannot be hidden as duplicates.", "source_id");
+			String refusal = hideRefusal(target, source);
+			if (refusal != null) {
+				throw new ValidationException(refusal, "source_id");
 			}
 		}
+	}
+
+	/** Why hideSource can't apply to this pair, or null if it can. */
+	private String hideRefusal(Activity target, Activity source) {
+		// Already a duplicate of *this* target (e.g. auto-marked at import) is fine - see
+		// alreadyHiddenUnder; only a duplicate of some other activity is refused.
+		if (source.getPrimaryActivity() != null && !alreadyHiddenUnder(source, target)) {
+			return "This activity is already a duplicate of another activity.";
+		}
+		if (isMultisportLinked(source) || isMultisportLinked(target)) {
+			return "Multisport sessions and their legs cannot be hidden as duplicates.";
+		}
+		return null;
+	}
+
+	/** A preview sends hideSource only so its activity count leaves the hidden source out (issue
+	 * #648). One that can't apply is ignored there rather than failing the whole preview - the merge
+	 * itself still refuses it, with the reason. Mirrors Django's _preview_hide_source. */
+	private boolean previewHideSource(Activity target, Activity source, boolean hideSource, boolean preview) {
+		return hideSource && !(preview && hideRefusal(target, source) != null);
 	}
 
 	private record OffsetResolution(int offsetSeconds, Double score) {
@@ -262,6 +277,7 @@ public class ActivityMergeService {
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		Activity source = activityRepository.findById(sourceId)
 				.orElseThrow(() -> new NotFoundException("No such activity."));
+		hideSource = previewHideSource(target, source, hideSource, preview);
 		validate(target, source, fields, hideSource);
 
 		OffsetResolution offset = resolveOffset(target, source, offsetSecondsOverride);
@@ -433,6 +449,7 @@ public class ActivityMergeService {
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		Activity source = activityRepository.findById(sourceId)
 				.orElseThrow(() -> new NotFoundException("No such activity."));
+		hideSource = previewHideSource(target, source, hideSource, preview);
 		validate(target, source, fields, hideSource);
 
 		ActivitySummary before = summarize(target);

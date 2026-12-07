@@ -156,6 +156,28 @@ class ActivityMergeControllerIntegrationTest extends IntegrationTest {
 				.andExpect(status().isBadRequest());
 	}
 
+	/** Issue #648: the merge dialog's preview sends hide_source for its activity count. One that
+	 * can't apply (here: the source is already a duplicate of another activity) is ignored by the
+	 * preview rather than failing it; the merge itself still refuses it. */
+	@Test
+	void previewIgnoresAHideSourceThatCannotApplyButTheMergeStillRefusesIt() throws Exception {
+		User athlete = newAthlete("merge-controller-preview-hide@example.cc");
+		Activity target = newActivity(athlete, "Target");
+		Activity source = newActivity(athlete, "Source");
+		Activity elsewhere = newActivity(athlete, "Elsewhere");
+		source.setPrimaryActivity(elsewhere);
+		activityRepository.save(source);
+		String body = "{\"source_id\":\"" + source.getId() + "\",\"fields\":[\"name\"],"
+				+ "\"null_policy\":\"keep_original\",\"offset_seconds\":0,\"hide_source\":true";
+
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body + ",\"preview\":true}"))
+				.andExpect(status().isOk());
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body + "}"))
+				.andExpect(status().isBadRequest());
+	}
+
 	/** Issue #648: an attach preview attaches nothing, but still reports how many activities the
 	 * real attach's rebuild would re-rate when it would auto-swap the primary stream - and none when
 	 * it wouldn't (no swap, no rebuild). */

@@ -1165,7 +1165,11 @@ paths:
                 hide_source:
                   type: boolean
                   default: false
-                  description: Marks source_id as a hidden #498 duplicate of this (target) activity.
+                  description: >-
+                    Marks source_id as a hidden #498 duplicate of this (target) activity. On a
+                    preview it only leaves the source out of threshold_rebuild_activity_count, and
+                    one that can't apply (the source is a duplicate of another activity, or either
+                    is multisport-linked) is ignored there; the merge itself rejects it with a 400.
                 preview:
                   type: boolean
                   default: false
@@ -6646,7 +6650,8 @@ components:
           description: >-
             How many activities the threshold ledger/TSS rebuild re-rates - the target and every
             later activity, leaving out duplicates, multisport children and the multisport or
-            transition containers themselves. Set on a preview too (an attach preview counts only
+            transition containers themselves; the same set the rebuild job's TSS phase reports as
+            total_items. Set on a preview too (an attach preview counts only
             if the attach would make the new stream primary), so a client can show it before the
             merge runs. Null when nothing merged can define a threshold.
           example: 312

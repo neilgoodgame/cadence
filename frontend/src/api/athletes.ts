@@ -292,8 +292,15 @@ export async function* recomputeStatsStream(athleteId: string): AsyncGenerator<R
 }
 
 /** The threshold-history/TSS rebuild a merge queued (MergeResult.threshold_rebuild_job_id). */
-export function getThresholdRebuildJob(athleteId: string, jobId: string): Promise<ThresholdRebuildJob> {
-  return apiFetch<ThresholdRebuildJob>(`/v1/athletes/${athleteId}/threshold-rebuild-jobs/${jobId}`);
+/** The job, plus the server's Retry-After (seconds; sent while the job is unfinished). */
+export async function getThresholdRebuildJob(
+  athleteId: string,
+  jobId: string,
+): Promise<{ job: ThresholdRebuildJob; retryAfterSeconds: number | null }> {
+  const { data, retryAfterSeconds } = await apiFetchWithHeaders<ThresholdRebuildJob>(
+    `/v1/athletes/${athleteId}/threshold-rebuild-jobs/${jobId}`,
+  );
+  return { job: data, retryAfterSeconds };
 }
 
 export function trimBestEfforts(athleteId: string): Promise<void> {

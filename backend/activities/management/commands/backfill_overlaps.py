@@ -27,6 +27,7 @@ docstring for the full merge-vs-flag decision.
 """
 
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 
 from accounts.models import User
 from activities.overlap_detection import resolve_pair
@@ -133,8 +134,11 @@ class Command(BaseCommand):
 
         for affected_id in affected_athlete_ids:
             athlete = User.objects.get(pk=affected_id)
-            for field in _THRESHOLD_FIELDS:
-                for _ in rebuild_history_stream(athlete, field):
-                    pass
-            rerated = recompute_tss_for_athlete(athlete)
+            # One transaction per athlete: holds their rebuild lock (athletes/rebuild_lock.py) over
+            # the whole rebuild, and leaves nothing half-rebuilt if it fails.
+            with transaction.atomic():
+                for field in _THRESHOLD_FIELDS:
+                    for _ in rebuild_history_stream(athlete, field):
+                        pass
+                rerated = recompute_tss_for_athlete(athlete)
             self.stdout.write(f"[{affected_id}] Rebuilt threshold history and re-rated {rerated} activity/activities.")

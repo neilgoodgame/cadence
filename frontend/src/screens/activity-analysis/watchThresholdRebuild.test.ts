@@ -1,7 +1,16 @@
 import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThresholdRebuildJob } from "../../api/types";
-import { MAX_FAILED_POLLS, REBUILD_INVALIDATES, rebuildJobQueryKey, watchThresholdRebuild } from "./watchThresholdRebuild";
+import {
+  MAX_FAILED_POLLS,
+  MAX_POLL_MS,
+  MAX_WATCH_MS,
+  MIN_POLL_MS,
+  REBUILD_INVALIDATES,
+  REBUILD_POLL_MS,
+  rebuildJobQueryKey,
+  watchThresholdRebuild,
+} from "./watchThresholdRebuild";
 
 const getThresholdRebuildJob = vi.fn();
 vi.mock("../../api/athletes", () => ({
@@ -26,6 +35,10 @@ function job(status: ThresholdRebuildJob["status"]): ThresholdRebuildJob {
   };
 }
 
+function reply(status: ThresholdRebuildJob["status"], retryAfterSeconds: number | null = null) {
+  return { job: job(status), retryAfterSeconds };
+}
+
 const noSleep = () => Promise.resolve();
 
 describe("watchThresholdRebuild", () => {
@@ -34,7 +47,7 @@ describe("watchThresholdRebuild", () => {
   });
 
   it("polls until ready, keeps the cache current, then refreshes every view the rebuild changes", async () => {
-    getThresholdRebuildJob.mockResolvedValueOnce(job("processing")).mockResolvedValueOnce(job("ready"));
+    getThresholdRebuildJob.mockResolvedValueOnce(reply("processing")).mockResolvedValueOnce(reply("ready"));
     const queryClient = new QueryClient();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
@@ -49,7 +62,7 @@ describe("watchThresholdRebuild", () => {
   });
 
   it("refreshes nothing when the rebuild failed", async () => {
-    getThresholdRebuildJob.mockResolvedValueOnce(job("failed"));
+    getThresholdRebuildJob.mockResolvedValueOnce(reply("failed"));
     const queryClient = new QueryClient();
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
@@ -72,12 +85,50 @@ describe("watchThresholdRebuild", () => {
     getThresholdRebuildJob
       .mockRejectedValueOnce(new Error("blip"))
       .mockRejectedValueOnce(new Error("blip"))
-      .mockResolvedValueOnce(job("processing"))
+      .mockResolvedValueOnce(reply("processing"))
       .mockRejectedValueOnce(new Error("blip"))
-      .mockResolvedValueOnce(job("ready"));
+      .mockResolvedValueOnce(reply("ready"));
 
     const finished = await watchThresholdRebuild(new QueryClient(), "usr_1", "trb_1", noSleep);
 
     expect(finished?.status).toBe("ready");
+  });
+
+  it("waits as long as the server's Retry-After asks, within bounds", async () => {
+    getThresholdRebuildJob
+      .mockResolvedValueOnce(reply("processing", 5))
+      .mockResolvedValueOnce(reply("processing", 0))
+      .mockResolvedValueOnce(reply("processing", 3600))
+      .mockResolvedValueOnce(reply("processing"))
+      .mockResolvedValueOnce(reply("ready"));
+    const sleeps: number[] = [];
+
+    await watchThresholdRebuild(new QueryClient(), "usr_1", "trb_1", (ms) => {
+      sleeps.push(ms);
+      return Promise.resolve();
+    });
+
+    expect(sleeps).toEqual([5000, MIN_POLL_MS, MAX_POLL_MS, REBUILD_POLL_MS]);
+  });
+
+  it("gives up with null on a job that never finishes, so Undo isn't disabled for good", async () => {
+    // Say, queued with no worker to run it.
+    getThresholdRebuildJob.mockResolvedValue(reply("queued", 2));
+    let clock = 0;
+
+    const finished = await watchThresholdRebuild(
+      new QueryClient(),
+      "usr_1",
+      "trb_1",
+      (ms) => {
+        clock += ms;
+        return Promise.resolve();
+      },
+      () => clock,
+    );
+
+    expect(finished).toBeNull();
+    expect(clock).toBeLessThanOrEqual(MAX_WATCH_MS);
+    expect(getThresholdRebuildJob).toHaveBeenCalledTimes(MAX_WATCH_MS / 2000 + 1);
   });
 });

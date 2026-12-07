@@ -120,15 +120,19 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	// recomputeAfterDuplicateChange's from-date variant (issue #545) - same multisport/duplicate
 	// exclusion as findRecomputeCandidates above, scoped to activities on/after the earliest
 	// changed activity's date: a duplicate-status change can only alter the ledger (and thus any
-	// rating) from that date onward, so earlier activities keep their stored TSS/intensity.
+	// rating) from that date onward, so earlier activities keep their stored TSS/intensity. Also
+	// leaves out multisport/transition containers (issue #648): their TSS is the sum of their legs'
+	// (PostProcessNewActivityTasklet), which rating their own mixed-sport stream would overwrite.
+	// Exactly the set countRecomputeCandidatesAfter counts, so the merge preview's "N activities
+	// affected" is the job's progress total. Django's _tss_candidates_from selects the same set.
 	@Query("select a from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
-			+ "and a.parentActivity is null and a.primaryActivity is null")
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
+			+ "com.cadence.api.common.domain.Sport.TRANSITION)")
 	List<Activity> findRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
 
 	// The merge preview's "N activities affected" count (issue #648), without loading anything:
-	// the activities a rebuild from :start re-rates - not multisport children, duplicates, or the
-	// multisport/transition containers themselves (which carry no TSS of their own). Django's
-	// count_tss_candidates_from counts the same set.
+	// the set findRecomputeCandidatesAfter returns.
 	@Query("select count(a) from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
 			+ "and a.parentActivity is null and a.primaryActivity is null "
 			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "

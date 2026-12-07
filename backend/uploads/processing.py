@@ -850,6 +850,7 @@ def rate_activity(
     return changed
 
 
+@transaction.atomic  # holds the athlete's rebuild lock to the end (rebuild_lock.acquire), as Java's @Transactional
 def recompute_tss_for_athlete(athlete: User) -> int:
     """Bulk equivalent of rate_activity - re-rates every one of the athlete's activities (same
     candidate set athletes.views.RecomputeAthleteTssView already uses) and returns how many
@@ -875,10 +876,14 @@ def recompute_tss_for_athlete(athlete: User) -> int:
 
 
 def _tss_candidates_from(athlete: User, start: date, sport: str | None = None):
+    """The activities a from-date re-rate covers: no multisport legs or containers (a container's
+    TSS is the sum of its legs'), and no duplicates (issue #648 - as backend_java's
+    ActivityRepository.findRecomputeCandidatesAfter; a duplicate is out of the fitness trend
+    anyway). The merge preview's count is this same set, so it matches the job's progress total."""
     from activities.models import Activity
 
     candidates = Activity.objects.filter(
-        athlete=athlete, parent_activity__isnull=True, start_date__date__gte=start
+        athlete=athlete, parent_activity__isnull=True, primary_activity__isnull=True, start_date__date__gte=start
     ).exclude(sport__in=("multisport", "transition"))
     if sport is not None:
         candidates = candidates.filter(sport=sport)
@@ -887,11 +892,12 @@ def _tss_candidates_from(athlete: User, start: date, sport: str | None = None):
 
 def count_tss_candidates_from(athlete: User, start: date) -> int:
     """The merge preview's "N activities affected" count (issue #648): the activities a rebuild from
-    `start` re-rates, leaving out duplicates too - the same set backend_java's
-    ActivityRepository.countRecomputeCandidatesAfter counts."""
-    return _tss_candidates_from(athlete, start).filter(primary_activity__isnull=True).count()
+    `start` re-rates - the same set backend_java's ActivityRepository.countRecomputeCandidatesAfter
+    counts."""
+    return _tss_candidates_from(athlete, start).count()
 
 
+@transaction.atomic  # as recompute_tss_for_athlete
 def recompute_tss_for_athlete_from(
     athlete: User,
     start: date,
@@ -923,6 +929,7 @@ def recompute_tss_for_athlete_from(
     return updated
 
 
+@transaction.atomic  # one rebuild lock (rebuild_lock.acquire) over the whole cascade, as Java's @Transactional
 def recompute_after_duplicate_change(
     athlete: User,
     fields: Iterable[str] | None = None,

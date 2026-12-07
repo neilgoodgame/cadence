@@ -118,6 +118,19 @@ class ThresholdRebuildJobTests(TestCase):
 
         self.assertEqual(response.json()["threshold_rebuild_activity_count"], 1)
 
+    def test_a_preview_ignores_a_hide_source_that_cannot_apply_but_the_merge_still_refuses_it(self):
+        target = self._activity(name="Target")
+        source = self._activity(name="Source")
+        elsewhere = self._activity(name="Elsewhere")
+        source.primary_activity = elsewhere
+        source.save(update_fields=["primary_activity"])
+
+        preview = self._merge(target, source, preview=True, hide_source=True)
+        merge = self._merge(target, source, hide_source=True)
+
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(merge.status_code, 400)
+
     def test_an_attach_preview_counts_the_rebuild_only_when_the_attach_would_swap_the_primary_stream(self):
         self.athlete.hr_source = "strap"
         self.athlete.save(update_fields=["hr_source"])
@@ -159,6 +172,33 @@ class ThresholdRebuildJobTests(TestCase):
         response = _bearer_client(other).get(f"/v1/athletes/{other.id}/threshold-rebuild-jobs/{job_id}")
 
         self.assertEqual(response.status_code, 404)
+
+    def test_a_caller_without_access_is_refused_alike_whether_or_not_the_job_exists(self):
+        """Access is checked before the lookup, as Java does, so the answer says nothing about
+        which job ids exist."""
+        other = User.objects.create_user(email="rebuild-job-snoop@example.cc", password="x", name="Snoop")
+        job = ThresholdRebuildJob.objects.create(athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1))
+        base = f"/v1/athletes/{self.athlete.id}/threshold-rebuild-jobs"
+
+        real = _bearer_client(other).get(f"{base}/{job.id}")
+        made_up = _bearer_client(other).get(f"{base}/trb_doesnotexist")
+
+        self.assertEqual(real.status_code, 403)
+        self.assertEqual(made_up.status_code, 403)
+
+    def test_the_affected_count_is_the_jobs_progress_total_with_a_duplicate_present(self):
+        target = self._activity(name="Target")
+        source = self._activity(name="Source")
+        duplicate = self._activity(name="Duplicate")
+        duplicate.primary_activity = target
+        duplicate.save(update_fields=["primary_activity"])
+
+        body = self._merge(target, source).json()
+
+        job = ThresholdRebuildJob.objects.get(pk=body["threshold_rebuild_job_id"])
+        self.assertEqual(job.phase, "tss")
+        self.assertEqual(body["threshold_rebuild_activity_count"], 2)
+        self.assertEqual(job.total_items, 2)
 
     def test_an_unfinished_job_sends_retry_after(self):
         job = ThresholdRebuildJob.objects.create(athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1))
@@ -258,6 +298,55 @@ class AthleteRebuildLockTests(TransactionTestCase):
             recompute_tss_for_athlete(self.athlete)
         timer.join()
         self.assertGreaterEqual(time.monotonic() - started, 0.4)
+
+    def test_a_rebuild_called_outside_a_transaction_still_takes_the_lock(self):
+        # recompute_tss_for_athlete opens its own transaction, as Java's @Transactional does, so an
+        # upload task or the manual recompute calling it bare can't overlap the other rebuild.
+        with patch.object(rebuild_lock, "REQUEST_WAIT_SECONDS", 0.5), self.assertRaises(ConflictError):
+            recompute_tss_for_athlete(self.athlete)
+        self._release()
+        self.assertEqual(recompute_tss_for_athlete(self.athlete), 0)
+
+    def test_acquire_outside_a_transaction_refuses_rather_than_doing_nothing(self):
+        self._release()
+        with self.assertRaises(RuntimeError):
+            rebuild_lock.acquire(self.athlete.id)
+        # Unless the athlete's session lock is held - the manual recompute's stream.
+        with rebuild_lock.session_lock(self.athlete.id):
+            rebuild_lock.acquire(self.athlete.id)
+        with self.assertRaises(RuntimeError):
+            rebuild_lock.acquire(self.athlete.id)
+
+    def test_a_second_run_of_a_job_waits_for_the_first_and_then_does_nothing(self):
+        """Celery delivering the task again while the first run is going: the second run waits for
+        the rebuild lock rather than resetting the first's progress, then finds the job ready."""
+        job = ThresholdRebuildJob.objects.create(
+            athlete=self.athlete,
+            fields=["ftp"],
+            from_date=date(2026, 3, 1),
+            status="processing",
+            phase="ftp",
+            processed_items=40,
+            total_items=100,
+        )
+
+        def first_run_finishes():
+            ThresholdRebuildJob.objects.filter(pk=job.pk).update(status="ready", processed_items=100)
+            self._release()
+
+        timer = threading.Timer(0.5, first_run_finishes)
+        timer.start()
+        with (
+            patch.object(rebuild_lock, "BACKGROUND_WAIT_SECONDS", 10),
+            patch("uploads.processing.recompute_after_duplicate_change") as cascade,
+        ):
+            run_job(job.id)
+        timer.join()
+
+        cascade.assert_not_called()
+        job.refresh_from_db()
+        self.assertEqual(job.status, "ready")
+        self.assertEqual(job.processed_items, 100)
 
     def test_another_athlete_does_not_wait(self):
         other_athlete = User.objects.create_user(email="rebuild-lock-other@example.cc", password="x", name="Other")

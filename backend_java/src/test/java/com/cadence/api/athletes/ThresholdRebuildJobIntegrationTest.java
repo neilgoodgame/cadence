@@ -13,6 +13,7 @@ import com.cadence.api.activities.ActivityService;
 import com.cadence.api.activities.Record;
 import com.cadence.api.activities.RecordId;
 import com.cadence.api.activities.RecordRepository;
+import com.cadence.api.common.AthleteRebuildLock;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.tokens.AccessTokenService;
@@ -20,12 +21,17 @@ import com.cadence.api.tokens.dto.CreateAccessTokenRequest;
 import com.cadence.api.users.User;
 import com.cadence.api.users.UserRepository;
 import com.jayway.jsonpath.JsonPath;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -61,6 +67,34 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 	private ActivityService activityService;
 	@Autowired
 	private PlatformTransactionManager transactionManager;
+	@Autowired
+	private AthleteRebuildLock rebuildLock;
+	@Autowired
+	private DataSource dataSource;
+
+	private ThresholdRebuildJobService backgroundService() {
+		return new ThresholdRebuildJobService(jobRepository, userRepository, activityService, rebuildLock,
+				transactionManager, false);
+	}
+
+	/** Holds the athlete's rebuild lock on a connection of the test's own, as another instance's
+	 * running rebuild would. */
+	private Connection holdRebuildLock(User athlete) throws Exception {
+		Connection connection = dataSource.getConnection();
+		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_lock(hashtext(?))")) {
+			statement.setString(1, "threshold-rebuild:" + athlete.getId());
+			statement.execute();
+		}
+		return connection;
+	}
+
+	private void releaseRebuildLock(Connection connection, User athlete) throws Exception {
+		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtext(?))")) {
+			statement.setString(1, "threshold-rebuild:" + athlete.getId());
+			statement.execute();
+		}
+		connection.close();
+	}
 
 	private User newAthlete(String email) {
 		User user = new User();
@@ -215,8 +249,7 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 	void aBackgroundJobRunsAfterQueueReturns() throws Exception {
 		User athlete = newAthlete("rebuild-job-background@example.cc");
 		Activity activity = newActivity(athlete, Sport.BIKE, "Ride");
-		ThresholdRebuildJobService backgroundService = new ThresholdRebuildJobService(jobRepository, userRepository,
-				activityService, transactionManager, false);
+		ThresholdRebuildJobService backgroundService = backgroundService();
 
 		String jobId = backgroundService.queue(athlete, activity, EnumSet.of(ThresholdField.FTP),
 				LocalDate.of(2026, 3, 1)).getId();
@@ -242,6 +275,73 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 		ThresholdRebuildJob resumed = jobRepository.findById(orphan.getId()).orElseThrow();
 		assertThat(resumed.getStatus()).isEqualTo(ThresholdRebuildJobStatus.READY);
 		assertThat(resumed.getCompletedAt()).isNotNull();
+	}
+
+	@Test
+	void oneAthletesQueuedJobsDoNotHoldUpAnotherAthletes() throws Exception {
+		User busy = newAthlete("rebuild-job-starve-busy@example.cc");
+		User other = newAthlete("rebuild-job-starve-other@example.cc");
+		Activity busyActivity = newActivity(busy, Sport.BIKE, "Busy ride");
+		Activity otherActivity = newActivity(other, Sport.BIKE, "Other ride");
+		ThresholdRebuildJobService service = backgroundService();
+		LocalDate from = LocalDate.of(2026, 3, 1);
+
+		Connection held = holdRebuildLock(busy);
+		String firstBusy;
+		String secondBusy;
+		try {
+			// Two jobs for the blocked athlete: before #648's review fix they took both workers.
+			firstBusy = service.queue(busy, busyActivity, EnumSet.of(ThresholdField.FTP), from).getId();
+			secondBusy = service.queue(busy, busyActivity, EnumSet.of(ThresholdField.FTP), from).getId();
+			String otherJob = service.queue(other, otherActivity, EnumSet.of(ThresholdField.FTP), from).getId();
+
+			assertThat(awaitFinished(otherJob, Duration.ofSeconds(30)).getStatus())
+					.isEqualTo(ThresholdRebuildJobStatus.READY);
+			assertThat(jobRepository.findById(firstBusy).orElseThrow().getStatus().isFinished()).isFalse();
+		}
+		finally {
+			releaseRebuildLock(held, busy);
+		}
+		assertThat(awaitFinished(firstBusy, Duration.ofSeconds(30)).getStatus()).isEqualTo(ThresholdRebuildJobStatus.READY);
+		assertThat(awaitFinished(secondBusy, Duration.ofSeconds(30)).getStatus()).isEqualTo(ThresholdRebuildJobStatus.READY);
+	}
+
+	@Test
+	void aJobStillRunningElsewhereIsNotResetOrRunTwice() throws Exception {
+		// Rolling deploy: the new instance resumes a job the old instance is still running.
+		User athlete = newAthlete("rebuild-job-rolling@example.cc");
+		ThresholdRebuildJob running = new ThresholdRebuildJob();
+		running.setAthlete(athlete);
+		running.setFields(List.of("ftp"));
+		running.setFromDate(LocalDate.of(2026, 3, 1));
+		running.setStatus(ThresholdRebuildJobStatus.PROCESSING);
+		running.setPhase("ftp");
+		running.setProcessedItems(40);
+		running.setTotalItems(100);
+		String jobId = jobRepository.save(running).getId();
+
+		Connection held = holdRebuildLock(athlete);
+		CompletableFuture<Void> resumed;
+		try {
+			resumed = CompletableFuture.runAsync(() -> backgroundService().run(jobId));
+			Thread.sleep(1000);
+			// Waiting for the lock, not resetting the old instance's progress.
+			assertThat(resumed).isNotDone();
+			assertThat(jobRepository.findById(jobId).orElseThrow().getProcessedItems()).isEqualTo(40);
+			// The old instance finishes.
+			ThresholdRebuildJob finished = jobRepository.findById(jobId).orElseThrow();
+			finished.setStatus(ThresholdRebuildJobStatus.READY);
+			finished.setProcessedItems(100);
+			jobRepository.save(finished);
+		}
+		finally {
+			releaseRebuildLock(held, athlete);
+		}
+		resumed.get(10, TimeUnit.SECONDS);
+
+		ThresholdRebuildJob after = jobRepository.findById(jobId).orElseThrow();
+		assertThat(after.getStatus()).isEqualTo(ThresholdRebuildJobStatus.READY);
+		assertThat(after.getProcessedItems()).isEqualTo(100);
 	}
 
 	private ThresholdRebuildJob awaitFinished(String jobId, Duration timeout) throws InterruptedException {
