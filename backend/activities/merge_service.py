@@ -119,14 +119,31 @@ def _rebuild_activity_count_hiding_source(target: Activity, source: Activity, co
     return count_tss_candidates_from(target.athlete, target.start_date.date(), excluding_id=source.pk)
 
 
-def _lock_before_writing_if_inline(target: Activity, preview: bool, mode: ThresholdRebuildMode) -> None:
+def _lock_before_writing_if_inline(
+    target: Activity,
+    source: Activity,
+    fields: list[str],
+    hide_source: bool,
+    preview: bool,
+    mode: ThresholdRebuildMode,
+) -> bool:
     """An "inline" merge (ingest-time auto-merge) runs the athlete-wide rebuild in its own
     transaction, which takes the athlete's rebuild lock. Taken there - after this merge has written
     the target's rows - it would be waited for while holding row locks a background rebuild may
     need, and neither would give way until the lock wait ran out. So it is taken here, before
-    anything is written (issue #648). Mirrors backend_java's lockBeforeWritingIfInline."""
-    if not preview and mode == "inline":
-        rebuild_lock.acquire(target.athlete_id)
+    anything is written (issue #648). Mirrors backend_java's lockBeforeWritingIfInline.
+
+    The wait can be long (up to the background wait) and the merge validated its pair before it,
+    so once the lock is held the pair is read again and checked again: the source may meanwhile
+    have been hidden under another activity, say. Returns whether it did, for the caller to
+    re-derive anything it read from the pair earlier."""
+    if preview or mode != "inline":
+        return False
+    rebuild_lock.acquire(target.athlete_id)
+    target.refresh_from_db()
+    source.refresh_from_db()
+    _validate(target, source, fields, hide_source)
+    return True
 
 
 def _is_multisport_linked(activity: Activity) -> bool:
@@ -244,7 +261,8 @@ def _run_attach(
     merge_row: Merge | None = None
 
     with transaction.atomic():
-        _lock_before_writing_if_inline(target, preview, threshold_rebuild)
+        if _lock_before_writing_if_inline(target, source, fields, hide_source, preview, threshold_rebuild):
+            before = _summarize(target)
         # Before the attach and the hide change it.
         already_hidden = _already_hidden_under(source, target)
         result = attach_stream(
@@ -373,7 +391,8 @@ def run_merge(
     merge_row: Merge | None = None
 
     with transaction.atomic():
-        _lock_before_writing_if_inline(target, preview, threshold_rebuild)
+        if _lock_before_writing_if_inline(target, source, fields, hide_source, preview, threshold_rebuild):
+            before = _summarize(target)
         counts = apply_merge_fields(target_id, source_id, fields, null_policy, resolved_offset, zero_policy)
         # Code review finding on issue #540's own PR: an overwrite merge can rewrite a field
         # out from under an active StreamPatch with no conflict check - see

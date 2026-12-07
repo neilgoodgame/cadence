@@ -3059,7 +3059,8 @@ paths:
       description: >-
         Progress of the threshold ledger/TSS rebuild a merge queued (MergeResult
         threshold_rebuild_job_id). Poll while status is queued or processing, honouring
-        Retry-After. A job left unfinished by a server restart is restarted automatically.
+        Retry-After. On the Java backend, a job left unfinished by a server restart is restarted automatically; the Django backend
+        relies on its task queue redelivering it instead, so a lost message can leave a job queued.
       responses:
         "200":
           description: The job's current state.

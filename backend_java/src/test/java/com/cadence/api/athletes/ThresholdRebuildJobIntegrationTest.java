@@ -84,7 +84,7 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 	 * running rebuild would. */
 	private Connection holdRebuildLock(User athlete) throws Exception {
 		Connection connection = dataSource.getConnection();
-		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_lock(hashtext(?))")) {
+		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_lock(hashtextextended(?, 0))")) {
 			statement.setString(1, "threshold-rebuild:" + athlete.getId());
 			statement.execute();
 		}
@@ -92,7 +92,7 @@ class ThresholdRebuildJobIntegrationTest extends IntegrationTest {
 	}
 
 	private void releaseRebuildLock(Connection connection, User athlete) throws Exception {
-		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtext(?))")) {
+		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtextextended(?, 0))")) {
 			statement.setString(1, "threshold-rebuild:" + athlete.getId());
 			statement.execute();
 		}

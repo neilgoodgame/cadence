@@ -15,6 +15,7 @@ import com.cadence.api.athletes.dto.ThresholdSummaryEntry;
 import com.cadence.api.athletes.dto.ZoneSetReplaceRequest;
 import com.cadence.api.athletes.dto.ZoneSetReplaceResponse;
 import com.cadence.api.athletes.dto.ZoneSetResponse;
+import com.cadence.api.common.AthleteRebuildLock;
 import com.cadence.api.common.RecomputeLockRegistry;
 import com.cadence.api.common.SseHeartbeat;
 import com.cadence.api.common.error.ConflictException;
@@ -289,7 +290,11 @@ public class AthleteController {
 				() -> emitter.send(SseEmitter.event().name("heartbeat").data("{}")), HEARTBEAT_INTERVAL_SECONDS);
 
 		taskExecutor.execute(() -> {
-			try {
+			// This thread has no request attributes, so a bare acquire() inside the rebuild would
+			// wait as background work does - up to 30 minutes of silence, past CloudFront's cut-off,
+			// if a job took the lock after the check above. Take it here with a request's wait
+			// instead: a ConflictException is the "busy" error event below, within seconds.
+			try (AthleteRebuildLock.Hold hold = rebuildLock.holdForThread(id, AthleteRebuildLock.REQUEST_WAIT)) {
 				int total = thresholdHistoryService.rebuildHistory(
 						athlete, field, (current, totalCount) -> sendProgress(emitter, current, totalCount));
 				thresholdSuggestionService.invalidate(id);
@@ -300,7 +305,7 @@ public class AthleteController {
 				// whole (background-length) wait: say so, as Django's stream does.
 				try {
 					emitter.send(SseEmitter.event().name("error")
-							.data("{\"message\":\"" + com.cadence.api.common.AthleteRebuildLock.BUSY_MESSAGE + "\"}"));
+							.data("{\"message\":\"" + AthleteRebuildLock.BUSY_MESSAGE + "\"}"));
 					emitter.complete();
 				} catch (Exception sendFailed) {
 					emitter.completeWithError(e);

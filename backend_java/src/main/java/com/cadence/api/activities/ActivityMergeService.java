@@ -11,6 +11,8 @@ import com.cadence.api.athletes.ThresholdRebuildJobService;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.NotFoundException;
 import com.cadence.api.common.error.ValidationException;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -117,6 +119,8 @@ public class ActivityMergeService {
 	private final ThresholdRebuildJobService thresholdRebuildJobService;
 
 	private final com.cadence.api.common.AthleteRebuildLock rebuildLock;
+	@PersistenceContext
+	private EntityManager entityManager;
 
 	public ActivityMergeService(ActivityRepository activityRepository, RecordRepository recordRepository,
 			MergeRepository mergeRepository, ActivitySourceRepository sourceRepository,
@@ -178,9 +182,16 @@ public class ActivityMergeService {
 	 * written the target's rows - it would be waited for while holding row locks a background
 	 * rebuild may need, and neither would give way until the lock wait ran out. So it is taken
 	 * here, before anything is written (issue #648). */
-	private void lockBeforeWritingIfInline(Activity target, boolean preview, ThresholdRebuildMode thresholdRebuild) {
+	private void lockBeforeWritingIfInline(Activity target, Activity source, List<String> fields, boolean hideSource,
+			boolean preview, ThresholdRebuildMode thresholdRebuild) {
 		if (!preview && thresholdRebuild == ThresholdRebuildMode.INLINE) {
 			rebuildLock.acquire(target.getAthlete().getId());
+			// The wait can be long (up to the background wait) and the pair was validated before
+			// it, so read it again and check again now the lock is held: the source may meanwhile
+			// have been hidden under another activity, say.
+			entityManager.refresh(target);
+			entityManager.refresh(source);
+			validate(target, source, fields, hideSource);
 		}
 	}
 
@@ -302,7 +313,7 @@ public class ActivityMergeService {
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		hideSource = previewHideSource(target, source, hideSource, preview);
 		validate(target, source, fields, hideSource);
-		lockBeforeWritingIfInline(target, preview, thresholdRebuild);
+		lockBeforeWritingIfInline(target, source, fields, hideSource, preview, thresholdRebuild);
 
 		OffsetResolution offset = resolveOffset(target, source, offsetSecondsOverride);
 		ActivitySummary before = summarize(target);
@@ -497,7 +508,7 @@ public class ActivityMergeService {
 				.orElseThrow(() -> new NotFoundException("No such activity."));
 		hideSource = previewHideSource(target, source, hideSource, preview);
 		validate(target, source, fields, hideSource);
-		lockBeforeWritingIfInline(target, preview, thresholdRebuild);
+		lockBeforeWritingIfInline(target, source, fields, hideSource, preview, thresholdRebuild);
 
 		ActivitySummary before = summarize(target);
 		boolean inlineRebuild = thresholdRebuild == ThresholdRebuildMode.INLINE;

@@ -47,7 +47,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 @Component
 public class AthleteRebuildLock {
 
-	static final Duration REQUEST_WAIT = Duration.ofSeconds(5);
+	public static final Duration REQUEST_WAIT = Duration.ofSeconds(5);
 	static final Duration BACKGROUND_WAIT = Duration.ofMinutes(30);
 	private static final long POLL_MILLIS = 250;
 
@@ -214,7 +214,7 @@ public class AthleteRebuildLock {
 	 * - every rebuild of theirs blocked - until Hikari happened to retire it. Evicting closes the
 	 * physical connection, and ending the session releases the lock. */
 	void release(Connection connection, String athleteId) {
-		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtext(?))")) {
+		try (PreparedStatement statement = connection.prepareStatement("select pg_advisory_unlock(hashtextextended(?, 0))")) {
 			statement.setString(1, key(athleteId));
 			statement.execute();
 		}
@@ -243,7 +243,7 @@ public class AthleteRebuildLock {
 	}
 
 	private static boolean trySessionLock(Connection connection, String athleteId) throws SQLException {
-		try (PreparedStatement statement = connection.prepareStatement("select pg_try_advisory_lock(hashtext(?))")) {
+		try (PreparedStatement statement = connection.prepareStatement("select pg_try_advisory_lock(hashtextextended(?, 0))")) {
 			statement.setString(1, key(athleteId));
 			try (ResultSet result = statement.executeQuery()) {
 				return result.next() && result.getBoolean(1);
@@ -265,7 +265,7 @@ public class AthleteRebuildLock {
 	}
 
 	private boolean tryAcquire(String athleteId) {
-		Object acquired = entityManager.createNativeQuery("select pg_try_advisory_xact_lock(hashtext(:key))")
+		Object acquired = entityManager.createNativeQuery("select pg_try_advisory_xact_lock(hashtextextended(:key, 0))")
 				.setParameter("key", "threshold-rebuild:" + athleteId).getSingleResult();
 		return Boolean.TRUE.equals(acquired);
 	}

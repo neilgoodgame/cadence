@@ -214,20 +214,52 @@ public class ThresholdRebuildJobService {
 			pending.add(jobId);
 			pendingByAthlete.put(athleteId, pending);
 		}
-		executor.execute(() -> drain(athleteId));
+		try {
+			executor.execute(() -> drain(athleteId));
+		}
+		catch (RuntimeException e) {
+			// Not started: without this the athlete's entry would stay, and every later job for them
+			// would queue behind a worker that doesn't exist. The jobs stay queued for the next
+			// startup's resume.
+			log.error("Could not start a worker for athlete {}'s threshold rebuild jobs", athleteId, e);
+			synchronized (pendingByAthlete) {
+				pendingByAthlete.remove(athleteId);
+			}
+		}
 	}
 
 	private void drain(String athleteId) {
-		while (true) {
-			String jobId;
-			synchronized (pendingByAthlete) {
-				jobId = pendingByAthlete.get(athleteId).poll();
-				if (jobId == null) {
-					pendingByAthlete.remove(athleteId);
-					return;
+		boolean drained = false;
+		try {
+			while (true) {
+				String jobId;
+				synchronized (pendingByAthlete) {
+					jobId = pendingByAthlete.get(athleteId).poll();
+					if (jobId == null) {
+						pendingByAthlete.remove(athleteId);
+						drained = true;
+						return;
+					}
+				}
+				try {
+					execute(jobId, athleteId);
+				}
+				catch (Throwable e) {
+					// execute() handles its own failures; this is for one that slipped past, so the
+					// athlete's next job still runs.
+					log.error("Threshold rebuild job {} escaped its error handling", jobId, e);
+					markFailed(jobId);
 				}
 			}
-			execute(jobId, athleteId);
+		}
+		finally {
+			if (!drained) {
+				// Left the loop some other way: don't strand later jobs for this athlete behind an
+				// entry nobody is draining.
+				synchronized (pendingByAthlete) {
+					pendingByAthlete.remove(athleteId);
+				}
+			}
 		}
 	}
 
@@ -243,7 +275,8 @@ public class ThresholdRebuildJobService {
 	private record Claimed(Set<ThresholdField> fields, LocalDate fromDate) {
 	}
 
-	/** Never throws, so one failed job doesn't stop a worker draining the athlete's next.
+	/** Doesn't throw, so one failed job doesn't stop a worker draining the athlete's next (drain
+	 * backstops it anyway).
 	 *
 	 * <p>Holds the athlete's rebuild lock for the whole run (a session-level lock - see {@link
 	 * AthleteRebuildLock#holdForThread}), taken before the job is even looked at. The ledgers are
@@ -267,7 +300,15 @@ public class ThresholdRebuildJobService {
 			// and not dropped (it may just have been a long manual rebuild): tried again shortly.
 			log.warn("Threshold rebuild job {} gave up waiting for athlete {}'s rebuild lock; retrying in {}s", jobId,
 					athleteId, LOCK_RETRY_DELAY_SECONDS);
-			retryLater(jobId, athleteId);
+			try {
+				retryLater(jobId, athleteId);
+			}
+			catch (Throwable retryFailure) {
+				// A database error while rescheduling: the job is failed rather than left queued
+				// with nothing to run it.
+				log.error("Threshold rebuild job {} could not be rescheduled", jobId, retryFailure);
+				markFailed(jobId);
+			}
 			return;
 		}
 		catch (Throwable e) {

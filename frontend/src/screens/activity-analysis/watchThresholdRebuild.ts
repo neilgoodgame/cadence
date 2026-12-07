@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { getThresholdRebuildJob } from "../../api/athletes";
-import type { ThresholdRebuildJob } from "../../api/types";
+import { ApiError, type ThresholdRebuildJob } from "../../api/types";
 import { isRebuildFinished } from "./mergeThresholdRebuild";
 
 /** The poll interval when the server sends no Retry-After. */
@@ -11,9 +11,21 @@ export const REBUILD_POLL_MS = 2000;
 export const MIN_POLL_MS = 1000;
 export const MAX_POLL_MS = 30_000;
 
-/** Consecutive failed polls before giving up - a job that can't be read (lost, or the network is
- * down) mustn't be polled forever. */
-export const MAX_FAILED_POLLS = 5;
+/** How long polls may fail in a row, retried with a growing delay, before giving up - a job that
+ * can't be read mustn't be polled forever, but a blip in the network (a few seconds, or a
+ * minute) mustn't end the watch while the rebuild runs on: giving up re-enables Undo, which would
+ * then race the rebuild's lock. A response that says the job can't be read at all (not found, not
+ * allowed) gives up at once. */
+export const MAX_OUTAGE_MS = 10 * 60 * 1000;
+
+/** The retry delay after a failed poll starts at REBUILD_POLL_MS and doubles, up to this. */
+export const MAX_RETRY_DELAY_MS = 15_000;
+
+/** A failed poll that retrying won't fix: the job isn't there, or isn't ours to read. */
+function isPermanentFailure(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return error.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429;
+}
 
 /** How long a job may go without any change - status, phase or progress - before it's taken to
  * be stuck (say, queued with no worker to run it) and watching on would only keep Undo disabled.
@@ -48,7 +60,8 @@ function pollDelayMs(retryAfterSeconds: number | null): number {
  * then refreshes every view the rebuild changed (even when it failed, since part of it may have committed). Polls as often as the server's Retry-After asks.
  * Runs outside any component, so the refresh still happens when the merge dialog was closed
  * straight away ("In the background"). Resolves with the finished job, or null if it couldn't be
- * read MAX_FAILED_POLLS times running or went MAX_STALL_MS without changing. */
+ * read for MAX_OUTAGE_MS running (or at once, if the server says it never can be), or went
+ * MAX_STALL_MS without changing. */
 export async function watchThresholdRebuild(
   queryClient: QueryClient,
   athleteId: string,
@@ -58,11 +71,13 @@ export async function watchThresholdRebuild(
 ): Promise<ThresholdRebuildJob | null> {
   let deadline = now() + MAX_STALL_MS;
   let lastState: string | null = null;
+  let failingSince: number | null = null;
   let failures = 0;
   for (;;) {
     let delay = REBUILD_POLL_MS;
     try {
       const { job, retryAfterSeconds } = await getThresholdRebuildJob(athleteId, jobId);
+      failingSince = null;
       failures = 0;
       queryClient.setQueryData(rebuildJobQueryKey(jobId), job);
       const state = `${job.status}|${job.phase}|${job.processed_items}|${job.total_items}`;
@@ -79,9 +94,12 @@ export async function watchThresholdRebuild(
         return job;
       }
       delay = pollDelayMs(retryAfterSeconds);
-    } catch {
+    } catch (error) {
+      if (isPermanentFailure(error)) return null;
+      failingSince ??= now();
+      if (now() - failingSince >= MAX_OUTAGE_MS) return null;
+      delay = Math.min(MAX_RETRY_DELAY_MS, REBUILD_POLL_MS * 2 ** failures);
       failures += 1;
-      if (failures >= MAX_FAILED_POLLS) return null;
     }
     if (now() + delay > deadline) return null;
     await sleep(delay);

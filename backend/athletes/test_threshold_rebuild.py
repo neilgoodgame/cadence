@@ -463,7 +463,7 @@ class AthleteRebuildLockTests(TransactionTestCase):
         # The background test releases it from a timer thread.
         self.other.inc_thread_sharing()
         with self.other.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_lock(hashtext(%s))", [f"threshold-rebuild:{self.athlete.id}"])
+            cursor.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", [f"threshold-rebuild:{self.athlete.id}"])
 
     def tearDown(self):
         self.other.close()
@@ -471,7 +471,9 @@ class AthleteRebuildLockTests(TransactionTestCase):
 
     def _release(self):
         with self.other.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [f"threshold-rebuild:{self.athlete.id}"])
+            cursor.execute(
+                "SELECT pg_advisory_unlock(hashtextextended(%s, 0))", [f"threshold-rebuild:{self.athlete.id}"]
+            )
 
     def test_a_request_gives_up_with_a_conflict_while_another_rebuild_holds_the_lock(self):
         with patch.object(rebuild_lock, "REQUEST_WAIT_SECONDS", 0.5), self.assertRaises(ConflictError):
@@ -652,9 +654,51 @@ class AthleteRebuildLockTests(TransactionTestCase):
         failing_unlock.stop()
 
         with self.other.cursor() as cursor:
-            cursor.execute("SELECT pg_try_advisory_lock(hashtext(%s))", [key])
+            cursor.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", [key])
             self.assertTrue(cursor.fetchone()[0])
-            cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [key])
+            cursor.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", [key])
+        self._release()
+
+    def test_nested_session_locks_for_one_athlete_keep_the_outer_one_held(self):
+        """Issue #648 review: Postgres session locks stack, so the inner block's exit must leave
+        the outer one's bookkeeping alone - or the outer block's own acquire() would raise."""
+        other_athlete = User.objects.create_user(email="rebuild-lock-nested@example.cc", password="x", name="Other")
+        with rebuild_lock.session_lock(other_athlete.id):
+            with rebuild_lock.session_lock(other_athlete.id):
+                rebuild_lock.acquire(other_athlete.id)
+            rebuild_lock.acquire(other_athlete.id)
+        with self.assertRaises(RuntimeError):
+            rebuild_lock.acquire(other_athlete.id)
+        self._release()
+
+    def test_wait_until_free_closes_the_connection_when_its_unlock_fails(self):
+        """Issue #648 review: it used to unlock with a bare execute, so a failed unlock was a 500
+        and left the lock held on the worker's long-lived connection."""
+        other_athlete = User.objects.create_user(email="rebuild-lock-wuf@example.cc", password="x", name="Other")
+        key = f"threshold-rebuild:{other_athlete.id}"
+        calls = []
+
+        def key_that_fails_to_unlock(athlete_id):
+            calls.append(athlete_id)
+            if len(calls) > 1:
+                raise RuntimeError("unlock failed")
+            return f"threshold-rebuild:{athlete_id}"
+
+        with patch.object(rebuild_lock, "_key", side_effect=key_that_fails_to_unlock):
+            rebuild_lock.wait_until_free(other_athlete.id)  # does not raise
+
+        self.assertIsNone(connections[DEFAULT_DB_ALIAS].connection)
+        with self.other.cursor() as cursor:
+            cursor.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", [key])
+            self.assertTrue(cursor.fetchone()[0])
+            cursor.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", [key])
+        self._release()
+
+    def test_athletes_with_distinct_ids_get_distinct_lock_keys(self):
+        """The key is a 64-bit hash (hashtextextended), not hashtext's 32-bit one."""
+        with connections[DEFAULT_DB_ALIAS].cursor() as cursor:
+            cursor.execute("SELECT pg_typeof(hashtextextended(%s, 0))::text", ["threshold-rebuild:x"])
+            self.assertEqual(cursor.fetchone()[0], "bigint")
         self._release()
 
     def test_another_athlete_does_not_wait(self):

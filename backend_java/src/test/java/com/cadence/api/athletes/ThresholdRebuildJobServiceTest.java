@@ -202,6 +202,21 @@ class ThresholdRebuildJobServiceTest {
 		verifyNoInteractions(activityService);
 	}
 
+	/** Issue #648 review: a database error while rescheduling must not escape (it would kill the
+	 * athlete's drain loop and strand their later jobs) - the job is failed instead. */
+	@Test
+	void aFailureWhileReschedulingFailsTheJobRatherThanEscaping() {
+		job.setStatus(ThresholdRebuildJobStatus.QUEUED);
+		when(rebuildLock.holdForThread(ATHLETE_ID, ThresholdRebuildJobService.LOCK_WAIT)).thenThrow(new ConflictException(AthleteRebuildLock.BUSY_MESSAGE));
+		// run() reads the job once for its athlete; retryLater's own read is the one that fails.
+		when(jobRepository.findById(JOB_ID)).thenReturn(Optional.of(job))
+				.thenThrow(new IllegalStateException("connection pool exhausted"));
+
+		service.run(JOB_ID);
+
+		assertThat(job.getStatus()).isEqualTo(ThresholdRebuildJobStatus.FAILED);
+	}
+
 	@Test
 	void aJobThatAnotherInstanceFinishesWhileThisOneWaitsForTheLockIsNotRunAgain() {
 		// Rolling deploy: the new instance resumes a job the old one is still running. Its run

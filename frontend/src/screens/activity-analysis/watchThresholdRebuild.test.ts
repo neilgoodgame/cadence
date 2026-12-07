@@ -1,9 +1,10 @@
 import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ThresholdRebuildJob } from "../../api/types";
+import { ApiError, type ThresholdRebuildJob } from "../../api/types";
 import {
-  MAX_FAILED_POLLS,
+  MAX_OUTAGE_MS,
   MAX_POLL_MS,
+  MAX_RETRY_DELAY_MS,
   MAX_STALL_MS,
   MIN_POLL_MS,
   REBUILD_INVALIDATES,
@@ -72,13 +73,72 @@ describe("watchThresholdRebuild", () => {
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey?.[0])).toEqual(REBUILD_INVALIDATES);
   });
 
-  it("gives up with null after repeated failed polls instead of polling forever", async () => {
-    getThresholdRebuildJob.mockImplementation(() => Promise.reject(new Error("404")));
+  it("keeps polling through a network outage, backing off, and finishes once it clears", async () => {
+    getThresholdRebuildJob.mockImplementation(() => Promise.reject(new TypeError("network down")));
+    getThresholdRebuildJob.mockResolvedValueOnce(reply("processing"));
+    for (let i = 0; i < 20; i++) getThresholdRebuildJob.mockRejectedValueOnce(new TypeError("network down"));
+    getThresholdRebuildJob.mockResolvedValueOnce(reply("ready"));
+    let clock = 0;
+    const sleeps: number[] = [];
+
+    const finished = await watchThresholdRebuild(
+      new QueryClient(),
+      "usr_1",
+      "trb_1",
+      (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+        return Promise.resolve();
+      },
+      () => clock,
+    );
+
+    expect(finished?.status).toBe("ready");
+    const outageSleeps = sleeps.slice(1, 21);
+    expect(outageSleeps[0]).toBe(REBUILD_POLL_MS);
+    expect(outageSleeps[1]).toBe(REBUILD_POLL_MS * 2);
+    expect(Math.max(...outageSleeps)).toBe(MAX_RETRY_DELAY_MS);
+  });
+
+  it("gives up with null once polls have failed for MAX_OUTAGE_MS", async () => {
+    getThresholdRebuildJob.mockImplementation(() => Promise.reject(new TypeError("network down")));
+    let clock = 0;
+
+    const finished = await watchThresholdRebuild(
+      new QueryClient(),
+      "usr_1",
+      "trb_1",
+      (ms) => {
+        clock += ms;
+        return Promise.resolve();
+      },
+      () => clock,
+    );
+
+    expect(finished).toBeNull();
+    expect(clock).toBeGreaterThanOrEqual(MAX_OUTAGE_MS);
+    expect(clock).toBeLessThan(MAX_OUTAGE_MS + MAX_RETRY_DELAY_MS + 1);
+  });
+
+  it.each([401, 403, 404])("gives up at once when the server answers %i", async (status) => {
+    getThresholdRebuildJob.mockImplementation(() =>
+      Promise.reject(new ApiError(status, { error: { type: "x", code: "x", message: "no", param: null } })),
+    );
 
     const finished = await watchThresholdRebuild(new QueryClient(), "usr_1", "trb_1", noSleep);
 
     expect(finished).toBeNull();
-    expect(getThresholdRebuildJob).toHaveBeenCalledTimes(MAX_FAILED_POLLS);
+    expect(getThresholdRebuildJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps polling through a 503", async () => {
+    getThresholdRebuildJob
+      .mockRejectedValueOnce(new ApiError(503, { error: { type: "x", code: "x", message: "busy", param: null } }))
+      .mockResolvedValueOnce(reply("ready"));
+
+    const finished = await watchThresholdRebuild(new QueryClient(), "usr_1", "trb_1", noSleep);
+
+    expect(finished?.status).toBe("ready");
   });
 
   it("only counts failures in a row", async () => {

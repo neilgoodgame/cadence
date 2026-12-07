@@ -39,17 +39,42 @@ BUSY_MESSAGE = "A threshold and TSS rebuild is running for this athlete. Try aga
 
 _background = contextvars.ContextVar("athlete_rebuild_lock_background", default=False)
 
-# The attribute on a DB connection naming the athletes whose session_lock() it holds - kept on the
-# connection, since that's the Postgres session the lock belongs to.
+# The attribute on a DB connection counting, per athlete, the session_lock()s it holds - kept on
+# the connection, since that's the Postgres session the lock belongs to. A count, not a set:
+# Postgres session locks stack, so a nested session_lock for the same athlete takes a second level
+# and must leave the outer one's bookkeeping intact when it exits.
 _SESSION_HELD_ATTR = "_cadence_rebuild_session_locks"
 
 
-def _session_held() -> set[str]:
+def _session_held() -> dict[str, int]:
     held = getattr(connection, _SESSION_HELD_ATTR, None)
     if held is None:
-        held = set()
+        held = {}
         setattr(connection, _SESSION_HELD_ATTR, held)
     return held
+
+
+def _release_session_lock(athlete_id: str) -> None:
+    """Gives back one level of the athlete's session lock on this connection. If the unlock fails,
+    closes the connection rather than keep it: with its session still open (an aborted transaction
+    makes the unlock fail too) the lock would stay held on it. Closing ends the session, and the
+    lock with it; Django opens a new connection on next use. As backend_java's
+    AthleteRebuildLock.release. Never raises - it runs in teardown."""
+    held = _session_held()
+    remaining = held.get(athlete_id, 0) - 1
+    if remaining > 0:
+        held[athlete_id] = remaining
+    else:
+        held.pop(athlete_id, None)
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", [_key(athlete_id)])
+    except Exception:
+        logger.exception("Could not release the rebuild lock for athlete %s; closing the connection", athlete_id)
+        try:
+            connection.close()
+        except Exception:
+            logger.exception("Could not close the rebuild lock's connection")
 
 
 def _key(athlete_id: str) -> str:
@@ -116,7 +141,7 @@ def acquire(athlete_id: str) -> None:
         raise RuntimeError(
             "rebuild_lock.acquire needs a transaction (transaction.atomic) or the athlete's session_lock()."
         )
-    _wait_for("SELECT pg_try_advisory_xact_lock(hashtext(%s))", athlete_id)
+    _wait_for("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))", athlete_id)
 
 
 @contextmanager
@@ -127,34 +152,20 @@ def session_lock(athlete_id: str, *, background: bool = True, wait_seconds: floa
     wait_seconds, when given."""
     if background:
         with background_wait():
-            _wait_for("SELECT pg_try_advisory_lock(hashtext(%s))", athlete_id, wait_seconds)
+            _wait_for("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", athlete_id, wait_seconds)
     else:
-        _wait_for("SELECT pg_try_advisory_lock(hashtext(%s))", athlete_id, wait_seconds)
-    _session_held().add(athlete_id)
+        _wait_for("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", athlete_id, wait_seconds)
+    held = _session_held()
+    held[athlete_id] = held.get(athlete_id, 0) + 1
     try:
         yield
     finally:
-        _session_held().discard(athlete_id)
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [_key(athlete_id)])
-        except Exception:
-            # Don't let the unlock fail the response's teardown - but don't keep the connection
-            # either: if its session is still open (an aborted transaction makes the unlock fail
-            # too), the lock would stay held on it. Closing it ends the session, and the lock with
-            # it; Django opens a new connection on next use. As backend_java's
-            # AthleteRebuildLock.release.
-            logger.exception("Could not release the rebuild lock for athlete %s; closing the connection", athlete_id)
-            try:
-                connection.close()
-            except Exception:
-                logger.exception("Could not close the rebuild lock's connection")
+        _release_session_lock(athlete_id)
 
 
 def wait_until_free(athlete_id: str) -> None:
     """Waits, as a request does, until no other rebuild holds the athlete's lock, without keeping
     it: takes it and lets go at once. For a streamed response to fail with a 409 before it starts,
     rather than mid-stream; the stream then takes the lock itself with session_lock()."""
-    _wait_for("SELECT pg_try_advisory_lock(hashtext(%s))", athlete_id)
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_unlock(hashtext(%s))", [_key(athlete_id)])
+    with session_lock(athlete_id, background=False):
+        pass
