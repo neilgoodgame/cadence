@@ -3,6 +3,7 @@ HR-based stat while leaving the filled values on the stream, power stats alone, 
 all back. Mirrors backend_java's StreamCleanHrExclusionIntegrationTest."""
 
 from datetime import UTC, datetime, timedelta
+from unittest import mock
 
 from django.test import TestCase
 from rest_framework.exceptions import ValidationError
@@ -163,3 +164,15 @@ class HrExclusionTests(TestCase):
 
         assert applied.status_code == 200 and applied.json()["exclude_from_hr_metrics"] is True
         assert listed.json()["data"][0]["exclude_from_hr_metrics"] is True
+
+    def test_the_single_activity_recompute_tss_endpoint_skips_excluded_seconds(self):
+        activity = self._activity("hrx-tss@example.cc")
+        self._clean(activity, exclude_from_hr_metrics=True)
+
+        with mock.patch("activities.views.rate_activity", return_value=False) as rate:
+            response = _bearer_client(activity.athlete).post(f"/v1/activities/{activity.id}/recompute-tss")
+
+        assert response.status_code == 200
+        hr_series = rate.call_args.args[3]
+        assert hr_series[100:110] == [None] * 10
+        assert hr_series[99] == 150 and hr_series[110] == 150
