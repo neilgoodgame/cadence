@@ -1203,12 +1203,18 @@ def _write_duration_curves(
             DurationCurve.objects.update_or_create(
                 activity=activity, metric="power", defaults={"extends_to": n, "points": points}
             )
-    if any(h is not None for h in hr_series):
-        points = compute_duration_curve(hr_series, HR_CURVE_DURATIONS, hr_excluded)
-        if points:
-            DurationCurve.objects.update_or_create(
-                activity=activity, metric="heartrate", defaults={"extends_to": n, "points": points}
-            )
+    points = (
+        compute_duration_curve(hr_series, HR_CURVE_DURATIONS, hr_excluded)
+        if any(h is not None for h in hr_series)
+        else {}
+    )
+    if points:
+        DurationCurve.objects.update_or_create(
+            activity=activity, metric="heartrate", defaults={"extends_to": n, "points": points}
+        )
+    else:
+        # No HR left to rate (e.g. every window touches an excluded second): drop a stale row.
+        DurationCurve.objects.filter(activity=activity, metric="heartrate").delete()
 
 
 def _trim_kind_window(athlete_id: str, kind: str, window: str, lower_is_better: bool, top_n: int) -> None:
@@ -1293,6 +1299,8 @@ def _update_hr_best_efforts(
             continue
         best_avg = _sliding_window_best_avg(values, seconds, hr_excluded)
         if best_avg is None:
+            # Every window touches an excluded second: drop a stale effort from before the repair.
+            BestEffort.objects.filter(athlete=athlete, kind=kind, window=window_label, activity=activity).delete()
             continue
         BestEffort.objects.update_or_create(
             athlete=athlete,
@@ -1342,7 +1350,7 @@ def compute_kind_best_efforts(
 ) -> None:
     if hr_series is None:
         hr_series = []
-    has_hr = any(h is not None for h in hr_series)
+    has_hr = any(h is not None for h in hr_series) or bool(hr_excluded and any(hr_excluded))
     if kind == "cycling_power":
         if activity.sport == "bike" and athlete.ftp:
             _update_power_best_efforts(activity, athlete, "cycling_power", power_series)
@@ -1399,7 +1407,7 @@ def update_best_efforts(
 ) -> None:
     if hr_series is None:
         hr_series = []
-    has_hr = any(h is not None for h in hr_series)
+    has_hr = any(h is not None for h in hr_series) or bool(hr_excluded and any(hr_excluded))
     if activity.sport == "bike":
         if athlete.ftp:
             _update_power_best_efforts(activity, athlete, "cycling_power", power_series)

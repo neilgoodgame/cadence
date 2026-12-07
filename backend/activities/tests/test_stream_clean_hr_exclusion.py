@@ -13,7 +13,7 @@ from uploads.processing import _sliding_window_best_avg, compute_duration_curve
 
 from .. import activity_source_service, stream_clean_service, stream_patch_service
 from ..activity_post_processing import recompute_after_merge
-from ..models import Activity, DurationCurve, Record, StreamPatch
+from ..models import Activity, BestEffort, DurationCurve, Record, StreamPatch
 from .helpers import _bearer_client, _make_activity
 
 
@@ -176,3 +176,15 @@ class HrExclusionTests(TestCase):
         hr_series = rate.call_args.args[3]
         assert hr_series[100:110] == [None] * 10
         assert hr_series[99] == 150 and hr_series[110] == 150
+
+    def test_a_recompute_with_no_usable_hr_drops_the_stale_curve_and_efforts(self):
+        activity = self._activity("hrx-stale@example.cc")
+        recompute_after_merge(activity.id)
+        assert DurationCurve.objects.filter(activity=activity, metric="heartrate").exists()
+        assert BestEffort.objects.filter(activity=activity, unit="bpm").exists()
+
+        activity.records.update(hr_excluded=True)
+        recompute_after_merge(activity.id)
+
+        assert not DurationCurve.objects.filter(activity=activity, metric="heartrate").exists()
+        assert not BestEffort.objects.filter(activity=activity, unit="bpm").exists()

@@ -35,7 +35,9 @@ public class BestEffortComputeService {
 	/** {@code hrExcluded} (issue #636 part 3b) marks seconds kept out of the heart-rate efforts. */
 	public void computeForActivity(Activity activity, User athlete, List<Integer> powerSeries,
 			List<Integer> hrSeries, List<Integer> tSeries, List<Double> distanceSeries, List<Boolean> hrExcluded) {
-		boolean hasHr = hrSeries.stream().anyMatch(Objects::nonNull);
+		// An all-excluded series has no usable HR left, but still needs the stale efforts dropped.
+		boolean hasHr = hrSeries.stream().anyMatch(Objects::nonNull)
+				|| (hrExcluded != null && hrExcluded.stream().anyMatch(Boolean::booleanValue));
 
 		if (activity.getSport() == Sport.BIKE) {
 			if (athlete.getFtp() != null) {
@@ -83,7 +85,16 @@ public class BestEffortComputeService {
 		for (BestEffortWindows.PowerWindow window : BestEffortWindows.HR_BEST_EFFORT_WINDOWS) {
 			if (window.seconds() > hrSeries.size()) continue;
 			Double bestAvg = DurationCurveCalculator.bestAverage(hrSeries, window.seconds(), hrExcluded);
-			if (bestAvg == null) continue;
+			if (bestAvg == null) {
+				// Every window touches an excluded second: drop a stale effort from before the repair.
+				bestEffortRepository.findByAthleteIdAndKindAndWindowAndActivityId(
+						athlete.getId(), kind, window.label(), activity.getId())
+						.ifPresent(e -> {
+							bestEffortRepository.delete(e);
+							bestEffortRepository.flush();
+						});
+				continue;
+			}
 			upsertEffort(activity, athlete, kind, window.label(), round1(bestAvg), "bpm");
 			trimToTop(athlete.getId(), kind, window.label(), false, topN);
 		}

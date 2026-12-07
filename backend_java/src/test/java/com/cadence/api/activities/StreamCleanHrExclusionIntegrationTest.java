@@ -57,6 +57,8 @@ class StreamCleanHrExclusionIntegrationTest extends IntegrationTest {
 	@Autowired
 	private DurationCurveRepository durationCurveRepository;
 	@Autowired
+	private BestEffortRepository bestEffortRepository;
+	@Autowired
 	private ActivityStreamPatchService patchService;
 	@Autowired
 	private ActivitySourceService sourceService;
@@ -216,6 +218,26 @@ class StreamCleanHrExclusionIntegrationTest extends IntegrationTest {
 		assertThat(skippedNow.getAvgPower()).isEqualTo(countedNow.getAvgPower());
 		assertThat(skippedNow.getMaxPower()).isEqualTo(countedNow.getMaxPower());
 		assertThat(skippedNow.getNormPower()).isEqualTo(countedNow.getNormPower());
+	}
+
+	@Test
+	void aRecomputeWithNoUsableHrDropsTheStaleCurveAndEfforts() {
+		Activity activity = plateau("java-hrx-stale@example.cc");
+		postProcessingService.recomputeAfterMerge(activity.getId());
+		assertThat(durationCurveRepository.findByActivityIdAndMetric(activity.getId(), DurationCurveMetric.HEARTRATE))
+				.isPresent();
+		assertThat(bestEffortRepository.findAll().stream()
+				.anyMatch(e -> e.getActivity().getId().equals(activity.getId()) && "bpm".equals(e.getUnit()))).isTrue();
+
+		List<Record> records = recordRepository.findByActivityIdOrderByT(activity.getId());
+		records.forEach(r -> r.setHrExcluded(true));
+		recordRepository.saveAll(records);
+		postProcessingService.recomputeAfterMerge(activity.getId());
+
+		assertThat(durationCurveRepository.findByActivityIdAndMetric(activity.getId(), DurationCurveMetric.HEARTRATE))
+				.isEmpty();
+		assertThat(bestEffortRepository.findAll().stream()
+				.anyMatch(e -> e.getActivity().getId().equals(activity.getId()) && "bpm".equals(e.getUnit()))).isFalse();
 	}
 
 	@Test

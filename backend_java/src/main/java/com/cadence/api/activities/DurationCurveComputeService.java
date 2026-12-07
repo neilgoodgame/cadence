@@ -35,6 +35,10 @@ public class DurationCurveComputeService {
 		}
 		if (hrSeries.stream().anyMatch(Objects::nonNull)) {
 			writeCurve(activity, DurationCurveMetric.HEARTRATE, hrSeries, BestEffortWindows.HR_CURVE_DURATIONS, hrExcluded);
+		} else {
+			// No HR left to rate (e.g. every second excluded): drop a stale row.
+			durationCurveRepository.findByActivityIdAndMetric(activity.getId(), DurationCurveMetric.HEARTRATE)
+					.ifPresent(durationCurveRepository::delete);
 		}
 	}
 
@@ -42,6 +46,9 @@ public class DurationCurveComputeService {
 			List<Boolean> excluded) {
 		Map<Integer, Double> points = DurationCurveCalculator.compute(series, durations, excluded);
 		if (points.isEmpty()) {
+			// Nothing computable now (every window touches an excluded second): drop a stale row.
+			durationCurveRepository.findByActivityIdAndMetric(activity.getId(), metric)
+					.ifPresent(durationCurveRepository::delete);
 			return;
 		}
 		Map<String, Double> stringKeyedPoints = new LinkedHashMap<>();
