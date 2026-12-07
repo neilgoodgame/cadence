@@ -19,6 +19,7 @@ from activities.models import Activity, ActivityDurability, BestEffort
 from activities.serializers import BestEffortSerializer
 from core.auth_context import get_effective_athlete_id
 from core.derived import DEFAULT_FITNESS_WINDOW_DAYS, compute_fitness_series
+from core.exceptions import ConflictError
 from core.permissions import user_may_read, user_may_write
 
 from . import rebuild_lock, threshold_exclusions, threshold_suggestions
@@ -972,11 +973,19 @@ def _recompute_threshold_history_stream(athlete: User, field: str) -> Iterator[s
     # but still request-controlled string out of the response body entirely (CodeQL flags the
     # dataflow from request.query_params through here as a reflected-XSS pattern even though
     # _validate_threshold_field's whitelist check already makes it safe).
-    # Runs inside rebuild_lock.LockedStream: the view has already taken the athlete's session lock
-    # (outside a transaction, rebuild_history_stream's own transaction-scoped lock can't hold).
+    # Outside a transaction, rebuild_history_stream's own transaction-scoped lock can't hold, so
+    # this holds the session lock instead - taken, used and released here, on this one thread's
+    # connection, since a session lock belongs to the connection that took it. The view has
+    # already checked the lock was free (a 409 otherwise); losing a race for it since then is an
+    # error event rather than a silent wait.
     total = 0
-    for current, total in rebuild_history_stream(athlete, field):
-        yield f"data: {json.dumps({'current': current, 'total': total})}\n\n"
+    try:
+        with rebuild_lock.session_lock(athlete.id, background=False):
+            for current, total in rebuild_history_stream(athlete, field):
+                yield f"data: {json.dumps({'current': current, 'total': total})}\n\n"
+    except ConflictError:
+        yield f"event: error\ndata: {json.dumps({'message': rebuild_lock.BUSY_MESSAGE})}\n\n"
+        return
     threshold_suggestions.invalidate(athlete.id)
     yield f"event: done\ndata: {json.dumps({'total': total})}\n\n"
 
@@ -998,10 +1007,9 @@ class RecomputeThresholdHistoryView(APIView):
         # Before the response starts, with a request's short wait: a rebuild already running for
         # this athlete (a merge's background job, say) is a 409 now, as in backend_java, rather
         # than a stream that waits silently for minutes and is cut off by CloudFront's timeout.
-        rebuild_lock.take_session_lock(athlete.id)
+        rebuild_lock.wait_until_free(athlete.id)
         response = StreamingHttpResponse(
-            rebuild_lock.LockedStream(athlete.id, _recompute_threshold_history_stream(athlete, field)),
-            content_type="text/event-stream",
+            _recompute_threshold_history_stream(athlete, field), content_type="text/event-stream"
         )
         response["Cache-Control"] = "no-cache"
         response["X-Accel-Buffering"] = "no"

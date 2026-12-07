@@ -4,6 +4,7 @@ import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityService;
 import com.cadence.api.athletes.dto.ThresholdRebuildJobResponse;
 import com.cadence.api.common.AthleteRebuildLock;
+import com.cadence.api.common.error.ConflictException;
 import com.cadence.api.common.error.NotFoundException;
 import com.cadence.api.users.User;
 import com.cadence.api.users.UserRepository;
@@ -220,7 +221,16 @@ public class ThresholdRebuildJobService {
 			Boolean ran = newTransaction.execute(status -> {
 				// Wait out any other rewrite of this athlete's ledgers - including this same job,
 				// run by another instance - before looking at the job at all.
-				rebuildLock.acquire(athleteId);
+				try {
+					rebuildLock.acquire(athleteId);
+				}
+				catch (ConflictException e) {
+					// Another rebuild held the lock for the whole wait - most likely this same
+					// job, still running on another instance. Leave the job alone: marking it
+					// failed would contradict the run that's still going.
+					log.warn("Threshold rebuild job {} gave up waiting for athlete {}'s rebuild lock", jobId, athleteId);
+					return false;
+				}
 				ThresholdRebuildJobStatus current = jobRepository.findStatusById(jobId).orElse(null);
 				if (current == null || current.isFinished()) {
 					return false;

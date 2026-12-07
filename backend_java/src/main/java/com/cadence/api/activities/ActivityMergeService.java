@@ -387,31 +387,29 @@ public class ActivityMergeService {
 	/** How many activities the athlete-wide rebuild of {@code thresholdFields} would re-rate:
 	 * every TSS recompute candidate from the target's date (each field's ledger replay walks a
 	 * subset of these). Null when there is nothing to rebuild. */
+	private Integer rebuildActivityCount(Activity target, Set<ThresholdField> thresholdFields) {
+		if (thresholdFields.isEmpty()) {
+			return null;
+		}
+		return Math.toIntExact(activityRepository.countRecomputeCandidatesAfter(target.getAthlete().getId(),
+				rebuildFrom(target)));
+	}
+
 	/** {@code count} as it would be with the source hidden too - so the merge dialog can switch its
 	 * "N activities affected" with the hide checkbox without re-running the preview (issue #648).
-	 * Null when there is no count, or the source can't be hidden. Mirrors Django's
+	 * The same query with the source left out, so it can't drift from the count itself. Null when
+	 * there is no count, or the source can't be hidden. Mirrors Django's
 	 * _rebuild_activity_count_hiding_source. */
 	private Integer rebuildActivityCountHidingSource(Activity target, Activity source, Integer count) {
 		if (count == null || hideRefusal(target, source) != null) {
 			return null;
 		}
-		boolean counted = source.getParentActivity() == null && source.getPrimaryActivity() == null
-				&& source.getSport() != Sport.MULTISPORT && source.getSport() != Sport.TRANSITION
-				&& !utcDate(source.getStartDate()).isBefore(utcDate(target.getStartDate()));
-		return counted ? count - 1 : count;
+		return Math.toIntExact(activityRepository.countRecomputeCandidatesAfterExcluding(
+				target.getAthlete().getId(), rebuildFrom(target), source.getId()));
 	}
 
-	private static java.time.LocalDate utcDate(Instant instant) {
-		return instant.atZone(ZoneOffset.UTC).toLocalDate();
-	}
-
-	private Integer rebuildActivityCount(Activity target, Set<ThresholdField> thresholdFields) {
-		if (thresholdFields.isEmpty()) {
-			return null;
-		}
-		Instant from = target.getStartDate().atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay(ZoneOffset.UTC)
-				.toInstant();
-		return Math.toIntExact(activityRepository.countRecomputeCandidatesAfter(target.getAthlete().getId(), from));
+	private static Instant rebuildFrom(Activity target) {
+		return target.getStartDate().atZone(ZoneOffset.UTC).toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant();
 	}
 
 	private RebuildOutcome queueOrSkipRebuild(String targetId, Set<ThresholdField> thresholdFields,

@@ -510,11 +510,12 @@ public class ActivityService {
 	 * field's ledger (duplicate-sourced best efforts are no longer, or newly are, eligible
 	 * candidates), then re-rate TSS/intensity against the rebuilt ledger. The fitness trend reads
 	 * Activity.tss live and already excludes duplicates, so there's no separate series to
-	 * rebuild. Public rather than package-visible since uploads.batch is a different package. */
-	// @Transactional on every overload (joining the caller's transaction if there is one): the
-	// athlete's rebuild lock (AthleteRebuildLock) is held until the transaction ends, so without
-	// one it would be released between the ledger and TSS phases. As Django's
-	// @transaction.atomic on recompute_after_duplicate_change.
+	 * rebuild. Public rather than package-visible since uploads.batch is a different package.
+	 *
+	 * <p>{@code @Transactional} on every overload, joining the caller's transaction if there is
+	 * one: the athlete's rebuild lock ({@code AthleteRebuildLock}) is held until the transaction
+	 * ends, so without one it would be released between the ledger and TSS phases. As Django's
+	 * {@code @transaction.atomic} on recompute_after_duplicate_change. */
 	@Transactional
 	public void recomputeAfterDuplicateChange(User athlete) {
 		recomputeAfterDuplicateChange(athlete, java.util.EnumSet.allOf(ThresholdField.class));

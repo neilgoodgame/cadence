@@ -19,7 +19,10 @@ import org.springframework.batch.core.step.StepContribution;
 import org.springframework.batch.core.step.tasklet.Tasklet;
 import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Final step of {@code processUploadJob}: after the upload is already READY, rebuilds the
@@ -48,15 +51,21 @@ public class DuplicateRecomputeTasklet implements Tasklet {
 	private final ThresholdHistoryRepository thresholdHistoryRepository;
 	private final ActivityService activityService;
 	private final ActivityRepository activityRepository;
+	/** The cascade runs in a transaction of its own (issue #648): a failure inside it - a
+	 * rebuild-lock conflict, say - would otherwise mark this tasklet's transaction rollback-only,
+	 * and the "upload itself is unaffected" catch below would then fail at commit anyway. */
+	private final TransactionTemplate cascadeTransaction;
 
 	public DuplicateRecomputeTasklet(UploadJobContextRegistry contextRegistry, UploadRepository uploadRepository,
 			ThresholdHistoryRepository thresholdHistoryRepository, ActivityService activityService,
-			ActivityRepository activityRepository) {
+			ActivityRepository activityRepository, PlatformTransactionManager transactionManager) {
 		this.contextRegistry = contextRegistry;
 		this.uploadRepository = uploadRepository;
 		this.thresholdHistoryRepository = thresholdHistoryRepository;
 		this.activityService = activityService;
 		this.activityRepository = activityRepository;
+		this.cascadeTransaction = new TransactionTemplate(transactionManager);
+		this.cascadeTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
 	}
 
 	@Override
@@ -79,7 +88,8 @@ public class DuplicateRecomputeTasklet implements Tasklet {
 			LocalDate fromDate = activityRepository.findById(change.demotedActivityId())
 					.map(a -> a.getStartDate().atZone(ZoneOffset.UTC).toLocalDate())
 					.orElse(null);
-			activityService.recomputeAfterDuplicateChange(upload.getAthlete(), fields, fromDate);
+			cascadeTransaction.executeWithoutResult(
+					status -> activityService.recomputeAfterDuplicateChange(upload.getAthlete(), fields, fromDate));
 		}
 		catch (RuntimeException e) {
 			log.error("Post-upload duplicate recompute failed for upload {} (upload itself is unaffected)", uploadId, e);

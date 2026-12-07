@@ -178,6 +178,25 @@ class ActivityMergeControllerIntegrationTest extends IntegrationTest {
 				.andExpect(status().isBadRequest());
 	}
 
+	/** Issue #648: the count with the source hidden comes from the same query with the source left
+	 * out - so a source dated before the target, which isn't counted at all, takes nothing off. */
+	@Test
+	void hidingASourceDatedBeforeTheTargetLeavesTheCountUnchanged() throws Exception {
+		User athlete = newAthlete("merge-controller-hide-count-earlier@example.cc");
+		Activity target = newActivity(athlete, "Target");
+		Activity source = newActivity(athlete, "Earlier");
+		source.setStartDate(START.minus(java.time.Duration.ofDays(3)));
+		activityRepository.save(source);
+		String body = "{\"source_id\":\"" + source.getId() + "\",\"fields\":[\"name\"],"
+				+ "\"null_policy\":\"keep_original\",\"offset_seconds\":0,\"preview\":true}";
+
+		mockMvc.perform(post("/v1/activities/" + target.getId() + "/merge").header("Authorization", bearer(athlete))
+						.contentType(MediaType.APPLICATION_JSON).content(body))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.threshold_rebuild_activity_count").value(1))
+				.andExpect(jsonPath("$.threshold_rebuild_activity_count_hiding_source").value(1));
+	}
+
 	/** Issue #648: an attach preview attaches nothing, but still reports how many activities the
 	 * real attach's rebuild would re-rate when it would auto-swap the primary stream - and none when
 	 * it wouldn't (no swap, no rebuild). */

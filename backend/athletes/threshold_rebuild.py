@@ -29,6 +29,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from activities.models import Activity
+from core.exceptions import ConflictError
 
 from . import rebuild_lock
 from .models import ThresholdRebuildJob
@@ -133,7 +134,18 @@ def _run_job(job_id: str) -> None:
         # waits out another rebuild of this athlete's (including this job, run elsewhere) instead
         # of failing after a request's few seconds.
         with background_wait(), transaction.atomic():
-            rebuild_lock.acquire(job.athlete_id)
+            try:
+                rebuild_lock.acquire(job.athlete_id)
+            except ConflictError:
+                # Another rebuild held the lock for the whole wait - most likely this same job,
+                # still running on another worker after Celery delivered it again. Leave the job
+                # alone: marking it failed would contradict the run that's still going.
+                logger.warning(
+                    "Threshold rebuild job %s gave up waiting for athlete %s's rebuild lock",
+                    job_id,
+                    job.athlete_id,
+                )
+                return
             current = ThresholdRebuildJob.objects.filter(pk=job_id).values_list("status", flat=True).first()
             if current is None or current in _FINISHED:
                 return

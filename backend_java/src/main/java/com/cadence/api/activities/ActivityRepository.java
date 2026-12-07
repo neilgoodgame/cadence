@@ -139,6 +139,15 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 			+ "com.cadence.api.common.domain.Sport.TRANSITION)")
 	long countRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start);
 
+	// As countRecomputeCandidatesAfter, leaving one activity out - the merge preview's count with
+	// the source hidden (issue #648). The same criteria, so the two counts can't drift apart.
+	@Query("select count(a) from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
+			+ "com.cadence.api.common.domain.Sport.TRANSITION) and a.id <> :excludedId")
+	long countRecomputeCandidatesAfterExcluding(@Param("athleteId") String athleteId, @Param("start") Instant start,
+			@Param("excludedId") String excludedId);
+
 	// As findRecomputeCandidatesAfter, one sport only (issue #616): a threshold exclusion changes
 	// one field's ledger, which only that field's sport is rated against.
 	@Query("select a from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "

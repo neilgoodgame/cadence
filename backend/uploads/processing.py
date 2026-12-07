@@ -890,11 +890,14 @@ def _tss_candidates_from(athlete: User, start: date, sport: str | None = None):
     return candidates
 
 
-def count_tss_candidates_from(athlete: User, start: date) -> int:
+def count_tss_candidates_from(athlete: User, start: date, excluding_id: str | None = None) -> int:
     """The merge preview's "N activities affected" count (issue #648): the activities a rebuild from
     `start` re-rates - the same set backend_java's ActivityRepository.countRecomputeCandidatesAfter
-    counts."""
-    return _tss_candidates_from(athlete, start).count()
+    counts. `excluding_id` leaves one activity out, for the count with the merge's source hidden."""
+    candidates = _tss_candidates_from(athlete, start)
+    if excluding_id is not None:
+        candidates = candidates.exclude(pk=excluding_id)
+    return candidates.count()
 
 
 @transaction.atomic  # as recompute_tss_for_athlete

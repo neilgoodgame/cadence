@@ -117,6 +117,19 @@ class ThresholdRebuildJobServiceTest {
 	}
 
 	@Test
+	void givingUpOnTheLockLeavesTheJobAloneRatherThanFailingIt() {
+		// A duplicate run that waited out the whole lock wait while the first run is still going.
+		job.setStatus(ThresholdRebuildJobStatus.PROCESSING);
+		doThrow(new com.cadence.api.common.error.ConflictException(AthleteRebuildLock.BUSY_MESSAGE))
+				.when(rebuildLock).acquire(ATHLETE_ID);
+
+		service.run(JOB_ID);
+
+		assertThat(job.getStatus()).isEqualTo(ThresholdRebuildJobStatus.PROCESSING);
+		verifyNoInteractions(activityService);
+	}
+
+	@Test
 	void aJobThatAnotherInstanceFinishesWhileThisOneWaitsForTheLockIsNotRunAgain() {
 		// Rolling deploy: the new instance resumes a job the old one is still running. Its run
 		// waits for the athlete's rebuild lock; by the time it has it, the job is done.

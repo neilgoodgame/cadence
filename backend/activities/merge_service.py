@@ -110,18 +110,12 @@ def _rebuild_activity_count(target: Activity, fields: list[str] | tuple[str, ...
 
 
 def _rebuild_activity_count_hiding_source(target: Activity, source: Activity, count: int | None) -> int | None:
-    """``count`` as it would be with the source hidden too. Mirrors backend_java's
+    """``count`` as it would be with the source hidden too: the same query with the source left
+    out, so it can't drift from the count itself. Mirrors backend_java's
     ActivityMergeService.rebuildActivityCountHidingSource."""
     if count is None or _hide_refusal(target, source):
         return None
-    counted = (
-        source.parent_activity_id is None
-        and source.primary_activity_id is None
-        and source.sport not in ("multisport", "transition")
-        # Dates as _rebuild_activity_count takes the target's.
-        and source.start_date.date() >= target.start_date.date()
-    )
-    return count - 1 if counted else count
+    return count_tss_candidates_from(target.athlete, target.start_date.date(), excluding_id=source.pk)
 
 
 def _is_multisport_linked(activity: Activity) -> bool:

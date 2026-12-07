@@ -277,6 +277,18 @@ class ThresholdRebuildJobTests(TestCase):
         job.refresh_from_db()
         self.assertEqual(job.status, "failed")
 
+    def test_hiding_a_source_dated_before_the_target_leaves_the_count_unchanged(self):
+        """The source isn't a candidate when it's earlier than the target - nothing to take off."""
+        target = self._activity(name="Target")
+        source = _make_activity(
+            self.athlete, sport="bike", start_date=self.start - timedelta(days=3), moving_time=600, name="Earlier"
+        )
+
+        body = self._merge(target, source, preview=True).json()
+
+        self.assertEqual(body["threshold_rebuild_activity_count"], 1)
+        self.assertEqual(body["threshold_rebuild_activity_count_hiding_source"], 1)
+
     def test_a_finished_job_is_not_run_again(self):
         job = ThresholdRebuildJob.objects.create(
             athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1), status="ready"
@@ -395,6 +407,33 @@ class AthleteRebuildLockTests(TransactionTestCase):
         # The stream let go of the lock: another rebuild can take it straight away.
         with patch.object(rebuild_lock, "REQUEST_WAIT_SECONDS", 0.5), transaction.atomic():
             self.assertEqual(recompute_tss_for_athlete(self.athlete), 0)
+
+    def test_a_run_that_gives_up_on_the_lock_leaves_the_job_alone(self):
+        """A redelivered task waiting out the whole lock wait while the first run is still going
+        mustn't mark that run's job failed."""
+        job = ThresholdRebuildJob.objects.create(
+            athlete=self.athlete, fields=["ftp"], from_date=date(2026, 3, 1), status="processing"
+        )
+
+        with patch.object(rebuild_lock, "BACKGROUND_WAIT_SECONDS", 0.5):
+            run_job(job.id)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, "processing")
+        self._release()
+
+    def test_the_history_stream_reports_an_error_if_it_loses_the_lock_after_the_check(self):
+        url = f"/v1/athletes/{self.athlete.id}/recompute-threshold-history?field=ftp"
+        with (
+            patch.object(rebuild_lock, "wait_until_free"),
+            patch.object(rebuild_lock, "REQUEST_WAIT_SECONDS", 0.5),
+        ):
+            response = _bearer_client(self.athlete).post(url)
+            body = b"".join(response.streaming_content).decode()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("event: error", body)
+        self.assertNotIn("event: done", body)
+        self._release()
 
     def test_another_athlete_does_not_wait(self):
         other_athlete = User.objects.create_user(email="rebuild-lock-other@example.cc", password="x", name="Other")
