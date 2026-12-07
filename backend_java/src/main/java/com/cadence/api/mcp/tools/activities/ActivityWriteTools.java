@@ -9,6 +9,7 @@ import com.cadence.api.activities.ActivityService;
 import com.cadence.api.activities.ActivityMergeApplyService.Segment;
 import com.cadence.api.activities.ActivitySourceService;
 import com.cadence.api.activities.ActivityStreamFlagService.Kind;
+import com.cadence.api.activities.ActivityStreamCleanService;
 import com.cadence.api.activities.ActivityStreamPatchService;
 import com.cadence.api.activities.ActivityTagRepository;
 import com.cadence.api.activities.ActivityUnmergeService;
@@ -68,6 +69,7 @@ public class ActivityWriteTools {
 	private final MergeRuleService mergeRuleService;
 	private final ActivitySourceService sourceService;
 	private final ActivityStreamPatchService streamPatchService;
+	private final ActivityStreamCleanService streamCleanService;
 	private final TagService tagService;
 	private final TagMapper tagMapper;
 	private final ActivityTagRepository activityTagRepository;
@@ -80,7 +82,8 @@ public class ActivityWriteTools {
 			DuplicateResolutionBatchService duplicateResolutionBatchService,
 			ActivityMergeOrchestrator activityMergeOrchestrator, ActivityUnmergeService activityUnmergeService,
 			MergeRuleService mergeRuleService, ActivitySourceService sourceService,
-			ActivityStreamPatchService streamPatchService, TagService tagService, TagMapper tagMapper,
+			ActivityStreamPatchService streamPatchService, ActivityStreamCleanService streamCleanService,
+			TagService tagService, TagMapper tagMapper,
 			ActivityTagRepository activityTagRepository, WorkoutTagRepository workoutTagRepository,
 			UserService userService, AccessGuard accessGuard, McpToolAuthorizer authorizer) {
 		this.activityService = activityService;
@@ -90,6 +93,7 @@ public class ActivityWriteTools {
 		this.mergeRuleService = mergeRuleService;
 		this.sourceService = sourceService;
 		this.streamPatchService = streamPatchService;
+		this.streamCleanService = streamCleanService;
 		this.tagService = tagService;
 		this.tagMapper = tagMapper;
 		this.activityTagRepository = activityTagRepository;
@@ -374,6 +378,92 @@ public class ActivityWriteTools {
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
 			return signal.result();
+		}
+	}
+
+	@McpTool(name = "clean_stream", description = "Issue #636 (part 3): repairs bad stretches of "
+			+ "activityId's heartrate or power in a single-source stream - writes the values "
+			+ "propose_stream_repair would propose (same segments/kind/method/interpolateMaxS and "
+			+ "threshold params; see it for what they mean) into the activity's own stream, then "
+			+ "recomputes every stat. Use this when there is no second source to copy from "
+			+ "(otherwise patch_stream). The values are recomputed here, never taken from you. "
+			+ "Returns the segments actually applied, each with the method used and its mean and "
+			+ "largest change; segments=\"flagged\" is detected live, so a preview and a later "
+			+ "commit can differ if the data changed. preview defaults to true - call again with "
+			+ "preview=false to apply. Rejected (409-equivalent) if a segment overlaps another "
+			+ "active patch on this activity/field. Undo with unpatch_stream; list_stream_patches "
+			+ "shows what is applied.",
+			annotations = @McpTool.McpAnnotations(
+					readOnlyHint = false, destructiveHint = true, idempotentHint = false, openWorldHint = false))
+	public ActivityStreamCleanService.StreamCleanResult cleanStream(
+			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
+			@McpToolParam(description = "'heartrate' or 'power'.", required = true) String field,
+			@McpToolParam(description = "\"flagged\", or a list of [startT, endT] inclusive pairs.",
+					required = true) Object segments,
+			@McpToolParam(description = "Required when segments is \"flagged\": 'contact_loss', "
+					+ "'cadence_lock', 'hr_model', 'spike' or 'all'.", required = false) Kind kind,
+			@McpToolParam(description = "'auto' (default), 'interpolate' or 'model'.",
+					required = false) String method,
+			@McpToolParam(description = "auto: stretches shorter than this many seconds are "
+					+ "interpolated (default 30).", required = false) Integer interpolateMaxS,
+			@McpToolParam(description = "Compute and return the result without writing anything, default true "
+					+ "(opposite of the REST/web default)", required = false) Boolean preview,
+			@McpToolParam(description = "heartrate only, default false: keep the repaired seconds out of every "
+					+ "HR-based stat (avg/max HR, HR zones, TRIMP, HR TSS, HR curves and best efforts, "
+					+ "decoupling) instead of counting the filled-in values. The values stay on the stream; "
+					+ "undo gives the seconds back.", required = false) Boolean excludeFromHrMetrics,
+			@McpToolParam(description = "flagged detection, cadence_lock: max |HR - step rate| in bpm "
+					+ "(default 5).", required = false) Double toleranceBpm,
+			@McpToolParam(description = "flagged detection, cadence_lock: minimum lock length in seconds "
+					+ "(default 60).", required = false) Integer lockMinDurationS,
+			@McpToolParam(description = "flagged detection, hr_model: power smoothing time constant in "
+					+ "seconds (default 45).", required = false) Integer tauS,
+			@McpToolParam(description = "flagged detection, hr_model: bpm from the prediction that "
+					+ "counts as wrong (default 15).", required = false) Double residualBpm,
+			@McpToolParam(description = "flagged detection, hr_model: minimum flagged stretch in "
+					+ "seconds (default 30).", required = false) Integer modelMinDurationS,
+			@McpToolParam(description = "flagged detection, spike: Hampel window in seconds (default "
+					+ "21).", required = false) Integer windowS,
+			@McpToolParam(description = "flagged detection, spike: Hampel threshold in robust sigmas "
+					+ "(default 3).", required = false) Double nSigma,
+			@McpToolParam(description = "flagged detection, spike: max HR rate in bpm/s (default 4.5).",
+					required = false) Double maxRateBpmPerS,
+			@McpToolParam(description = "flagged detection, cadence_lock: off-lock or missing-HR seconds "
+					+ "bridged inside one lock (default 10).", required = false) Integer lockMaxGapS,
+			@McpToolParam(description = "flagged detection, hr_model: in-model or missing-HR seconds "
+					+ "bridged inside one flagged stretch (default 10).", required = false) Integer modelMaxGapS,
+			@McpToolParam(description = "flagged detection, all: a spike within this many seconds of a "
+					+ "lock/model segment widens it (default 10).", required = false) Integer spikeAdjacentS) {
+		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
+		Activity activity = activityService.getActivity(activityId);
+		accessGuard.requireWrite(activity.getAthlete().getId());
+		Map<String, Number> params = new java.util.HashMap<>();
+		putIfPresent(params, "tolerance_bpm", toleranceBpm);
+		putIfPresent(params, "lock_min_duration_s", lockMinDurationS);
+		putIfPresent(params, "tau_s", tauS);
+		putIfPresent(params, "residual_bpm", residualBpm);
+		putIfPresent(params, "model_min_duration_s", modelMinDurationS);
+		putIfPresent(params, "window_s", windowS);
+		putIfPresent(params, "n_sigma", nSigma);
+		putIfPresent(params, "max_rate_bpm_per_s", maxRateBpmPerS);
+		putIfPresent(params, "lock_max_gap_s", lockMaxGapS);
+		putIfPresent(params, "model_max_gap_s", modelMaxGapS);
+		putIfPresent(params, "spike_adjacent_s", spikeAdjacentS);
+		boolean effectivePreview = preview == null || preview;
+		// Validate the shape up front so a garbage value is a clean 400 on every path.
+		ActivityStreamPatchService.parseSegments(segments);
+		try {
+			return streamCleanService.cleanStream(activityId, field, segments, kind, params, method, interpolateMaxS,
+					null, effectivePreview, excludeFromHrMetrics != null && excludeFromHrMetrics);
+		}
+		catch (StreamPatchPreviewRollbackSignal signal) {
+			return signal.result();
+		}
+	}
+
+	private static void putIfPresent(Map<String, Number> params, String key, Number value) {
+		if (value != null) {
+			params.put(key, value);
 		}
 	}
 

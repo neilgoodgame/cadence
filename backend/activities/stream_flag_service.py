@@ -287,6 +287,16 @@ def _fit_hr_model(streams: _Streams, params: FlagParams) -> HrModel | None:
     return pooled if hr_model_detection.is_trustworthy(pooled, params.residual_bpm) else None
 
 
+def fit_hr_model_for(activity: Activity, params: FlagParams) -> HrModel | None:
+    """The trusted HR-from-power model for activity, or None when it has no power stream, is a
+    multisport session (one fit can't span several sports), or no fit is trustworthy. Used by
+    stream_repair_proposal, which fills a flagged stretch from the model's prediction."""
+    streams = _Streams(activity, None)
+    if activity.sport == "multisport" or not streams.primary("power") or not streams.primary("heartrate"):
+        return None
+    return _fit_hr_model(streams, params)
+
+
 def _hr_model_segments(streams: _Streams, field: str, params: FlagParams) -> tuple[list[FlagSegment], HrModel | None]:
     _require_field("hr_model", field, ("heartrate",))
     if streams.activity.sport == "multisport":

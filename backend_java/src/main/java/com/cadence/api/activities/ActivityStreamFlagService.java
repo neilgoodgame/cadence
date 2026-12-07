@@ -387,6 +387,19 @@ public class ActivityStreamFlagService {
 		return HrPowerModel.isTrustworthy(pooled, params.residualBpm()) ? pooled : null;
 	}
 
+	/** The trusted HR-from-power model for the activity, or null when it has no power stream, is a
+	 * multisport session (one fit can't span several sports), or no fit is trustworthy. Used by
+	 * ActivityStreamRepairProposalService, which fills a flagged stretch from the prediction. */
+	@Transactional(readOnly = true)
+	public HrPowerModel.Model fitHrModelFor(Activity activity, FlagParams params) {
+		Streams streams = new Streams(activity, null);
+		if (activity.getSport() == Sport.MULTISPORT || streams.primary("power").isEmpty()
+				|| streams.primary("heartrate").isEmpty()) {
+			return null;
+		}
+		return fitHrModel(streams, params);
+	}
+
 	private record ModelOutcome(List<FlagSegment> segments, HrPowerModel.Model model) {
 	}
 

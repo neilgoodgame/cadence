@@ -263,7 +263,7 @@ public class DerivedStatsRecomputeService {
 			changed = true;
 		}
 
-		List<Integer> hrSeries = records.stream().map(Record::getHeartrate).toList();
+		List<Integer> hrSeries = records.stream().map(Record::getHeartrateForStats).toList();
 
 		// Issue #525: unlike the fields above, avgHr/maxHr were never backfilled here even
 		// though Record.heartrate is stored (merging a heartrate stream onto an activity

@@ -1016,6 +1016,33 @@ export interface StreamFlags {
   skipped: string[];
 }
 
+/** Issue #636 (part 2): how a flagged stretch is filled. auto interpolates short stretches and uses
+ * the power model for longer ones. */
+export type RepairMethod = "auto" | "interpolate" | "model";
+
+export interface RepairProposalSegment {
+  start_t: number;
+  end_t: number;
+  method_used: "interpolate" | "model";
+  /** Why method_used isn't what auto asked for: no power stream, or no trustworthy fit. */
+  fallback: "no_power" | "no_model" | null;
+  /** The trusted values the fill was matched to; null on a side with none. */
+  anchors: { left: number | null; right: number | null };
+  t: number[];
+  /** Null where the stream had no reading. */
+  original: (number | null)[];
+  proposed: number[];
+  stats: { mean_delta: number | null; max_abs_delta: number | null };
+}
+
+/** Nothing is written - this is only what would replace the stretch. */
+export interface RepairProposal {
+  field: StreamComparisonField;
+  method: RepairMethod;
+  model: HrPowerModelFit | null;
+  segments: RepairProposalSegment[];
+}
+
 /** Same shape as MergeFieldCount, for the one field a patch touches. kept_original is the seconds
  * in the requested segments where the source had no reading, so the activity kept its own value.
  * nulled and dropouts_nulled are always 0 here (a patch never writes a null, and dropout masking
@@ -1040,6 +1067,39 @@ export interface StreamPatchResult {
    * two. */
   segments: [number, number][];
   counts: StreamPatchFieldCount;
+}
+
+/** Issue #636 (part 3). How a patch's values were produced. */
+export type StreamPatchMode = "from_source" | "interpolate" | "model";
+
+/** POST /v1/activities/{id}/streams/clean. */
+export interface StreamCleanResult {
+  /** Null for a preview, or when there was nothing to repair. */
+  patch_id: string | null;
+  field: "heartrate" | "power";
+  mode: "interpolate" | "model" | null;
+  detected_kind: StreamFlagKind | null;
+  exclude_from_hr_metrics: boolean;
+  segments: {
+    start_t: number;
+    end_t: number;
+    method_used: "interpolate" | "model";
+    fallback: "no_power" | "no_model" | null;
+    stats: { mean_delta: number | null; max_abs_delta: number | null };
+  }[];
+}
+
+/** One row of GET /v1/activities/{id}/streams/patches. undone_at is null while applied. */
+export interface StreamPatchSummary {
+  id: string;
+  field: StreamComparisonField;
+  mode: StreamPatchMode;
+  detected_kind: StreamFlagKind | null;
+  /** True if the repaired seconds are kept out of heart-rate-based stats. */
+  exclude_from_hr_metrics: boolean;
+  segments: [number, number][];
+  created_at: string;
+  undone_at: string | null;
 }
 
 /** POST /v1/activities/{id}/streams/unpatch. */

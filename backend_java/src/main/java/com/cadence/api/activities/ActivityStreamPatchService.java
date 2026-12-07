@@ -82,7 +82,7 @@ public class ActivityStreamPatchService {
 		this.postProcessingService = postProcessingService;
 	}
 
-	private static void validateSegments(List<Segment> segments) {
+	static void validateSegments(List<Segment> segments) {
 		for (Segment segment : segments) {
 			if (segment.endT() < segment.startT()) {
 				throw new ValidationException(
@@ -168,7 +168,7 @@ public class ActivityStreamPatchService {
 	 * does the overlap check and the write - {@link #patchStream} is {@code @Transactional} for
 	 * its entire body, so this just needs to run before {@link #rejectOverlap}, not in any
 	 * separately-opened transaction. */
-	private void acquirePatchLock(String activityId, String field) {
+	void acquirePatchLock(String activityId, String field) {
 		entityManager.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(?1, 0))")
 				.setParameter(1, activityId + ":" + field)
 				.getSingleResult();
@@ -179,7 +179,7 @@ public class ActivityStreamPatchService {
 	 * would snapshot the first patch's already-patched values and unpatch order would matter
 	 * (LIFO restores correctly; the reverse writes stale values over a still-active patch).
 	 * Rejecting overlaps up front makes unpatch order-independent. */
-	private void rejectOverlap(String activityId, String field, List<Segment> segments) {
+	void rejectOverlap(String activityId, String field, List<Segment> segments) {
 		for (StreamPatch existing : streamPatchRepository.findByActivityIdAndField(activityId, field)) {
 			if (existing.getUndoneAt() != null) {
 				continue;
@@ -356,8 +356,17 @@ public class ActivityStreamPatchService {
 				continue;
 			}
 			Integer originalValue = coerceToInteger(entry.getValue());
+			boolean changed = false;
 			if (!Objects.equals(ActivityMergeApplyService.getRecordFieldValue(row, patch.getField()), originalValue)) {
 				ActivityMergeApplyService.setRecordFieldValue(row, patch.getField(), originalValue);
+				changed = true;
+			}
+			if (patch.isExcludeFromHrMetrics() && row.isHrExcluded()) {
+				// Issue #636 part 3b. The overlap rule means no other active patch can hold these seconds.
+				row.setHrExcluded(false);
+				changed = true;
+			}
+			if (changed) {
 				changedRows.add(row);
 			}
 		}

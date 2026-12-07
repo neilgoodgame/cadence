@@ -87,3 +87,35 @@ The user wants the option to keep repaired seconds out of HR-based metrics, even
 - `cd backend_java && ./gradlew unitTest && ./gradlew integrationTest`, `pytest backend/activities`, `cd frontend && npm test && npm run build`.
 - Run `docker compose up -d --build` locally, then the full detect → propose → apply → undo flow in the browser.
 - Staging, **only with the user's OK**: `clean_stream(act_8qqwz4grl6kdfa, heartrate, segments="flagged", kind="all", preview=true)`, review, then `preview=false`. Check that avg HR, zones and HR best efforts updated, and that `list_stream_patches` shows the patch.
+
+## Part 3a as built
+Landed: schema (Flyway `V112__stream_patch_modes.sql`, Django `0038_streampatch_modes`), `POST streams/clean`, `GET streams/patches`, MCP `clean_stream` / `list_stream_patches`, and the Apply / Undo UI, in both backends. Differences from the plan above:
+- **No `excludeFromHrMetrics` yet.** Part 3b changes stats code in both stacks, so it is left for its own PR. The request has no such field and `Record` has no `hr_excluded`.
+- **Apply sends `proposal_stats` instead of running a preview first.** The "Propose fix" panel already shows what would be written, so Apply commits straight away and sends the stats of the proposal on screen. The server recomputes the values and returns 409 if the stats differ, which also catches the data changing while the panel was open. `preview` still exists on the endpoint (and defaults to true for MCP).
+- **`proposal_stats`** is a list of `{mean_delta, max_abs_delta}`, one per segment in time order, compared for exact equality.
+- **`params`** stores `method`, `interpolate_max_s`, the detector thresholds sent (`flag_params`), the HR model fit and each segment's `method_used` / `fallback`. `mode` is the method that filled the most seconds, with a tie going to `interpolate`.
+- **`unpatch` needed no code change.** It already restored `previous_values` without touching `from_source`; only its documentation changed.
+- **`previous_values`** holds the current value at every second that has a `Record` row; a second with no row is never written, so undo is byte-identical.
+- **Locking:** the advisory lock is taken before the proposal's own overlap check, in the same transaction as the write.
+- **Java rollback signal:** `StreamPatchPreviewRollbackSignal` now carries any result type, so `cleanStream` reuses it.
+- **UI:** the card's applied rows come from `GET streams/patches` (active patches for the field) in place of session state, so Undo survives a reload. After a write it invalidates the activity, chart, curve, sections and best-efforts queries.
+
+## Verification done (3a)
+- Django: full suite (1859), ruff, no migration drift. Java: unit and integration suites. Frontend: `tsc -b`, lint, 374 tests.
+- The round trip is checked in both backends: clean, `max_hr` recomputed (200 → 130), unpatch, records identical and `max_hr` 200 again.
+- Not yet checked: the flow in a browser against the rebuilt local backend, and staging (needs a deploy and your OK).
+
+## Part 3b as built
+Landed: `Record.hr_excluded`, `StreamPatch.exclude_from_hr_metrics`, the `exclude_from_hr_metrics` request field (heartrate only; 400 for power), the checkbox on the card, and the `V113` default alignment, in both stacks. Flyway `V113__hr_excluded.sql` and Django `0039_hr_excluded` (`db_default=False`, so the database keeps the `DEFAULT false` and the two shapes match). `V113` also drops the `DEFAULT 'from_source'` that `V112` left on `stream_patch.mode`, to match Django.
+
+How the flag is honoured: one mask at each place that reads heart rate for a stat. Excluded seconds become `null`, which avg/max HR, time in zone, TRIMP, HR-based TSS and the intensity histogram already skip. Decoupling gets the same masked series.
+- Python: `uploads.processing.hr_series_for` (and the masked loaders in `backfill_extended_stats` and `compute_decoupling_and_durability_for_activity`), plus `activity_post_processing`, `athletes.tasks`, `athletes.views` (curve backfill), `threshold_history` (re-rate) and `intensity_histogram`.
+- Java: `Record#getHeartrateForStats` and `RecordRepository.PowerHeartrate#getHeartrateForStats` at the six places that load an HR series (`DerivedStatsRecomputeService`, `TssRecomputeService`, `ActivityDecouplingService`, `DurationCurveRecomputeService`, `BestEffortRecomputeService`, `ActivityIntensityHistogramService`).
+
+Curves and best efforts need more than a null, because they zero-fill nulls today. Both stacks take an `excluded` mask: a window that contains an excluded second is skipped, and if none is left there is no point or effort. The curve's final whole-activity point is the mean of the seconds that remain (it is the activity's average, so it follows avg HR), rather than being dropped.
+
+Clearing the flag: unpatch clears it on the patch's seconds. Replacing the heart-rate stream wholesale (primary-source swap, overwrite merge) ends every active heartrate patch at once, so every flag is cleared with it (`StreamPatch.invalidate_active_for_field` in Django; `RecordRepository.clearHrExcluded` plus `setRecordFieldValue` resetting the flag in Java). Only an excluding patch ever sets a flag, so there is nothing else to preserve.
+
+Not covered: per-lap and per-split average HR (`splits.py`, `ActivitySplitsService`, `LapDerivationService`), which are descriptive displays of what the stream contains, not stats the athlete asked to keep clean; and the stream/charts, which still show the filled values. Say so if either should skip excluded seconds too.
+
+Verification: Django full suite (1869), Java unit and integration, `tsc -b`, lint, and 376 frontend tests. New tests in both stacks check that excluding changes the 60 s HR best (150.0 when filled, 141.7 when the touching windows are skipped), avg HR follows the remaining seconds, power stats are identical, undo restores records, avg/max HR and the curve, preview flags nothing, and a primary-source swap clears the flag. Not yet checked: a browser run against the rebuilt local backend, and staging.

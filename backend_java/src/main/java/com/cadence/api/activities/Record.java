@@ -27,6 +27,13 @@ public class Record {
 
 	private Integer power;
 	private Integer heartrate;
+
+	/** Issue #636 part 3b: the heart-rate value here was filled in by a repair and the athlete asked
+	 * for it to stay out of HR-based stats (avg/max HR, HR zones, TRIMP, HR TSS, HR curves and best
+	 * efforts, decoupling). The value is kept - charts and the stream still show it. Set and cleared
+	 * only by clean_stream / unpatch (and StreamPatchRepository#invalidateActiveForField). */
+	@Column(nullable = false)
+	private boolean hrExcluded;
 	private Integer cadence;
 	private Double altitude;
 	private Double lat;
@@ -90,6 +97,20 @@ public class Record {
 
 	public void setHeartrate(Integer heartrate) {
 		this.heartrate = heartrate;
+	}
+
+	public boolean isHrExcluded() {
+		return hrExcluded;
+	}
+
+	public void setHrExcluded(boolean hrExcluded) {
+		this.hrExcluded = hrExcluded;
+	}
+
+	/** The heart rate to derive stats from: null when the second is excluded (every HR stat skips a
+	 * null). Use this, not {@link #getHeartrate}, anywhere a stat is derived from heart rate. */
+	public Integer getHeartrateForStats() {
+		return hrExcluded ? null : heartrate;
 	}
 
 	public Integer getCadence() {

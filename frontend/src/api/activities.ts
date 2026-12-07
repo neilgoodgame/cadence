@@ -18,9 +18,13 @@ import type {
   StreamComparison,
   StreamComparisonField,
   StreamFlagKind,
+  RepairMethod,
+  RepairProposal,
   StreamFlagParams,
   StreamFlags,
+  StreamCleanResult,
   StreamPatchResult,
+  StreamPatchSummary,
   StreamsResponse,
   StreamUnpatchResult,
   Tag,
@@ -236,6 +240,45 @@ export function detectStreamFlags(
 ): Promise<StreamFlags> {
   const params = toQueryString({ field, kind, reference, ...thresholds });
   return apiFetch<StreamFlags>(`/v1/activities/${id}/streams/flags${params}`);
+}
+
+export interface ProposeStreamRepairParams {
+  field: "heartrate" | "power";
+  /** Explicit [start_t, end_t] pairs, or "flagged" to detect now (kind then required). */
+  segments: [number, number][] | "flagged";
+  kind?: StreamFlagKind;
+  params?: Partial<StreamFlagParams>;
+  method?: RepairMethod;
+  interpolate_max_s?: number;
+}
+
+/** Issue #636 (part 2). Proposes replacement values for flagged stretches without changing
+ * anything - review the result before any apply step. */
+export function proposeStreamRepair(id: string, params: ProposeStreamRepairParams): Promise<RepairProposal> {
+  return apiFetch<RepairProposal>(`/v1/activities/${id}/streams/repair-proposal`, { method: "POST", body: params });
+}
+
+export interface CleanStreamParams extends ProposeStreamRepairParams {
+  preview?: boolean;
+  /** heartrate only: keep the repaired seconds out of HR-based stats (avg/max HR, zones, TRIMP, TSS,
+   * HR curves and best efforts, decoupling). The values stay on the stream. */
+  exclude_from_hr_metrics?: boolean;
+  /** The stats of the proposal the caller reviewed, per segment in order; the request is refused
+   * (409) if the data has changed so that they no longer match. */
+  proposal_stats?: { mean_delta: number | null; max_abs_delta: number | null }[];
+}
+
+/** Issue #636 (part 3). Writes the repair proposeStreamRepair would propose, in a
+ * single-source stream, and recomputes the activity's stats. Undo with unpatchStream. */
+export function cleanStream(id: string, params: CleanStreamParams): Promise<StreamCleanResult> {
+  return apiFetch<StreamCleanResult>(`/v1/activities/${id}/streams/clean`, { method: "POST", body: params });
+}
+
+/** Issue #636 (part 3). Every patch on id (newest first), applied (undone_at null) or undone. */
+export function listStreamPatches(id: string, field?: StreamComparisonField): Promise<DataList<StreamPatchSummary>> {
+  return apiFetch<DataList<StreamPatchSummary>>(
+    `/v1/activities/${id}/streams/patches${field ? `?field=${field}` : ""}`,
+  );
 }
 
 export interface PatchStreamParams {

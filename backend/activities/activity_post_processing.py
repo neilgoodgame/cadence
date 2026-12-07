@@ -60,11 +60,12 @@ def recompute_duration_curve_and_best_efforts(target_id: str) -> None:
     if not records:
         return
     power_series = [r.power for r in records]
-    hr_series = [r.heartrate for r in records]
+    hr_series = [None if r.hr_excluded else r.heartrate for r in records]
+    hr_excluded = [r.hr_excluded for r in records]
     t_series = [r.t for r in records]
     distance_series = [r.distance_km for r in records]
-    _write_duration_curves(activity, power_series, hr_series)
-    update_best_efforts(activity, athlete, power_series, t_series, distance_series, hr_series)
+    _write_duration_curves(activity, power_series, hr_series, hr_excluded)
+    update_best_efforts(activity, athlete, power_series, t_series, distance_series, hr_series, hr_excluded)
 
 
 def recompute_threshold_for_new_activity(activity: Activity) -> None:

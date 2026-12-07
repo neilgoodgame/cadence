@@ -781,11 +781,12 @@ def _recompute_curves_stream(athlete: User) -> Iterator[str]:
     total = len(activities)
 
     for i, activity in enumerate(activities):
-        records = list(activity.records.order_by("t").values("power", "heartrate"))
+        records = list(activity.records.order_by("t").values("power", "heartrate", "hr_excluded"))
         if records:
             power_series = [r["power"] for r in records]
             hr_series = [r["heartrate"] for r in records]
-            _write_duration_curves(activity, power_series, hr_series)
+            hr_excluded = [r["hr_excluded"] for r in records]
+            _write_duration_curves(activity, power_series, hr_series, hr_excluded)
         yield f"data: {json.dumps({'current': i + 1, 'total': total})}\n\n"
 
     yield f"event: done\ndata: {json.dumps({'processed': total})}\n\n"

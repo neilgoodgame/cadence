@@ -75,3 +75,16 @@ Response:
 ## Verification
 - Unit and integration suites in both backends, plus frontend tests.
 - Staging MCP: `propose_stream_repair(act_8qqwz4grl6kdfa, heartrate, segments="flagged", kind="all")`. Expect the lock block filled by `model` at ≈ 110-125 bpm, rising from the start anchor, and the 870 spike `interpolate`d. Review the result in the UI overlay.
+
+## Changes during implementation
+- **Anchor positions.** The anchors sit one second outside the stretch (`startT-1`, `endT+1`), so a stretch of `n` seconds is `n + 1` steps wide. Interpolation and the model's offset blend both use `(i + 1) / (n + 1)`. The plan's blend divided by `endT - startT`, which is zero for a one-second stretch.
+- **Multisport.** `hr_model` is skipped on a multisport session, so no model is available there: `auto` falls back to interpolation with `fallback: "no_model"`, and an explicit `method: "model"` is a 400.
+- **Model when flagging by kind.** `kind=all` and `kind=hr_model` hand their fit straight to the proposal. For `cadence_lock` or `spike`, and for explicit segments, the fit is made separately (`fit_hr_model_for` / `fitHrModelFor`), with the lock and spike seconds left out as in detection. It is only made when `method` could use it and a segment is long enough to need it.
+- **Input checks.** Explicit segments are sorted, and negative starts and overlapping segments are rejected (400), because an anchor would otherwise be taken from inside another stretch.
+- **Clamp.** Heart rate is clamped to `[max(40, resting HR), max HR]` (210 if unset). Power is clamped to `[0, 2.5 x FTP]` (critical run power for runs), with no upper bound when that isn't set.
+- **Rounding.** Python's `round()` and Java's `Math.round` disagree on exact halves, so Java uses `Math.rint`. `fixtures/stream_repair/*.json` (copied to `stream-repair-fixtures/`, byte-identical check as for the flag fixtures) hold both backends to identical output, with an explicit half-to-even case.
+- **UI.** One proposal is open per card at a time. The dashed line is drawn on the main stream chart (heart rate or power, whichever is selected) while the Sources tab is open, next to the shading from Part 1. The REST response is never thinned; only the MCP tool thins `t`, `original` and `proposed`.
+
+## Verification done
+- Django `activities` and Java unit and integration suites, `tsc -b`, `npm run lint` and `npm test`.
+- Not yet checked: the overlay in a browser, and the staging MCP call above (needs a deploy).

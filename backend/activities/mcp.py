@@ -27,7 +27,14 @@ from core.cql.compiler import compile_ast_to_q
 from core.cql.parser import parse
 from core.units import parse_distance_meters
 
-from . import activity_source_service, merge_rule_service, stream_flag_service, stream_patch_service
+from . import (
+    activity_source_service,
+    merge_rule_service,
+    stream_clean_service,
+    stream_flag_service,
+    stream_patch_service,
+    stream_repair_proposal,
+)
 from .comments import resolve_parent_comment
 from .duplicate_batches import resolve_duplicates_batch as resolve_duplicates_batch_action
 from .duplicate_batches import undo_batch as undo_batch_action
@@ -86,6 +93,10 @@ DEFAULT_STREAM_FIELDS = ["power", "heartrate", "cadence", "altitude"]
 STREAM_RESOLUTION_STEP = 15  # "low" resolution only - matches the Java tool, no resolution param exposed.
 
 # Duration-in-seconds keys DurationCurve.points is stored under, per activities/models.py.
+# propose_stream_repair keeps every second of a stretch up to this long, then every Nth one - the
+# same 15 s thinning get_activity_stream_summary applies.
+_PROPOSAL_DOWNSAMPLE_OVER_S = 120
+_PROPOSAL_DOWNSAMPLE_STEP_S = 15
 _CURVE_KEYS = {"sec5": "5", "min1": "60", "min5": "300", "min20": "1200", "min60": "3600"}
 
 
@@ -219,6 +230,18 @@ def _merge_rule_response(sport: str, rule: Any) -> dict[str, Any]:
         "fields": rule.fields,
         "null_policy": rule.null_policy,
     }
+
+
+def _parse_segments(segments: Any) -> str | list[tuple[int, int]]:
+    """'flagged' or a list of [start_t, end_t] int pairs; anything else is a clean 400 (as in the Java tool)."""
+    if segments == "flagged":
+        return "flagged"
+    if isinstance(segments, list) and all(
+        isinstance(s, (list, tuple)) and len(s) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in s)
+        for s in segments
+    ):
+        return [(s[0], s[1]) for s in segments]
+    raise ValidationError({"segments": "segments must be 'flagged' or a list of [start_t, end_t] pairs."})
 
 
 def _encode_cursor(activity: Activity) -> str:
@@ -839,6 +862,140 @@ class ActivityMCPTools(ScopedMCPToolset):
         result = stream_flag_service.detect_stream_flags(activity_id, field, kind, reference, params)
         return stream_flag_service.stream_flags_response(result)
 
+    def propose_stream_repair(
+        self,
+        activity_id: str,
+        field: str,
+        segments: list[list[int]] | str,
+        kind: str | None = None,
+        method: str = "auto",
+        interpolate_max_s: int = 30,
+        tolerance_bpm: float | None = None,
+        lock_min_duration_s: int | None = None,
+        tau_s: int | None = None,
+        residual_bpm: float | None = None,
+        model_min_duration_s: int | None = None,
+        window_s: int | None = None,
+        n_sigma: float | None = None,
+        max_rate_bpm_per_s: float | None = None,
+        lock_max_gap_s: int | None = None,
+        model_max_gap_s: int | None = None,
+        spike_adjacent_s: int | None = None,
+    ) -> dict[str, Any]:
+        """Issue #636 (part 2): proposes replacement values for bad stretches of activity_id's
+        heartrate or power - read-only, nothing is changed. segments is "flagged" (runs
+        detect_stream_flags now with kind, required in that case, and the threshold params) or
+        explicit [start_t, end_t] pairs. method: "interpolate" draws a straight line between the
+        trusted values just outside each end; "model" fills heartrate from the power-to-HR model,
+        shifted to meet those values; "auto" (default) interpolates stretches shorter than
+        interpolate_max_s (default 30) and uses the model for longer ones, falling back to
+        interpolation (fallback says why) when there is no usable model. power supports
+        interpolation only. Each segment returns original and proposed per second, the anchors
+        used, and the mean and largest change; t, original and proposed are downsampled to every
+        15th second for a segment over 120 s, but stats always use every second. This only
+        proposes - it does not apply anything."""
+        self._require_scope(ACTIVITIES_READ)
+        activity = get_object_or_404(Activity, pk=activity_id)
+        self._require_read(activity.athlete_id)
+        params = {
+            "tolerance_bpm": tolerance_bpm,
+            "lock_min_duration_s": lock_min_duration_s,
+            "tau_s": tau_s,
+            "residual_bpm": residual_bpm,
+            "model_min_duration_s": model_min_duration_s,
+            "window_s": window_s,
+            "n_sigma": n_sigma,
+            "max_rate_bpm_per_s": max_rate_bpm_per_s,
+            "lock_max_gap_s": lock_max_gap_s,
+            "model_max_gap_s": model_max_gap_s,
+            "spike_adjacent_s": spike_adjacent_s,
+        }
+        normalized = _parse_segments(segments)
+        result = stream_repair_proposal.propose_repair(
+            activity_id, field, normalized, kind, params, method, interpolate_max_s
+        )
+        response = stream_repair_proposal.repair_proposal_response(result)
+        for segment in response["segments"]:
+            if len(segment["t"]) > _PROPOSAL_DOWNSAMPLE_OVER_S:
+                for key in ("t", "original", "proposed"):
+                    segment[key] = segment[key][::_PROPOSAL_DOWNSAMPLE_STEP_S]
+        return response
+
+    def clean_stream(
+        self,
+        activity_id: str,
+        field: str,
+        segments: list[list[int]] | str,
+        kind: str | None = None,
+        method: str = "auto",
+        interpolate_max_s: int = 30,
+        preview: bool = True,
+        exclude_from_hr_metrics: bool = False,
+        tolerance_bpm: float | None = None,
+        lock_min_duration_s: int | None = None,
+        tau_s: int | None = None,
+        residual_bpm: float | None = None,
+        model_min_duration_s: int | None = None,
+        window_s: int | None = None,
+        n_sigma: float | None = None,
+        max_rate_bpm_per_s: float | None = None,
+        lock_max_gap_s: int | None = None,
+        model_max_gap_s: int | None = None,
+        spike_adjacent_s: int | None = None,
+    ) -> dict[str, Any]:
+        """Issue #636 (part 3): repairs bad stretches of activity_id's heartrate or power in a
+        single-source stream - writes the values propose_stream_repair would propose (same
+        segments/kind/method/interpolate_max_s and threshold params; see it for what they mean)
+        into the activity's own stream, then recomputes every stat. Use this when there is no
+        second source to copy from (otherwise patch_stream). The values are recomputed here, never
+        taken from you. Returns the segments actually applied, each with the method used and its
+        mean and largest change; segments="flagged" is detected live, so a preview and a later
+        commit can differ if the data changed. preview defaults to true - call again with
+        preview=false to apply. Rejected (409-equivalent) if a segment overlaps another active
+        patch on this activity/field. exclude_from_hr_metrics (heartrate only, default false) keeps the
+        repaired seconds out of every HR-based stat - avg/max HR, HR zones, TRIMP, HR TSS, HR
+        curves and best efforts, decoupling - instead of counting the filled-in values; the values
+        stay on the stream, and undo gives the seconds back. Undo with unpatch_stream;
+        list_stream_patches shows what is applied."""
+        self._require_scope(ACTIVITIES_WRITE)
+        activity = get_object_or_404(Activity, pk=activity_id)
+        self._require_write(activity.athlete_id)
+        params = {
+            "tolerance_bpm": tolerance_bpm,
+            "lock_min_duration_s": lock_min_duration_s,
+            "tau_s": tau_s,
+            "residual_bpm": residual_bpm,
+            "model_min_duration_s": model_min_duration_s,
+            "window_s": window_s,
+            "n_sigma": n_sigma,
+            "max_rate_bpm_per_s": max_rate_bpm_per_s,
+            "lock_max_gap_s": lock_max_gap_s,
+            "model_max_gap_s": model_max_gap_s,
+            "spike_adjacent_s": spike_adjacent_s,
+        }
+        result = stream_clean_service.clean_stream(
+            activity_id,
+            field,
+            _parse_segments(segments),
+            kind,
+            params,
+            method,
+            interpolate_max_s,
+            preview=preview,
+            exclude_from_hr_metrics=exclude_from_hr_metrics,
+        )
+        return stream_clean_service.stream_clean_response(result)
+
+    def list_stream_patches(self, activity_id: str, field: str | None = None) -> dict[str, Any]:
+        """Issue #636 (part 3): every stream patch on activity_id (newest first), applied or
+        already undone - id, field, mode ("from_source", "interpolate" or "model"), segments,
+        created_at and undone_at (null while applied). Use it to find a patch_id for
+        unpatch_stream, or to check what a repair left in place."""
+        self._require_scope(ACTIVITIES_READ)
+        activity = get_object_or_404(Activity, pk=activity_id)
+        self._require_read(activity.athlete_id)
+        return {"object": "list", "data": stream_clean_service.list_patches(activity_id, field)}
+
     def patch_stream(
         self,
         activity_id: str,
@@ -862,11 +1019,12 @@ class ActivityMCPTools(ScopedMCPToolset):
         reference_confirmed segments. Seconds from_source lacks keep their original value.
         Rejected (409-equivalent) if segments overlap another active patch on this activity/
         field - keeps undo order-independent. preview defaults to true here (the opposite of the
-        web app's own default) - call again with preview=false once you're happy with it."""
+        web app's own default) - call again with preview=false once you're happy with it. With no
+        second source to copy from, use clean_stream instead."""
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        normalized_segments = segments if segments == "flagged" else [tuple(s) for s in segments]
+        normalized_segments = _parse_segments(segments)
         result = stream_patch_service.patch_stream(
             activity_id, field, from_source, normalized_segments, kind=kind, reference=reference, preview=preview
         )

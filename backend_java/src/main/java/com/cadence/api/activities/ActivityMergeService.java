@@ -323,6 +323,9 @@ public class ActivityMergeService {
 		// no active patch, and for any field outside StreamPatch's own valid-fields set.
 		for (String field : fields) {
 			if (ActivityMergeApplyService.isStreamField(field)) {
+				if (field.equals("heartrate")) {
+					recordRepository.clearHrExcluded(targetId);
+				}
 				streamPatchRepository.invalidateActiveForField(targetId, field, Instant.now());
 			}
 		}

@@ -115,13 +115,16 @@ public class BestEffortRecomputeService {
 			if (records.isEmpty()) return null;
 			List<Integer> powerSeries = RunningPowerSanitizer.sanitize(
 					records.stream().map(Record::getPower).toList(), activity.getSport(), athlete.getMaxRunningPowerWatts());
-			List<Integer> hrSeries = records.stream().map(Record::getHeartrate).toList();
+			List<Integer> hrSeries = records.stream().map(Record::getHeartrateForStats).toList();
 			List<Integer> tSeries = records.stream().map(Record::getT).toList();
 			List<Double> distanceSeries = records.stream().map(Record::getDistanceKm).toList();
+			List<Boolean> hrExcluded = records.stream().map(Record::isHrExcluded).toList();
 			if (kind == null) {
-				computeService.computeForActivity(activity, athlete, powerSeries, hrSeries, tSeries, distanceSeries);
+				computeService.computeForActivity(activity, athlete, powerSeries, hrSeries, tSeries, distanceSeries,
+						hrExcluded);
 			} else {
-				computeService.computeForActivity(activity, athlete, kind, powerSeries, hrSeries, tSeries, distanceSeries);
+				computeService.computeForActivity(activity, athlete, kind, powerSeries, hrSeries, tSeries, distanceSeries,
+						hrExcluded);
 			}
 			return null;
 		});
