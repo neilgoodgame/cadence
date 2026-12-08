@@ -102,14 +102,21 @@ With `--write` (opt-in, per run):
 - the token comes from `GITLAB_CLAUDE_PAT` in your shell environment (a GitHub
   token despite the name; `SANDBOX_GH_TOKEN` overrides it). Before anything
   starts, `run.sh` checks on the host that the token authenticates as
-  `neil-goodgame-claude` and has push access to the repo, and stops if not, so
-  nothing can be pushed under your own account by mistake;
+  `neil-goodgame-claude` and that the token itself can push to the repo (not
+  just the account), and stops if not, so nothing can be pushed under your own
+  account by mistake. It does not check pull request rights: a fine-grained
+  token also needs Pull requests read-write for `gh pr create`;
 - the clone gets an https `origin` for the GitHub repo, and git's credential
   helper for github.com is `gh auth git-credential`, so `git fetch`/`push` and
   every `gh` command (PRs, issues, comments, API) act as `neil-goodgame-claude`.
   The token is never written into a URL or `.git/config`;
 - Claude is told it can push branches and open PRs when asked, and never to
-  push to `main`.
+  push to `main`;
+- when the run ends, `run.sh` removes the remote and credential helper from
+  the copy again. On the Mac that helper would use your own `gh` login, so a
+  push from the copy would go out as you. Push from inside a `--write` run, or
+  fetch the branch into the `PycharmProjects/claude/cadence` clone and push it
+  from there.
 
 Know what you are opting into: for the length of the run a bypass-mode agent
 holds that token. What limits the damage:
@@ -122,9 +129,12 @@ holds that token. What limits the damage:
   here, and a classic token can do whatever its scopes allow on the bot
   account itself. A fine-grained token limited to this repo (Contents and Pull
   requests read-write, short expiry) shrinks that to just this repo.
-- The token is in the container's environment, so it shows in host
-  `docker inspect` output while the container exists, and the container has
-  full egress. Revoke and replace the token if a run looks wrong.
+- The token is passed with `compose run -e GH_TOKEN`, never written to a file,
+  so a killed run leaves nothing behind. But it is in the container's
+  environment: it shows in host `docker inspect` output while the container
+  exists, and every process in the container can read it, including npm,
+  Gradle and pip install scripts, with full egress. A compromised dependency
+  could send it off. Revoke and replace the token if a run looks wrong.
 
 ## What this does and does not isolate
 

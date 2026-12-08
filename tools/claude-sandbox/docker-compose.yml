@@ -53,9 +53,8 @@ services:
       # volume so it survives between runs. The host's ~/.claude is never used.
       CLAUDE_CONFIG_DIR: /claude-config
     # Model endpoint, auth and limits: the same environment as the claude-local
-    # shell function, written per run by run.sh (it holds the MTPLX token, and
-    # with `run.sh --write` the GitHub token as GH_TOKEN; both are visible in
-    # host `docker inspect` output while the container exists).
+    # shell function, written per run by run.sh (it holds the MTPLX token).
+    # `run.sh --write` adds GH_TOKEN with `compose run -e`, not through this file.
     env_file:
       - ${SANDBOX_ENV_FILE:?SANDBOX_ENV_FILE is not set - launch this via run.sh}
     volumes:

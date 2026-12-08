@@ -151,10 +151,19 @@ if [[ "$WRITE" == 1 ]]; then
     || die "the --write token belongs to '$token_user', not $SANDBOX_GH_USER"
   SLUG="$(git -C "$REPO_ROOT" remote get-url origin \
     | sed -E 's#^(ssh://)?git@github\.com[:/]##; s#^https://github\.com/##; s#\.git$##')"
-  [[ "$SLUG" == */* ]] || die "cannot work out the GitHub repo from the origin remote"
-  can_push="$(GH_TOKEN="$GH_WRITE_TOKEN" gh api "repos/$SLUG" --jq .permissions.push 2>/dev/null || true)"
-  [[ "$can_push" == true ]] || die "$SANDBOX_GH_USER has no push access to $SLUG"
+  [[ "$SLUG" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+    || die "cannot work out the GitHub repo from the origin remote ($(git -C "$REPO_ROOT" remote get-url origin))"
   ORIGIN_URL="https://github.com/$SLUG.git"
+  # Push rights of the TOKEN, not just the account: GitHub only offers
+  # git-receive-pack to credentials that may push, so a read-only fine-grained
+  # token or a classic one without repo scope gets 401/403 here. curl reads
+  # the credentials from stdin (printf is a builtin), so the token never
+  # appears in `ps`.
+  push_status="$(printf 'user = "x-access-token:%s"\n' "$GH_WRITE_TOKEN" \
+    | curl -s -K - -o /dev/null -w '%{http_code}' -m 15 \
+        "$ORIGIN_URL/info/refs?service=git-receive-pack" || true)"
+  [[ "$push_status" == 200 ]] \
+    || die "the --write token cannot push to $SLUG (HTTP $push_status): it needs Contents read-write (fine-grained) or the repo scope (classic)"
 fi
 
 mkdir -p "$SANDBOX_HOME"
@@ -169,12 +178,21 @@ echo "$BASE_SHA" > "$RUN_DIR/base"
 # deleted when this script exits. Neither is inside the repo copy.
 ENV_FILE="$RUN_DIR/claude.env"
 SETTINGS_FILE="$RUN_DIR/mtplx-settings.json"
-trap 'rm -f "$ENV_FILE" "$SETTINGS_FILE"' EXIT
+COPY_WIRED=0
+cleanup() {
+  rm -f "$ENV_FILE" "$SETTINGS_FILE"
+  # --write wired the copy to GitHub through `gh auth git-credential`. On the
+  # Mac that helper would use YOUR gh login, so a later push from the copy
+  # would go out as you, not as $SANDBOX_GH_USER: unwire it once the run ends.
+  if [[ "$COPY_WIRED" == 1 ]]; then
+    git -C "$COPY" remote remove origin 2>/dev/null || true
+    git -C "$COPY" config --unset-all credential.https://github.com.helper 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
 (
   umask 077
-  # The GitHub token reaches python through its environment, not argv, so it
-  # never shows up in `ps`. Empty unless --write.
-  SANDBOX_GH_TOKEN_VALUE="$GH_WRITE_TOKEN" python3 - "$MTPLX_SETTINGS" "$ENV_FILE" "$SETTINGS_FILE" "$MODEL" \
+  python3 - "$MTPLX_SETTINGS" "$ENV_FILE" "$SETTINGS_FILE" "$MODEL" \
     "http://host.docker.internal:$MTPLX_PORT" <<'PY'
 import json, os, sys
 settings_in, env_out, settings_out, model, base = sys.argv[1:6]
@@ -200,11 +218,6 @@ env = {
     "ENABLE_TOOL_SEARCH": "true",
     "CLAUDE_CODE_EFFORT_LEVEL": os.environ.get("MTPLX_EFFORT", "medium"),
 }
-# --write only: gh reads GH_TOKEN, and git asks gh for credentials (see the
-# credential helper run.sh sets in the copy).
-gh_token = os.environ.get("SANDBOX_GH_TOKEN_VALUE", "")
-if gh_token:
-    env["GH_TOKEN"] = gh_token
 with open(env_out, "w") as f:
     for k, v in env.items():
         f.write(f"{k}={v}\n")
@@ -237,6 +250,7 @@ if [[ "$WRITE" == 1 ]]; then
   git -C "$COPY" remote add origin "$ORIGIN_URL"
   git -C "$COPY" config --add credential.https://github.com.helper ''
   git -C "$COPY" config --add credential.https://github.com.helper '!gh auth git-credential'
+  COPY_WIRED=1
 fi
 
 # 2. Overlay uncommitted work: modified/deleted tracked files, plus untracked
@@ -348,16 +362,27 @@ if [[ "$WRITE" == 1 ]]; then
   WRITE_PROMPT=" GitHub: origin is $ORIGIN_URL and git and gh are authenticated as $SANDBOX_GH_USER, so you can push branches and open pull requests when the user asks you to. Never push to main (it is protected and needs a reviewed pull request) and never force-push a branch you did not create."
 fi
 
-# Not `exec`: compose is a shell function. The script's exit status is the
-# container's, since this is the last command.
+# --write: GH_TOKEN goes to the container with `-e GH_TOKEN`, which copies
+# the value from compose's own environment (set only for that one call), so it
+# is never written to a file that a killed run could leave behind.
+RUN_ARGS=(--rm)
+if [[ "$WRITE" == 1 ]]; then
+  RUN_ARGS+=(-e GH_TOKEN)
+fi
+run_claude() {
+  GH_TOKEN="$GH_WRITE_TOKEN" compose run "${RUN_ARGS[@]}" claude "$@"
+}
+
+# Not `exec`: compose is a shell function, and the EXIT trap has to run. The
+# script's exit status is the container's, since this is the last command.
 if [[ "$MODE" == shell ]]; then
-  compose run --rm claude bash
+  run_claude bash
 elif [[ "$MODE" == command ]]; then
-  compose run --rm claude "$@"
+  run_claude "$@"
 else
   # claude-local's flags (its --settings file and system-prompt addition),
   # plus bypass mode and a note about committing work in the sandbox.
-  compose run --rm claude claude --settings /sandbox/mtplx-settings.json \
+  run_claude claude --settings /sandbox/mtplx-settings.json \
     --permission-mode bypassPermissions \
     --append-system-prompt "Your replies are shown in a terminal that draws Markdown but not LaTeX: write math as plain text with Unicode symbols (x², √2, ∑, ≤, →, ∂f/∂x), never with \$...\$, \\(...\\) or other LaTeX commands. When the user asks you not to search or not to use a tool, keep to that for the rest of the topic unless they say otherwise. You are running in a disposable sandbox copy of the repo on branch $BRANCH. Commit your finished work to this branch (git add + git commit) before you stop: the user fetches the branch to review it, and uncommitted changes are not brought back.$WRITE_PROMPT"
 fi
