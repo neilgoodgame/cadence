@@ -156,6 +156,16 @@ def create_batch_from_files(
         status="processing",
     )
 
+    # Issue #656: stage every child first, dispatch after. Dispatching inside the staging loop let
+    # a fast worker finish a child before later Upload rows even existed; a finalize triggered in
+    # that window saw "no queued or processing siblings" for a batch that was only half staged,
+    # completed it, and burned the batch's one-shot claim - so a child marked as an overlap after
+    # that point lost both finalizes' rebuild coverage (ingest_upload skips the per-file recompute
+    # for batch children). Dispatching after the loop means every finalize - whether it runs from
+    # a task or from the sweep below - sees all siblings, queued or settled. backend_java's
+    # UploadService.createBatchUpload already stages all children before launching any job.
+    to_process: list[str] = []
+
     for name, content in files:
         file_hash = hashlib.sha256(content).hexdigest()
         short_name = name.rsplit("/", 1)[-1]
@@ -184,7 +194,10 @@ def create_batch_from_files(
 
         upload.stored_path = default_storage.save(f"uploads/{athlete_id}/{upload.id}_{short_name}", io.BytesIO(content))
         upload.save(update_fields=["stored_path"])
-        process_upload_task.delay(upload.id)
+        to_process.append(upload.id)
+
+    for upload_id in to_process:
+        process_upload_task.delay(upload_id)
 
     # A batch whose files all settled at staging (e.g. every one a duplicate) queued no
     # tasks, so no task completion will ever finalize it. Use the shared finalizer so the

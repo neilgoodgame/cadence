@@ -1,10 +1,14 @@
 """Issue #656: `_maybe_finalize_batch` claims the batch's completion with one conditional UPDATE,
 so overlapping finalize calls (two Celery workers finishing a batch's last children at once, or a
 child's task racing the staging sweep) can't queue two threshold rebuilds or fire
-upload_batch.completed twice. The calls below are sequential - each one fully commits before the
-next runs - which is exactly the shape a raced loser takes once it waits on the row lock: its
-UPDATE matches no row and it must do nothing. Mirrors backend_java's
-UploadBatchFinalizerConcurrencyIntegrationTest."""
+upload_batch.completed twice. The calls below are sequential - each one's transaction runs to
+completion inside the test's transaction before the next starts - which is exactly the shape a
+raced loser takes once it waits on the row lock: its UPDATE matches no row and it must do
+nothing. Mirrors backend_java's UploadBatchFinalizerConcurrencyIntegrationTest.
+
+The webhook fires synchronously after the finalizer's transaction block (see the comment there),
+so `patch("uploads.tasks.fire_event")` sees those calls directly; the rebuild job row is created
+inside the block, its Celery dispatch deferred to after the real-world commit."""
 
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -21,8 +25,9 @@ from ..tasks import _maybe_finalize_batch
 
 class FinalizeBatchClaimTests(TestCase):
     def setUp(self):
-        # Unique fixture literals: the shared integration database isn't rolled back between
-        # classes, and this athlete's own emails/marker names could collide with other suites.
+        # Django's TestCase rolls each test back, so the athlete-filtered job counts below see a
+        # clean table; the athlete email and fixture names stay unique to this class anyway,
+        # matching the repo-wide convention against fixture-literal collisions.
         self.athlete = User.objects.create_user(email="finalize-claim@example.cc", password="x", name="Claim Athlete")
 
     def _settled_marked_batch(self, tag: str) -> UploadBatch:
@@ -47,13 +52,16 @@ class FinalizeBatchClaimTests(TestCase):
         )
         return batch
 
+    def _jobs(self):
+        return ThresholdRebuildJob.objects.filter(athlete=self.athlete)
+
     def test_finalizing_twice_queues_and_fires_exactly_once(self):
         batch = self._settled_marked_batch("twice")
         with patch("uploads.tasks.fire_event") as fire_event:
             _maybe_finalize_batch(str(batch.id))
             _maybe_finalize_batch(str(batch.id))
 
-        self.assertEqual(ThresholdRebuildJob.objects.count(), 1)
+        self.assertEqual(self._jobs().count(), 1)
         self.assertEqual(fire_event.call_count, 1)
         batch.refresh_from_db()
         self.assertEqual(batch.status, "completed")
@@ -69,7 +77,7 @@ class FinalizeBatchClaimTests(TestCase):
         with patch("uploads.tasks.fire_event") as fire_event:
             _maybe_finalize_batch(str(batch.id))
 
-        self.assertEqual(ThresholdRebuildJob.objects.count(), 0)
+        self.assertEqual(self._jobs().count(), 0)
         self.assertEqual(fire_event.call_count, 0)
         batch.refresh_from_db()
         self.assertIsNone(batch.completed_at)
@@ -87,7 +95,7 @@ class FinalizeBatchClaimTests(TestCase):
         with patch("uploads.tasks.fire_event") as fire_event:
             _maybe_finalize_batch(str(batch.id))
 
-        self.assertEqual(ThresholdRebuildJob.objects.count(), 0)
+        self.assertEqual(self._jobs().count(), 0)
         self.assertEqual(fire_event.call_count, 0)
         batch.refresh_from_db()
         self.assertEqual(batch.status, "processing")
@@ -99,7 +107,7 @@ class FinalizeBatchClaimTests(TestCase):
         with patch("uploads.tasks.fire_event") as fire_event:
             _maybe_finalize_batch(str(batch.id))
 
-        self.assertEqual(ThresholdRebuildJob.objects.count(), 0)
+        self.assertEqual(self._jobs().count(), 0)
         self.assertEqual(fire_event.call_count, 1)
         batch.refresh_from_db()
         self.assertEqual(batch.status, "completed")

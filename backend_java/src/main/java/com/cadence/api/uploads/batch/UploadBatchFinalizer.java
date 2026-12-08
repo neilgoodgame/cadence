@@ -77,9 +77,12 @@ public class UploadBatchFinalizer {
 		// one place it happens).
 		if (uploadRepository.existsByBatchIdAndOverlapAction(batchId, OverlapAction.MARKED)) {
 			// Issue #653: queued as a ThresholdRebuildJob rather than run here, where it held the
-			// finalizer's transaction open for as long as it ran - and in a transaction of its own,
-			// so a failure to queue can't stop the batch completing. Issue #656: it is queued after
-			// the claim above and only by its winner, so a racing finalize can't queue a second one.
+			// finalizer's transaction open for as long as it ran. Issue #656 review: queued in
+			// this transaction (ThresholdRebuildJobService.queue, which starts the job after
+			// commit) instead of queueInOwnTransaction - a racing loser waiting on the claim's
+			// row lock must not starve the winner of the second connection REQUIRES_NEW would
+			// need, and a job committed with the claim cannot be orphaned by a rollback to
+			// re-queue itself later.
 			try {
 				queueRebuild(batch);
 			}
@@ -102,7 +105,7 @@ public class UploadBatchFinalizer {
 		Activity activity = earliest.orElse(null);
 		Optional<LocalDate> fromDate = earliest.map(a -> dateOf(a.getStartDate()))
 				.or(() -> activityRepository.findEarliestStartDate(batch.getAthlete().getId()).map(UploadBatchFinalizer::dateOf));
-		fromDate.ifPresent(date -> rebuildJobService.queueInOwnTransaction(batch.getAthlete(), activity,
+		fromDate.ifPresent(date -> rebuildJobService.queue(batch.getAthlete(), activity,
 				EnumSet.allOf(ThresholdField.class), date));
 	}
 

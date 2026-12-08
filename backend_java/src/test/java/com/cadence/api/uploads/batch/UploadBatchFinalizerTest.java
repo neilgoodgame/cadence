@@ -78,7 +78,7 @@ class UploadBatchFinalizerTest {
 
 		finalizer.maybeFinalize("bat_1");
 
-		verify(rebuildJobService).queueInOwnTransaction(athlete, earlier, EnumSet.allOf(ThresholdField.class),
+		verify(rebuildJobService).queue(athlete, earlier, EnumSet.allOf(ThresholdField.class),
 				LocalDate.of(2026, 3, 10));
 		verify(eventPublisher).publishEvent(any(UploadBatchCompletedEvent.class));
 	}
@@ -90,7 +90,7 @@ class UploadBatchFinalizerTest {
 
 		finalizer.maybeFinalize("bat_1");
 
-		verify(rebuildJobService).queueInOwnTransaction(athlete, null, EnumSet.allOf(ThresholdField.class),
+		verify(rebuildJobService).queue(athlete, null, EnumSet.allOf(ThresholdField.class),
 				LocalDate.of(2025, 1, 2));
 	}
 
@@ -101,7 +101,7 @@ class UploadBatchFinalizerTest {
 
 		finalizer.maybeFinalize("bat_1");
 
-		verify(rebuildJobService, never()).queueInOwnTransaction(any(), any(), any(), any());
+		verify(rebuildJobService, never()).queue(any(), any(), any(), any());
 		verify(eventPublisher).publishEvent(any(UploadBatchCompletedEvent.class));
 	}
 
@@ -109,7 +109,7 @@ class UploadBatchFinalizerTest {
 	void aFailureToQueueStillCompletesTheBatch() {
 		Activity activity = activityOn("2026-03-14T08:00:00Z");
 		when(uploadRepository.findByBatchIdWithActivity("bat_1")).thenReturn(List.of(marked(activity)));
-		when(rebuildJobService.queueInOwnTransaction(any(), any(), any(), any())).thenThrow(new IllegalStateException("db down"));
+		when(rebuildJobService.queue(any(), any(), any(), any())).thenThrow(new IllegalStateException("db down"));
 
 		finalizer.maybeFinalize("bat_1");
 
@@ -127,7 +127,7 @@ class UploadBatchFinalizerTest {
 		finalizer.maybeFinalize("bat_1");
 
 		verify(uploadBatchRepository, never()).findById(any());
-		verify(rebuildJobService, never()).queueInOwnTransaction(any(), any(), any(), any());
+		verify(rebuildJobService, never()).queue(any(), any(), any(), any());
 		verify(eventPublisher, never()).publishEvent(any());
 	}
 
