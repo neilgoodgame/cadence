@@ -105,7 +105,7 @@ class DuplicateRecomputeTaskletTest {
 
 		executeWithDemoted(demoted);
 
-		verify(rebuildJobService).queue(athlete, demoted, EnumSet.of(ThresholdField.THRESHOLD_PACE),
+		verify(rebuildJobService).queueInOwnTransaction(athlete, demoted, EnumSet.of(ThresholdField.THRESHOLD_PACE),
 				LocalDate.of(2026, 3, 14));
 	}
 
@@ -114,6 +114,6 @@ class DuplicateRecomputeTaskletTest {
 		// Its threshold history went with it (ON DELETE CASCADE): nothing of its to rebuild.
 		executeWithDemoted(null);
 
-		verify(rebuildJobService, never()).queue(any(), any(), any(), any());
+		verify(rebuildJobService, never()).queueInOwnTransaction(any(), any(), any(), any());
 	}
 }

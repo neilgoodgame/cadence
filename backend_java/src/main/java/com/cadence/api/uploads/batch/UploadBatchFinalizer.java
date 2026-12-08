@@ -1,6 +1,7 @@
 package com.cadence.api.uploads.batch;
 
 import com.cadence.api.activities.Activity;
+import com.cadence.api.activities.ActivityRepository;
 import com.cadence.api.activities.OverlapAction;
 import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ThresholdRebuildJobService;
@@ -12,9 +13,14 @@ import com.cadence.api.uploads.UploadRepository;
 import com.cadence.api.uploads.UploadStatus;
 import com.cadence.api.webhooks.UploadBatchCompletedEvent;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,17 +34,22 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 public class UploadBatchFinalizer {
 
+	private static final Logger log = LoggerFactory.getLogger(UploadBatchFinalizer.class);
+
 	private final UploadRepository uploadRepository;
 	private final UploadBatchRepository uploadBatchRepository;
 	private final ApplicationEventPublisher eventPublisher;
 	private final ThresholdRebuildJobService rebuildJobService;
+	private final ActivityRepository activityRepository;
 
 	public UploadBatchFinalizer(UploadRepository uploadRepository, UploadBatchRepository uploadBatchRepository,
-			ApplicationEventPublisher eventPublisher, ThresholdRebuildJobService rebuildJobService) {
+			ApplicationEventPublisher eventPublisher, ThresholdRebuildJobService rebuildJobService,
+			ActivityRepository activityRepository) {
 		this.uploadRepository = uploadRepository;
 		this.uploadBatchRepository = uploadBatchRepository;
 		this.eventPublisher = eventPublisher;
 		this.rebuildJobService = rebuildJobService;
+		this.activityRepository = activityRepository;
 	}
 
 	@Transactional
@@ -55,22 +66,39 @@ public class UploadBatchFinalizer {
 		// ParseFileTasklet's own call site, skipped for a batch child precisely so this is the
 		// one place it happens).
 		if (uploadRepository.existsByBatchIdAndOverlapAction(batchId, OverlapAction.MARKED)) {
-			// Issue #545: one rebuild from the earliest marked upload's activity date - a
-			// duplicate-status change can only alter the ledger from that date onward. Issue #653:
-			// queued as a ThresholdRebuildJob, started once this transaction commits, rather than
-			// run here, where it held the finalizer's transaction open for as long as it ran. No
-			// marked upload with an activity (shouldn't happen): nothing changed, nothing queued.
-			uploadRepository.findByBatchIdWithActivity(batchId).stream()
-					.filter(u -> u.getOverlapAction() == OverlapAction.MARKED && u.getActivity() != null)
-					.map(Upload::getActivity)
-					.min(Comparator.comparing(Activity::getStartDate))
-					.ifPresent(earliest -> rebuildJobService.queue(batch.getAthlete(), earliest,
-							EnumSet.allOf(ThresholdField.class),
-							earliest.getStartDate().atZone(java.time.ZoneOffset.UTC).toLocalDate()));
+			// Issue #653: queued as a ThresholdRebuildJob rather than run here, where it held the
+			// finalizer's transaction open for as long as it ran - and in a transaction of its own,
+			// so a failure to queue can't stop the batch completing.
+			try {
+				queueRebuild(batch);
+			}
+			catch (RuntimeException e) {
+				log.error("Post-batch duplicate recompute failed for batch {} (its uploads are unaffected)", batchId, e);
+			}
 		}
 		batch.setStatus(UploadBatchStatus.COMPLETED);
 		batch.setCompletedAt(Instant.now());
 		uploadBatchRepository.save(batch);
 		eventPublisher.publishEvent(new UploadBatchCompletedEvent(batch.getId(), batch.getAthlete().getId()));
+	}
+
+	/** Issue #545: one rebuild from the earliest marked upload's activity date - a duplicate-status
+	 * change can only alter the ledger from that date onward. If every marked upload's activity has
+	 * since been deleted (shouldn't normally happen) there's no date to start from, so the whole
+	 * history is rebuilt, from the athlete's first activity. */
+	private void queueRebuild(UploadBatch batch) {
+		Optional<Activity> earliest = uploadRepository.findByBatchIdWithActivity(batch.getId()).stream()
+				.filter(u -> u.getOverlapAction() == OverlapAction.MARKED && u.getActivity() != null)
+				.map(Upload::getActivity)
+				.min(Comparator.comparing(Activity::getStartDate));
+		Activity activity = earliest.orElse(null);
+		Optional<LocalDate> fromDate = earliest.map(a -> dateOf(a.getStartDate()))
+				.or(() -> activityRepository.findEarliestStartDate(batch.getAthlete().getId()).map(UploadBatchFinalizer::dateOf));
+		fromDate.ifPresent(date -> rebuildJobService.queueInOwnTransaction(batch.getAthlete(), activity,
+				EnumSet.allOf(ThresholdField.class), date));
+	}
+
+	private static LocalDate dateOf(Instant instant) {
+		return instant.atZone(ZoneOffset.UTC).toLocalDate();
 	}
 }

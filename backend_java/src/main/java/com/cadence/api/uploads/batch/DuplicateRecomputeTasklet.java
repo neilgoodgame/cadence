@@ -37,7 +37,8 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Issue #653: the rebuild is queued as a {@link com.cadence.api.athletes.ThresholdRebuildJob},
  * as a merge's is (issue #648), rather than run here - inside the step it held a second pooled
  * connection for as long as it ran, which can be minutes. The job replays only from the demoted
- * activity's date onward (issue #545), and starts once this step's transaction commits.
+ * activity's date onward (issue #545). It is queued in a transaction of its own (see
+ * {@link ThresholdRebuildJobService#queueInOwnTransaction}).
  *
  * <p>Failures are logged, not propagated: the upload has already succeeded and a failed job here
  * would make {@link UploadJobExecutionListener} flip it to FAILED.
@@ -86,7 +87,10 @@ public class DuplicateRecomputeTasklet implements Tasklet {
 			// Issue #545: the rebuild can start at the demoted activity's own date - its duplicate
 			// status is the only thing that changed. No fields: queue() queues nothing.
 			LocalDate fromDate = demoted.getStartDate().atZone(ZoneOffset.UTC).toLocalDate();
-			rebuildJobService.queue(upload.getAthlete(), demoted, fields, fromDate);
+			// Its own transaction: a failed insert must not mark this step's rollback-only, which would
+			// fail the (already READY) upload despite the catch below. The upload and the duplicate
+			// mark were committed by earlier steps, so the job can start as soon as it is saved.
+			rebuildJobService.queueInOwnTransaction(upload.getAthlete(), demoted, fields, fromDate);
 		}
 		catch (RuntimeException e) {
 			log.error("Post-upload duplicate recompute failed for upload {} (upload itself is unaffected)", uploadId, e);

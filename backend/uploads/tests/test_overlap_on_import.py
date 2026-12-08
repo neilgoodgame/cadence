@@ -305,8 +305,8 @@ class RecomputeAfterIngestTimeMarkTests(TestCase):
         self.assertEqual(job.fields, ["ftp", "critical_run_power", "threshold_pace"])
         self.assertEqual(job.from_date, (self.start - timedelta(days=3)).date())
 
-    def test_batch_finalize_with_no_marked_activity_queues_nothing(self):
-        athlete = User.objects.create_user(email="e2e-batch-overlap-recompute-none@example.cc", password="x")
+    def _marked_batch_without_activity(self, email):
+        athlete = User.objects.create_user(email=email, password="x")
         batch = UploadBatch.objects.create(
             athlete=athlete, filename="dupes.zip", on_duplicate="skip", on_overlap="mark", status="processing"
         )
@@ -318,10 +318,46 @@ class RecomputeAfterIngestTimeMarkTests(TestCase):
             status="ready",
             overlap_action="marked",
         )
+        return athlete, batch
+
+    def test_batch_finalize_with_no_marked_activity_rebuilds_the_whole_history(self):
+        athlete, batch = self._marked_batch_without_activity("e2e-batch-overlap-recompute-none@example.cc")
+        _make_activity(athlete, start_date=self.start)
+        _make_activity(athlete, start_date=self.start - timedelta(days=30))
+
+        _maybe_finalize_batch(batch.id)
+
+        # Every marked upload's activity is gone, so there's no date to start from: the whole
+        # history, from the athlete's first activity.
+        job = ThresholdRebuildJob.objects.get(athlete=athlete)
+        self.assertIsNone(job.activity_id)
+        self.assertEqual(job.fields, ["ftp", "critical_run_power", "threshold_pace"])
+        self.assertEqual(job.from_date, (self.start - timedelta(days=30)).date())
+
+    def test_batch_finalize_with_no_activities_at_all_queues_nothing(self):
+        athlete, batch = self._marked_batch_without_activity("e2e-batch-overlap-recompute-empty@example.cc")
 
         _maybe_finalize_batch(batch.id)
 
         self.assertFalse(ThresholdRebuildJob.objects.filter(athlete=athlete).exists())
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "completed")
+
+    def test_batch_finalize_still_completes_the_batch_when_queueing_fails(self):
+        athlete, batch = self._marked_batch_without_activity("e2e-batch-overlap-recompute-fail@example.cc")
+        _make_activity(athlete, start_date=self.start)
+
+        with (
+            patch("athletes.threshold_rebuild.queue_threshold_rebuild", side_effect=RuntimeError("db down")),
+            patch("uploads.tasks.fire_event") as fire,
+            self.assertLogs("uploads.tasks", level="ERROR"),
+        ):
+            _maybe_finalize_batch(batch.id)
+
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "completed")
+        fire.assert_called_once()
+        self.assertEqual(fire.call_args.args[0], "upload_batch.completed")
 
 
 class ThresholdFieldsAffectedByDemotedDuplicateTests(TestCase):

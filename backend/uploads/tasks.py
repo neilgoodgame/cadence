@@ -80,6 +80,32 @@ def _recompute_after_ingest_mark(upload: Upload, activity: Any) -> None:
         logger.exception("Post-upload duplicate recompute failed for upload %s", upload.pk)
 
 
+def _queue_batch_rebuild(batch: UploadBatch) -> None:
+    from django.db.models import Min
+
+    from activities.models import Activity
+    from athletes.threshold_rebuild import THRESHOLD_FIELDS, queue_threshold_rebuild
+
+    earliest = (
+        batch.uploads.filter(overlap_action="marked", activity__isnull=False)
+        .select_related("activity")
+        .order_by("activity__start_date")
+        .first()
+    )
+    if earliest is not None:
+        activity = earliest.activity
+        from_date = activity.start_date.date()
+    else:
+        # Every marked upload's activity has since been deleted (shouldn't normally happen): no
+        # date to start from, so the whole history is rebuilt, as before #653.
+        activity = None
+        first_start = Activity.objects.filter(athlete=batch.athlete).aggregate(first=Min("start_date"))["first"]
+        if first_start is None:
+            return
+        from_date = first_start.date()
+    queue_threshold_rebuild(batch.athlete, activity, THRESHOLD_FIELDS, from_date)
+
+
 def _maybe_finalize_batch(batch_id: str) -> None:
     batch = UploadBatch.objects.get(pk=batch_id)
     if batch.uploads.filter(status__in=["queued", "processing"]).exists():
@@ -89,18 +115,13 @@ def _maybe_finalize_batch(batch_id: str) -> None:
     # the one place it happens).
     # Issue #545: one rebuild from the earliest marked upload's activity date - a duplicate-status
     # change can only alter the ledger from that date onward. Issue #653: queued as a
-    # ThresholdRebuildJob rather than run here. No marked upload with an activity (shouldn't
-    # happen): nothing changed, nothing queued. Mirrors backend_java's UploadBatchFinalizer.
-    earliest = (
-        batch.uploads.filter(overlap_action="marked", activity__isnull=False)
-        .select_related("activity")
-        .order_by("activity__start_date")
-        .first()
-    )
-    if earliest is not None:
-        from athletes.threshold_rebuild import THRESHOLD_FIELDS, queue_threshold_rebuild
-
-        queue_threshold_rebuild(batch.athlete, earliest.activity, THRESHOLD_FIELDS, earliest.activity.start_date.date())
+    # ThresholdRebuildJob rather than run here. Mirrors backend_java's UploadBatchFinalizer.
+    if batch.uploads.filter(overlap_action="marked").exists():
+        try:
+            _queue_batch_rebuild(batch)
+        except Exception:
+            # The batch's uploads have all succeeded; a failed queue mustn't leave it processing.
+            logger.exception("Post-batch duplicate recompute failed for batch %s", batch.pk)
     batch.status = "completed"
     batch.completed_at = timezone.now()
     batch.save(update_fields=["status", "completed_at"])
