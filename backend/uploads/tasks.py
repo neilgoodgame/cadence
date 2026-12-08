@@ -107,22 +107,37 @@ def _queue_batch_rebuild(batch: UploadBatch) -> None:
 
 
 def _maybe_finalize_batch(batch_id: str) -> None:
-    batch = UploadBatch.objects.get(pk=batch_id)
-    if batch.uploads.filter(status__in=["queued", "processing"]).exists():
+    if Upload.objects.filter(batch_id=batch_id, status__in=["queued", "processing"]).exists():
         return
+    # Issue #656: claim the batch's completion with one conditional UPDATE. Two finalize calls can
+    # legitimately overlap (two Celery workers finishing a batch's last children at once, or a
+    # child's task racing the staging sweep in services.create_batch_from_files) and there is no
+    # transaction around either caller, so the old read-check-then-write let both through: two
+    # queued rebuilds and two upload_batch.completed deliveries. Under READ COMMITTED the loser's
+    # UPDATE waits on the row lock and then matches no row (the WHERE re-runs against the locked
+    # row's latest committed version), so exactly one caller - if any - proceeds past this line.
+    claimed = (
+        UploadBatch.objects.filter(pk=batch_id)
+        .exclude(status="completed")
+        .update(status="completed", completed_at=timezone.now())
+    )
+    if not claimed:
+        return  # no such batch, already completed, or a concurrent call won the claim
+    batch = UploadBatch.objects.select_related("athlete").filter(pk=batch_id).first()
+    if batch is None:
+        return  # unreachable bar a concurrent delete; the claim had just matched the row
     # Issue #498: runs once for the whole batch, rather than once per marked file (see
     # processing.ingest_upload's own call site, skipped for a batch child precisely so this is
     # the one place it happens).
     # Issue #545: one rebuild from the earliest marked upload's activity date - a duplicate-status
     # change can only alter the ledger from that date onward. Issue #653: queued as a
-    # ThresholdRebuildJob rather than run here. Mirrors backend_java's UploadBatchFinalizer.
+    # ThresholdRebuildJob rather than run here, and (issue #656) only by the call that won the
+    # claim, so a racing finalize can't queue a second one. Mirrors backend_java's
+    # UploadBatchFinalizer.
     if batch.uploads.filter(overlap_action="marked").exists():
         try:
             _queue_batch_rebuild(batch)
         except Exception:
             # The batch's uploads have all succeeded; a failed queue mustn't leave it processing.
             logger.exception("Post-batch duplicate recompute failed for batch %s", batch.pk)
-    batch.status = "completed"
-    batch.completed_at = timezone.now()
-    batch.save(update_fields=["status", "completed_at"])
     fire_event("upload_batch.completed", batch.athlete_id, UploadBatchSerializer(batch).data)

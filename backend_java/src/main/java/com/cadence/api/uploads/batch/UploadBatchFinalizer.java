@@ -58,9 +58,19 @@ public class UploadBatchFinalizer {
 		if (pending > 0) {
 			return;
 		}
+		// Issue #656: claim the batch with one conditional UPDATE instead of read-check-then-write.
+		// Two calls can legitimately overlap - the last two children's jobs finish together, or a
+		// job races the staging sweep in UploadService - and the old read-then-write let both
+		// through: two queued rebuilds and two upload_batch.completed events. Only the caller
+		// whose UPDATE matched a row continues (see UploadBatchRepository.markCompletedIfNotAlready
+		// for how the loser is made to match none); if the claim's transaction later rolls back,
+		// the claim goes with it and a later call can still finalize the batch.
+		if (uploadBatchRepository.markCompletedIfNotAlready(batchId, UploadBatchStatus.COMPLETED, Instant.now()) == 0) {
+			return; // no such batch, already completed, or a concurrent call won the claim
+		}
 		UploadBatch batch = uploadBatchRepository.findById(batchId).orElse(null);
-		if (batch == null || batch.getStatus() == UploadBatchStatus.COMPLETED) {
-			return;
+		if (batch == null) {
+			return; // unreachable bar a concurrent delete; the claim had matched the row
 		}
 		// Issue #498: runs once for the whole batch, rather than once per marked file (see
 		// ParseFileTasklet's own call site, skipped for a batch child precisely so this is the
@@ -68,7 +78,8 @@ public class UploadBatchFinalizer {
 		if (uploadRepository.existsByBatchIdAndOverlapAction(batchId, OverlapAction.MARKED)) {
 			// Issue #653: queued as a ThresholdRebuildJob rather than run here, where it held the
 			// finalizer's transaction open for as long as it ran - and in a transaction of its own,
-			// so a failure to queue can't stop the batch completing.
+			// so a failure to queue can't stop the batch completing. Issue #656: it is queued after
+			// the claim above and only by its winner, so a racing finalize can't queue a second one.
 			try {
 				queueRebuild(batch);
 			}
@@ -76,9 +87,6 @@ public class UploadBatchFinalizer {
 				log.error("Post-batch duplicate recompute failed for batch {} (its uploads are unaffected)", batchId, e);
 			}
 		}
-		batch.setStatus(UploadBatchStatus.COMPLETED);
-		batch.setCompletedAt(Instant.now());
-		uploadBatchRepository.save(batch);
 		eventPublisher.publishEvent(new UploadBatchCompletedEvent(batch.getId(), batch.getAthlete().getId()));
 	}
 

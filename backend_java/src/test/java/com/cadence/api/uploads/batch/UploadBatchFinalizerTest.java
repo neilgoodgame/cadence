@@ -1,6 +1,7 @@
 package com.cadence.api.uploads.batch;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -28,7 +29,9 @@ import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
 
 /** Issue #653: the batch's threshold rebuild is queued, never run inline, and never stops the
- * batch completing. */
+ * batch completing. Issue #656: only the call whose conditional UPDATE claimed the batch gets
+ * that far - a racing call (or one after the batch is already completed) queues and fires
+ * nothing, and does not even read the batch. */
 class UploadBatchFinalizerTest {
 
 	private final UploadRepository uploadRepository = mock(UploadRepository.class);
@@ -47,7 +50,9 @@ class UploadBatchFinalizerTest {
 		when(athlete.getId()).thenReturn("usr_1");
 		when(batch.getId()).thenReturn("bat_1");
 		when(batch.getAthlete()).thenReturn(athlete);
-		when(batch.getStatus()).thenReturn(UploadBatchStatus.PROCESSING);
+		// The claim's UPDATE matched the row: this call owns the batch's completion.
+		when(uploadBatchRepository.markCompletedIfNotAlready(eq("bat_1"), eq(UploadBatchStatus.COMPLETED),
+				any(Instant.class))).thenReturn(1);
 		when(uploadBatchRepository.findById("bat_1")).thenReturn(Optional.of(batch));
 		when(uploadRepository.existsByBatchIdAndOverlapAction("bat_1", OverlapAction.MARKED)).thenReturn(true);
 	}
@@ -75,7 +80,7 @@ class UploadBatchFinalizerTest {
 
 		verify(rebuildJobService).queueInOwnTransaction(athlete, earlier, EnumSet.allOf(ThresholdField.class),
 				LocalDate.of(2026, 3, 10));
-		verify(batch).setStatus(UploadBatchStatus.COMPLETED);
+		verify(eventPublisher).publishEvent(any(UploadBatchCompletedEvent.class));
 	}
 
 	@Test
@@ -97,7 +102,7 @@ class UploadBatchFinalizerTest {
 		finalizer.maybeFinalize("bat_1");
 
 		verify(rebuildJobService, never()).queueInOwnTransaction(any(), any(), any(), any());
-		verify(batch).setStatus(UploadBatchStatus.COMPLETED);
+		verify(eventPublisher).publishEvent(any(UploadBatchCompletedEvent.class));
 	}
 
 	@Test
@@ -108,8 +113,33 @@ class UploadBatchFinalizerTest {
 
 		finalizer.maybeFinalize("bat_1");
 
-		verify(batch).setStatus(UploadBatchStatus.COMPLETED);
-		verify(uploadBatchRepository).save(batch);
 		verify(eventPublisher).publishEvent(any(UploadBatchCompletedEvent.class));
+	}
+
+	@Test
+	void aCallThatLosesTheClaimDoesNothingAtAll() {
+		// The conditional UPDATE matched no row: the batch is already completed, or a racing
+		// finalize is mid-claim. No rebuild queueing, no event - not even a batch read, since
+		// the claim has to come first for it to serialize the racers.
+		when(uploadBatchRepository.markCompletedIfNotAlready(eq("bat_1"), eq(UploadBatchStatus.COMPLETED),
+				any(Instant.class))).thenReturn(0);
+
+		finalizer.maybeFinalize("bat_1");
+
+		verify(uploadBatchRepository, never()).findById(any());
+		verify(rebuildJobService, never()).queueInOwnTransaction(any(), any(), any(), any());
+		verify(eventPublisher, never()).publishEvent(any());
+	}
+
+	@Test
+	void aBatchWithPendingUploadsNeverReachesTheClaim() {
+		when(uploadRepository.countByBatchIdAndStatusIn("bat_1",
+				List.of(com.cadence.api.uploads.UploadStatus.QUEUED, com.cadence.api.uploads.UploadStatus.PROCESSING)))
+				.thenReturn(1L);
+
+		finalizer.maybeFinalize("bat_1");
+
+		verify(uploadBatchRepository, never()).markCompletedIfNotAlready(any(), any(), any());
+		verify(eventPublisher, never()).publishEvent(any());
 	}
 }
