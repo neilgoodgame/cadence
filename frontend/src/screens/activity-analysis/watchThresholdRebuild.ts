@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { getThresholdRebuildJob } from "../../api/athletes";
-import { ApiError, type ThresholdRebuildJob } from "../../api/types";
+import { ApiError, type QueuedThresholdRebuild, type ThresholdRebuildJob } from "../../api/types";
 import { isRebuildFinished } from "./mergeThresholdRebuild";
 
 /** The poll interval when the server sends no Retry-After. */
@@ -103,5 +103,18 @@ export async function watchThresholdRebuild(
     }
     if (now() + delay > deadline) return null;
     await sleep(delay);
+  }
+}
+
+/** Issue #652: follows the rebuild job an action (unmerge, a primary-source swap, a stream patch,
+ * clean or undo) queued, if it queued one, so every view the rebuild changes is refreshed when it
+ * lands. Fire and forget, as the merge dialog's own watch is. */
+export function followQueuedRebuild(
+  queryClient: QueryClient,
+  athleteId: string | undefined,
+  response: QueuedThresholdRebuild,
+): void {
+  if (athleteId && response.threshold_rebuild_job_id) {
+    void watchThresholdRebuild(queryClient, athleteId, response.threshold_rebuild_job_id);
   }
 }

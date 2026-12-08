@@ -1627,7 +1627,10 @@ paths:
           description: The patch's outcome.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/StreamPatchResult" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/StreamPatchResult"
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -1733,7 +1736,10 @@ paths:
           description: What was (or, for a preview, would be) applied.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/StreamCleanResult" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/StreamCleanResult"
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -1811,10 +1817,12 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  patch_id: { type: string }
-                  undone_at: { type: string, format: date-time }
+                allOf:
+                  - type: object
+                    properties:
+                      patch_id: { type: string }
+                      undone_at: { type: string, format: date-time }
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -1857,7 +1865,10 @@ paths:
           description: The activity with its primary stream swapped.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Activity" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Activity"
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -1910,6 +1921,7 @@ paths:
                       needs_restore:
                         type: boolean
                         description: Whether the primary stream was swapped back to its predecessor.
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -1954,7 +1966,10 @@ paths:
           description: The activity with its merge undone.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Activity" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Activity"
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -7236,6 +7251,24 @@ components:
                   mean_delta: { type: number, nullable: true, description: Mean of proposed minus original. }
                   max_abs_delta: { type: integer, nullable: true }
 
+    QueuedThresholdRebuild:
+      type: object
+      description: >-
+        Issue #652: the athlete-wide threshold ledger/TSS rebuild that unmerge, primary-source,
+        detach-source and stream patch/unpatch/clean trigger runs as a background
+        ThresholdRebuildJob, as a merge's does (issue #648), not inside the request. Poll GET
+        /v1/athletes/{id}/threshold-rebuild-jobs/{job_id} with threshold_rebuild_job_id.
+      properties:
+        threshold_rebuild:
+          type: [string, "null"]
+          enum: [queued, not_needed, null]
+          description: >-
+            queued (poll threshold_rebuild_job_id), or not_needed (the action changed nothing that
+            feeds a threshold). Null for a preview.
+        threshold_rebuild_job_id:
+          type: [string, "null"]
+          description: Set only when threshold_rebuild is queued.
+          example: trb_9f2a7c
     StreamPatchResult:
       type: object
       description: Issue #540 (phase 6). See POST /v1/activities/{id}/streams/patch.

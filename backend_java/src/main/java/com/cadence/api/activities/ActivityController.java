@@ -5,6 +5,7 @@ import com.cadence.api.activities.dto.ActivityResponse;
 import com.cadence.api.activities.dto.ActivityWorkoutMatchCandidateResponse;
 import com.cadence.api.activities.dto.DetachSourceRequest;
 import com.cadence.api.activities.dto.DetachSourceResponse;
+import com.cadence.api.activities.dto.WithThresholdRebuild;
 import com.cadence.api.activities.dto.MergeActivitiesRequest;
 import com.cadence.api.activities.dto.OverlapPairResponse;
 import com.cadence.api.activities.dto.SetPrimarySourceRequest;
@@ -48,6 +49,7 @@ public class ActivityController {
 	private final ActivityStreamRepairProposalService activityStreamRepairProposalService;
 	private final ActivityStreamCleanService activityStreamCleanService;
 	private final AccessGuard accessGuard;
+	private final DeferredThresholdRebuild deferredRebuild;
 
 	public ActivityController(ActivityService activityService, TssRecomputeService tssRecomputeService,
 			DerivedStatsRecomputeService derivedStatsRecomputeService, WorkoutMatchScanService workoutMatchScanService,
@@ -55,7 +57,8 @@ public class ActivityController {
 			ActivityUnmergeService activityUnmergeService, ActivitySourceService activitySourceService,
 			ActivityStreamFlagService activityStreamFlagService, ActivityStreamPatchService activityStreamPatchService,
 			ActivityStreamRepairProposalService activityStreamRepairProposalService,
-			ActivityStreamCleanService activityStreamCleanService, AccessGuard accessGuard) {
+			ActivityStreamCleanService activityStreamCleanService, AccessGuard accessGuard,
+			DeferredThresholdRebuild deferredRebuild) {
 		this.activityService = activityService;
 		this.tssRecomputeService = tssRecomputeService;
 		this.derivedStatsRecomputeService = derivedStatsRecomputeService;
@@ -69,6 +72,7 @@ public class ActivityController {
 		this.activityStreamRepairProposalService = activityStreamRepairProposalService;
 		this.activityStreamCleanService = activityStreamCleanService;
 		this.accessGuard = accessGuard;
+		this.deferredRebuild = deferredRebuild;
 	}
 
 	@GetMapping("/v1/activities")
@@ -213,13 +217,18 @@ public class ActivityController {
 	 * optional {@code merge_id} body field (issue #542) picks a specific one among several. See
 	 * {@link ActivityUnmergeService#undoMerge} for the orchestration. */
 	@PostMapping("/v1/activities/{id}/unmerge")
-	public ActivityResponse unmergeActivity(@PathVariable String id,
+	public WithThresholdRebuild<ActivityResponse> unmergeActivity(@PathVariable String id,
 			@RequestBody(required = false) Map<String, Object> body) {
 		Activity activity = activityService.getActivity(id);
 		accessGuard.requireWrite(activity.getAthlete().getId());
 		String mergeId = body == null ? null : (String) body.get("merge_id");
-		activityUnmergeService.undoMerge(id, mergeId);
-		return activityService.toResponse(activityService.getActivity(id));
+		DeferredThresholdRebuild.Outcome rebuild;
+		// Issue #652: the athlete-wide rebuild is queued as a job, not run inside this request.
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			activityUnmergeService.undoMerge(id, mergeId);
+			rebuild = scope.outcome();
+		}
+		return WithThresholdRebuild.of(activityService.toResponse(activityService.getActivity(id)), rebuild);
 	}
 
 	/** Issue #503 (phase 1): every non-primary stream kept alongside {@code id} - see {@link
@@ -286,38 +295,44 @@ public class ActivityController {
 	/** Issue #540 (phase 6): applies (or previews) a {@link StreamPatch}. See {@link
 	 * ActivityStreamPatchService#patchStream}. */
 	@PostMapping("/v1/activities/{id}/streams/patch")
-	public ActivityStreamPatchService.StreamPatchResult patchStream(@PathVariable String id,
+	public WithThresholdRebuild<ActivityStreamPatchService.StreamPatchResult> patchStream(@PathVariable String id,
 			@Valid @RequestBody StreamPatchRequest request) {
 		Activity activity = activityService.getActivity(id);
 		accessGuard.requireWrite(activity.getAthlete().getId());
 		List<ActivityMergeApplyService.Segment> segments = ActivityStreamPatchService.parseSegments(request.segments());
-		try {
-			return activityStreamPatchService.patchStream(id, request.field(), request.fromSource(), segments,
-					request.kind(), request.reference(), request.previewOrDefault());
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			ActivityStreamPatchService.StreamPatchResult result = activityStreamPatchService.patchStream(id,
+					request.field(), request.fromSource(), segments, request.kind(), request.reference(),
+					request.previewOrDefault());
+			return request.previewOrDefault() ? WithThresholdRebuild.preview(result)
+					: WithThresholdRebuild.of(result, scope.outcome());
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
 			// See StreamPatchPreviewRollbackSignal - patchStream's preview=true transaction is
 			// rolled back (not committed) by the time this is caught; the payload it's carrying
 			// was computed before that rollback and is exactly what a real call would have
 			// returned.
-			return signal.result();
+			return WithThresholdRebuild.preview(signal.result());
 		}
 	}
 
 	/** Issue #636 (part 3): applies (or previews) a repair of a single-source stream. See {@link
 	 * ActivityStreamCleanService#cleanStream}. */
 	@PostMapping("/v1/activities/{id}/streams/clean")
-	public ActivityStreamCleanService.StreamCleanResult cleanStream(@PathVariable String id,
+	public WithThresholdRebuild<ActivityStreamCleanService.StreamCleanResult> cleanStream(@PathVariable String id,
 			@Valid @RequestBody StreamCleanRequest request) {
 		Activity activity = activityService.getActivity(id);
 		accessGuard.requireWrite(activity.getAthlete().getId());
-		try {
-			return activityStreamCleanService.cleanStream(id, request.field(), request.segments(), request.kind(),
-					request.params(), request.method(), request.interpolateMaxS(), request.proposalStats(),
-					request.previewOrDefault(), request.excludeFromHrMetricsOrDefault());
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			ActivityStreamCleanService.StreamCleanResult result = activityStreamCleanService.cleanStream(id,
+					request.field(), request.segments(), request.kind(), request.params(), request.method(),
+					request.interpolateMaxS(), request.proposalStats(), request.previewOrDefault(),
+					request.excludeFromHrMetricsOrDefault());
+			return request.previewOrDefault() ? WithThresholdRebuild.preview(result)
+					: WithThresholdRebuild.of(result, scope.outcome());
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
-			return signal.result();
+			return WithThresholdRebuild.preview(signal.result());
 		}
 	}
 
@@ -339,19 +354,33 @@ public class ActivityController {
 		Activity activity = activityService.getActivity(id);
 		accessGuard.requireWrite(activity.getAthlete().getId());
 		String patchId = body == null ? null : (String) body.get("patch_id");
-		StreamPatch patch = activityStreamPatchService.unpatchStream(id, patchId);
-		return Map.of("patch_id", patch.getId(), "undone_at", patch.getUndoneAt());
+		StreamPatch patch;
+		DeferredThresholdRebuild.Outcome rebuild;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			patch = activityStreamPatchService.unpatchStream(id, patchId);
+			rebuild = scope.outcome();
+		}
+		Map<String, Object> response = new java.util.LinkedHashMap<>();
+		response.put("patch_id", patch.getId());
+		response.put("undone_at", patch.getUndoneAt());
+		response.put("threshold_rebuild", rebuild.status());
+		response.put("threshold_rebuild_job_id", rebuild.jobId());
+		return response;
 	}
 
 	/** Issue #503 (phase 1): swaps {@code id}'s current primary stream for {@code field} with the
 	 * named source's. See {@link ActivitySourceService#setPrimarySource}. */
 	@PostMapping("/v1/activities/{id}/primary-source")
-	public ActivityResponse setPrimarySource(@PathVariable String id,
+	public WithThresholdRebuild<ActivityResponse> setPrimarySource(@PathVariable String id,
 			@Valid @RequestBody SetPrimarySourceRequest request) {
 		Activity activity = activityService.getActivity(id);
 		accessGuard.requireWrite(activity.getAthlete().getId());
-		activitySourceService.setPrimarySource(id, request.field(), request.sourceId());
-		return activityService.toResponse(activityService.getActivity(id));
+		DeferredThresholdRebuild.Outcome rebuild;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			activitySourceService.setPrimarySource(id, request.field(), request.sourceId());
+			rebuild = scope.outcome();
+		}
+		return WithThresholdRebuild.of(activityService.toResponse(activityService.getActivity(id)), rebuild);
 	}
 
 	/** Issue #542: removes an attached source that was never part of a tracked {@link Merge} at
@@ -359,21 +388,28 @@ public class ActivityController {
 	 * needed. See {@link ActivitySourceService#detachSource}; {@code preview=true} runs the real
 	 * detach inside a rolled-back transaction, same technique as {@code .../merge}'s own preview. */
 	@PostMapping("/v1/activities/{id}/detach-source")
-	public DetachSourceResponse detachSource(@PathVariable String id,
+	public WithThresholdRebuild<DetachSourceResponse> detachSource(@PathVariable String id,
 			@Valid @RequestBody DetachSourceRequest request) {
 		Activity activity = activityService.getActivity(id);
 		accessGuard.requireWrite(activity.getAthlete().getId());
-		try {
-			boolean needsRestore = activitySourceService.detachSource(id, request.sourceId(), request.previewOrDefault());
-			return new DetachSourceResponse(activityService.toResponse(activityService.getActivity(id)), needsRestore);
+		DeferredThresholdRebuild.Outcome rebuild;
+		boolean needsRestore;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			needsRestore = activitySourceService.detachSource(id, request.sourceId(), request.previewOrDefault());
+			rebuild = scope.outcome();
 		}
 		catch (DetachSourcePreviewRollbackSignal signal) {
 			// See DetachSourcePreviewRollbackSignal - detachSource's preview=true transaction is
 			// rolled back (not committed) by the time this is caught, so the activity is reloaded
 			// completely unchanged; only needsRestore (computed before the rollback) reflects
 			// what a real call would have done.
-			return new DetachSourceResponse(activityService.toResponse(activityService.getActivity(id)), signal.needsRestore());
+			return WithThresholdRebuild.preview(new DetachSourceResponse(
+					activityService.toResponse(activityService.getActivity(id)), signal.needsRestore()));
 		}
+		DetachSourceResponse response = new DetachSourceResponse(
+				activityService.toResponse(activityService.getActivity(id)), needsRestore);
+		return request.previewOrDefault() ? WithThresholdRebuild.preview(response)
+				: WithThresholdRebuild.of(response, rebuild);
 	}
 
 	@DeleteMapping("/v1/activities/{id}")

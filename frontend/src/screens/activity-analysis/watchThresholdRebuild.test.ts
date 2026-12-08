@@ -9,6 +9,7 @@ import {
   MIN_POLL_MS,
   REBUILD_INVALIDATES,
   REBUILD_POLL_MS,
+  followQueuedRebuild,
   rebuildJobQueryKey,
   watchThresholdRebuild,
 } from "./watchThresholdRebuild";
@@ -218,5 +219,29 @@ describe("watchThresholdRebuild", () => {
 
     expect(finished?.status).toBe("ready");
     expect(clock).toBeGreaterThan(2 * MAX_STALL_MS);
+  });
+});
+
+describe("followQueuedRebuild", () => {
+  beforeEach(() => {
+    getThresholdRebuildJob.mockReset();
+  });
+
+  it("follows the job an action queued, by athlete and job id", async () => {
+    getThresholdRebuildJob.mockResolvedValue(reply("ready"));
+    const queryClient = new QueryClient();
+
+    followQueuedRebuild(queryClient, "usr_1", { threshold_rebuild: "queued", threshold_rebuild_job_id: "trb_1" });
+
+    await vi.waitFor(() => expect(getThresholdRebuildJob).toHaveBeenCalledWith("usr_1", "trb_1"));
+  });
+
+  it("does nothing when no job was queued, or the athlete isn't known", () => {
+    const queryClient = new QueryClient();
+
+    followQueuedRebuild(queryClient, "usr_1", { threshold_rebuild: "not_needed", threshold_rebuild_job_id: null });
+    followQueuedRebuild(queryClient, undefined, { threshold_rebuild: "queued", threshold_rebuild_job_id: "trb_1" });
+
+    expect(getThresholdRebuildJob).not.toHaveBeenCalled();
   });
 });

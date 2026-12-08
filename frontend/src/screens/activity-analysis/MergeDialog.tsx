@@ -13,7 +13,7 @@ import {
   type ThresholdRebuildJob,
 } from "../../api/types";
 import { MergeOverlayChart } from "./MergeOverlayChart";
-import { rebuildJobQueryKey, watchThresholdRebuild } from "./watchThresholdRebuild";
+import { followQueuedRebuild, rebuildJobQueryKey, watchThresholdRebuild } from "./watchThresholdRebuild";
 import {
   REBUILD_CHOICES,
   previewRebuildCount,
@@ -261,7 +261,8 @@ export function MergeDialog({
 
   const undoMutation = useMutation({
     mutationFn: () => unmergeActivity(target.id),
-    onSuccess: () => {
+    onSuccess: (undone) => {
+      followQueuedRebuild(queryClient, target.athlete_id, undone);
       // Invalidating ["activity", ...] here also matches DuplicatesCard's own merge-source
       // query (same prefix), which remounts this dialog with fresh state before a lingering
       // "undone" message could render - so there's nothing to show it to. Close instead; the

@@ -27,6 +27,7 @@ import type {
   StreamPatchSummary,
   StreamsResponse,
   StreamUnpatchResult,
+  QueuedThresholdRebuild,
   Tag,
   WorkoutSport,
   WorkoutStep,
@@ -133,8 +134,8 @@ export function mergeActivity(targetId: string, params: MergeActivityParams): Pr
 }
 
 /** Reverses targetId's own latest active merge. 422 if there's none, or it's a merge chain. */
-export function unmergeActivity(targetId: string): Promise<Activity> {
-  return apiFetch<Activity>(`/v1/activities/${targetId}/unmerge`, { method: "POST" });
+export function unmergeActivity(targetId: string): Promise<Activity & QueuedThresholdRebuild> {
+  return apiFetch<Activity & QueuedThresholdRebuild>(`/v1/activities/${targetId}/unmerge`, { method: "POST" });
 }
 
 export function deleteActivity(id: string): Promise<void> {
@@ -198,8 +199,12 @@ export function listActivitySources(id: string): Promise<ActivitySourceSummary[]
 
 /** Issue #503 (phase 1). Swaps id's current primary stream for field with sourceId's stream
  * (from listActivitySources) - always reversible by calling this again with the other source. */
-export function setActivityPrimarySource(id: string, field: StreamComparisonField, sourceId: string): Promise<Activity> {
-  return apiFetch<Activity>(`/v1/activities/${id}/primary-source`, {
+export function setActivityPrimarySource(
+  id: string,
+  field: StreamComparisonField,
+  sourceId: string,
+): Promise<Activity & QueuedThresholdRebuild> {
+  return apiFetch<Activity & QueuedThresholdRebuild>(`/v1/activities/${id}/primary-source`, {
     method: "POST",
     body: { field, source_id: sourceId },
   });
@@ -270,8 +275,11 @@ export interface CleanStreamParams extends ProposeStreamRepairParams {
 
 /** Issue #636 (part 3). Writes the repair proposeStreamRepair would propose, in a
  * single-source stream, and recomputes the activity's stats. Undo with unpatchStream. */
-export function cleanStream(id: string, params: CleanStreamParams): Promise<StreamCleanResult> {
-  return apiFetch<StreamCleanResult>(`/v1/activities/${id}/streams/clean`, { method: "POST", body: params });
+export function cleanStream(id: string, params: CleanStreamParams): Promise<StreamCleanResult & QueuedThresholdRebuild> {
+  return apiFetch<StreamCleanResult & QueuedThresholdRebuild>(`/v1/activities/${id}/streams/clean`, {
+    method: "POST",
+    body: params,
+  });
 }
 
 /** Issue #636 (part 3). Every patch on id (newest first), applied (undone_at null) or undone. */
@@ -294,15 +302,18 @@ export interface PatchStreamParams {
 
 /** Issue #540 (phase 6). Rewrites id's *primary* stream for field, at segments, with
  * from_source's own stored reading there - never touches a stored source, only the primary. */
-export function patchStream(id: string, params: PatchStreamParams): Promise<StreamPatchResult> {
-  return apiFetch<StreamPatchResult>(`/v1/activities/${id}/streams/patch`, { method: "POST", body: params });
+export function patchStream(id: string, params: PatchStreamParams): Promise<StreamPatchResult & QueuedThresholdRebuild> {
+  return apiFetch<StreamPatchResult & QueuedThresholdRebuild>(`/v1/activities/${id}/streams/patch`, {
+    method: "POST",
+    body: params,
+  });
 }
 
 /** Issue #540 (phase 6). Undoes one of id's active StreamPatches (from patchStream). patchId is
  * required only if more than one active patch exists on this activity (not just this field) -
  * omit it when there's at most one, same convention unmergeActivity's own merge_id uses. */
-export function unpatchStream(id: string, patchId?: string): Promise<StreamUnpatchResult> {
-  return apiFetch<StreamUnpatchResult>(`/v1/activities/${id}/streams/unpatch`, {
+export function unpatchStream(id: string, patchId?: string): Promise<StreamUnpatchResult & QueuedThresholdRebuild> {
+  return apiFetch<StreamUnpatchResult & QueuedThresholdRebuild>(`/v1/activities/${id}/streams/unpatch`, {
     method: "POST",
     body: patchId ? { patch_id: patchId } : {},
   });

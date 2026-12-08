@@ -14,7 +14,15 @@ import {
 } from "../../api/activities";
 import type { PatchStreamParams } from "../../api/activities";
 import { ApiError } from "../../api/types";
-import type { RepairProposal, StreamFlags, StreamPatchResult, StreamPatchSummary } from "../../api/types";
+import type {
+  QueuedThresholdRebuild,
+  RepairProposal,
+  StreamFlags,
+  StreamPatchResult,
+  StreamPatchSummary,
+} from "../../api/types";
+
+const NO_REBUILD: QueuedThresholdRebuild = { threshold_rebuild: "not_needed", threshold_rebuild_job_id: null };
 
 vi.mock("../../api/activities");
 
@@ -44,8 +52,9 @@ function flags(overrides: Partial<StreamFlags> = {}): StreamFlags {
   };
 }
 
-function patchResult(overrides: Partial<StreamPatchResult> = {}): StreamPatchResult {
+function patchResult(overrides: Partial<StreamPatchResult> = {}): StreamPatchResult & QueuedThresholdRebuild {
   return {
+    ...NO_REBUILD,
     patch_id: "pat_1",
     field: "heartrate",
     from_source: "src_reference",
@@ -96,7 +105,7 @@ function summary(overrides: Partial<StreamPatchSummary> = {}): StreamPatchSummar
   };
 }
 
-function fakePatch(params: PatchStreamParams): Promise<StreamPatchResult> {
+function fakePatch(params: PatchStreamParams): Promise<StreamPatchResult & QueuedThresholdRebuild> {
   if (!params.preview) serverPatches = [summary()];
   return Promise.resolve(patchResult({ patch_id: params.preview ? null : "pat_1" }));
 }
@@ -107,7 +116,7 @@ describe("StreamFlagsCard", () => {
     vi.mocked(listStreamPatches).mockImplementation(() => Promise.resolve({ data: serverPatches }));
     vi.mocked(unpatchStream).mockImplementation(() => {
       serverPatches = serverPatches.map((p) => ({ ...p, undone_at: "2026-12-06T11:00:00Z" }));
-      return Promise.resolve({ patch_id: "pat_1", undone_at: "2026-12-06T11:00:00Z" });
+      return Promise.resolve({ patch_id: "pat_1", undone_at: "2026-12-06T11:00:00Z", ...NO_REBUILD });
     });
   });
 
@@ -455,6 +464,7 @@ describe("StreamFlagsCard", () => {
         detected_kind: null,
         exclude_from_hr_metrics: false,
         segments: [],
+        ...NO_REBUILD,
       });
     });
     renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
@@ -540,6 +550,7 @@ describe("StreamFlagsCard", () => {
         detected_kind: null,
         exclude_from_hr_metrics: true,
         segments: [],
+        ...NO_REBUILD,
       });
     });
     renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
