@@ -78,6 +78,13 @@ Only commits come back this way. For uncommitted changes, look at
 `git -C <copy> diff`. If you had uncommitted work when the run started and
 Claude commits everything, that work is in the branch too.
 
+To push a fetched branch for a PR, push it from the
+`~/PycharmProjects/claude/cadence` clone, which is set up to authenticate as
+`neil-goodgame-claude`, not from your own checkout. `main` needs the last push
+approved by someone other than the pusher, so a push made as you blocks your
+own approval. That only counts pushes that change the diff, so an empty
+commit from the bot afterwards does not clear it.
+
 ## Cleaning up
 
     bash run.sh --clean run-<id>   # delete one run (no argument: all runs, after a prompt)
