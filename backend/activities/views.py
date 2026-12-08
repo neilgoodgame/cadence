@@ -42,6 +42,7 @@ from . import (
     stream_repair_proposal,
 )
 from .comments import resolve_parent_comment
+from .deferred_rebuild import deferred_threshold_rebuild
 from .elevation import SECTION_SPORTS, ensure_elevation, rebuild_elevation, sections_payload
 from .lap_derivation import replace_laps_with_derived
 from .match_preferences import apply_match_rename, apply_match_side_effects
@@ -664,9 +665,11 @@ class ActivityUnmergeView(APIView):
         sub, _ = get_effective_athlete_id(request)
         if not user_may_write(sub, activity.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
-        undo_merge(id, merge_id=request.data.get("merge_id"))
+        # Issue #652: the athlete-wide rebuild is queued as a job, not run inside this request.
+        with deferred_threshold_rebuild() as rebuild:
+            undo_merge(id, merge_id=request.data.get("merge_id"))
         activity.refresh_from_db()
-        return Response(ActivitySerializer(activity).data)
+        return Response({**ActivitySerializer(activity).data, **rebuild.response_fields()})
 
 
 class ActivitySourcesView(APIView):
@@ -765,16 +768,17 @@ class StreamPatchView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        result = stream_patch_service.patch_stream(
-            id,
-            data["field"],
-            data["from_source"],
-            data["segments"],
-            kind=data["kind"],
-            reference=data["reference"],
-            preview=data["preview"],
-        )
-        return Response(stream_patch_service.stream_patch_response(result))
+        with deferred_threshold_rebuild(preview=data["preview"]) as rebuild:
+            result = stream_patch_service.patch_stream(
+                id,
+                data["field"],
+                data["from_source"],
+                data["segments"],
+                kind=data["kind"],
+                reference=data["reference"],
+                preview=data["preview"],
+            )
+        return Response({**stream_patch_service.stream_patch_response(result), **rebuild.response_fields()})
 
 
 class StreamCleanView(APIView):
@@ -791,19 +795,20 @@ class StreamCleanView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        result = stream_clean_service.clean_stream(
-            id,
-            data["field"],
-            data["segments"],
-            kind=data["kind"],
-            params=data["params"],
-            method=data["method"],
-            interpolate_max_s=data["interpolate_max_s"],
-            proposal_stats=data["proposal_stats"],
-            preview=data["preview"],
-            exclude_from_hr_metrics=data["exclude_from_hr_metrics"],
-        )
-        return Response(stream_clean_service.stream_clean_response(result))
+        with deferred_threshold_rebuild(preview=data["preview"]) as rebuild:
+            result = stream_clean_service.clean_stream(
+                id,
+                data["field"],
+                data["segments"],
+                kind=data["kind"],
+                params=data["params"],
+                method=data["method"],
+                interpolate_max_s=data["interpolate_max_s"],
+                proposal_stats=data["proposal_stats"],
+                preview=data["preview"],
+                exclude_from_hr_metrics=data["exclude_from_hr_metrics"],
+            )
+        return Response({**stream_clean_service.stream_clean_response(result), **rebuild.response_fields()})
 
 
 class StreamPatchListView(APIView):
@@ -832,8 +837,9 @@ class StreamUnpatchView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        patch = stream_patch_service.unpatch_stream(id, data["patch_id"])
-        return Response({"patch_id": patch.id, "undone_at": patch.undone_at})
+        with deferred_threshold_rebuild() as rebuild:
+            patch = stream_patch_service.unpatch_stream(id, data["patch_id"])
+        return Response({"patch_id": patch.id, "undone_at": patch.undone_at, **rebuild.response_fields()})
 
 
 class ActivityPrimarySourceView(APIView):
@@ -851,9 +857,10 @@ class ActivityPrimarySourceView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        activity_source_service.set_primary_source(id, data["field"], data["source_id"])
+        with deferred_threshold_rebuild() as rebuild:
+            activity_source_service.set_primary_source(id, data["field"], data["source_id"])
         activity.refresh_from_db()
-        return Response(ActivitySerializer(activity).data)
+        return Response({**ActivitySerializer(activity).data, **rebuild.response_fields()})
 
 
 class ActivityDetachSourceView(APIView):
@@ -871,10 +878,12 @@ class ActivityDetachSourceView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        needs_restore = activity_source_service.detach_source(id, data["source_id"], data["preview"])
+        with deferred_threshold_rebuild(preview=data["preview"]) as rebuild:
+            needs_restore = activity_source_service.detach_source(id, data["source_id"], data["preview"])
         activity.refresh_from_db()
         response = ActivitySerializer(activity).data
         response["needs_restore"] = needs_restore
+        response.update(rebuild.response_fields())
         return Response(response)
 
 

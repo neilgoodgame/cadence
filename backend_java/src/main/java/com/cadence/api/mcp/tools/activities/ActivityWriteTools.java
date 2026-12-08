@@ -13,6 +13,7 @@ import com.cadence.api.activities.ActivityStreamCleanService;
 import com.cadence.api.activities.ActivityStreamPatchService;
 import com.cadence.api.activities.ActivityTagRepository;
 import com.cadence.api.activities.ActivityUnmergeService;
+import com.cadence.api.activities.DeferredThresholdRebuild;
 import com.cadence.api.activities.DetachSourcePreviewRollbackSignal;
 import com.cadence.api.activities.StreamPatch;
 import com.cadence.api.activities.StreamPatchPreviewRollbackSignal;
@@ -31,6 +32,7 @@ import com.cadence.api.activities.TagMapper;
 import com.cadence.api.activities.TagService;
 import com.cadence.api.activities.dto.ActivityResponse;
 import com.cadence.api.activities.dto.DetachSourceResponse;
+import com.cadence.api.activities.dto.WithThresholdRebuild;
 import com.cadence.api.activities.dto.TagAttachResponse;
 import com.cadence.api.activities.dto.TagResponse;
 import com.cadence.api.athletes.OverlapHandling;
@@ -77,6 +79,7 @@ public class ActivityWriteTools {
 	private final UserService userService;
 	private final AccessGuard accessGuard;
 	private final McpToolAuthorizer authorizer;
+	private final DeferredThresholdRebuild deferredRebuild;
 
 	public ActivityWriteTools(ActivityService activityService,
 			DuplicateResolutionBatchService duplicateResolutionBatchService,
@@ -85,7 +88,8 @@ public class ActivityWriteTools {
 			ActivityStreamPatchService streamPatchService, ActivityStreamCleanService streamCleanService,
 			TagService tagService, TagMapper tagMapper,
 			ActivityTagRepository activityTagRepository, WorkoutTagRepository workoutTagRepository,
-			UserService userService, AccessGuard accessGuard, McpToolAuthorizer authorizer) {
+			UserService userService, AccessGuard accessGuard, McpToolAuthorizer authorizer,
+			DeferredThresholdRebuild deferredRebuild) {
 		this.activityService = activityService;
 		this.duplicateResolutionBatchService = duplicateResolutionBatchService;
 		this.activityMergeOrchestrator = activityMergeOrchestrator;
@@ -101,6 +105,7 @@ public class ActivityWriteTools {
 		this.userService = userService;
 		this.accessGuard = accessGuard;
 		this.authorizer = authorizer;
+		this.deferredRebuild = deferredRebuild;
 	}
 
 	@McpTool(name = "update_activity", description = "Rename an activity (from list_activities/"
@@ -272,15 +277,20 @@ public class ActivityWriteTools {
 			+ "has no stored file.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false))
-	public ActivityResponse unmergeActivity(
+	public WithThresholdRebuild<ActivityResponse> unmergeActivity(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
 			@McpToolParam(description = "A specific merge id from get_merge/list_merges, needed only when more "
 					+ "than one merge is active", required = false) String mergeId) {
 		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
 		Activity activity = activityService.getActivity(activityId);
 		accessGuard.requireWrite(activity.getAthlete().getId());
-		activityUnmergeService.undoMerge(activityId, mergeId);
-		return activityService.toResponse(activityService.getActivity(activityId));
+		DeferredThresholdRebuild.Outcome rebuild;
+		// Issue #652: the athlete-wide rebuild is queued as a job, as the REST endpoint's is.
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			activityUnmergeService.undoMerge(activityId, mergeId);
+			rebuild = scope.outcome();
+		}
+		return WithThresholdRebuild.of(activityService.toResponse(activityService.getActivity(activityId)), rebuild);
 	}
 
 	@McpTool(name = "set_primary_source", description = "Issue #503 (phases 1-3): swaps activityId's "
@@ -288,11 +298,12 @@ public class ActivityWriteTools {
 			+ "list_activity_sources) - e.g. switching a ride's power back to its Garmin/pedal "
 			+ "reading after a Zwift copy became primary. The stream being replaced is itself kept "
 			+ "as a new source (never lost), so this can always be reversed by calling it again with "
-			+ "the other source's id. Reruns the same recompute cascade a merge triggers, so TSS/"
-			+ "FTP-candidate data reflects the new primary immediately.",
+			+ "the other source's id. The activity's own stats reflect the new primary immediately; "
+			+ "the athlete-wide threshold/TSS rebuild is queued as a background job "
+			+ "(threshold_rebuild_job_id), as a merge's is.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = false, idempotentHint = true, openWorldHint = false))
-	public ActivityResponse setPrimarySource(
+	public WithThresholdRebuild<ActivityResponse> setPrimarySource(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
 			@McpToolParam(description = "'power', 'heartrate', or 'cadence'", required = true) String field,
 			@McpToolParam(description = "The source id to promote, e.g. src_xxxxxxxxxxxx (from "
@@ -300,8 +311,12 @@ public class ActivityWriteTools {
 		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
 		Activity activity = activityService.getActivity(activityId);
 		accessGuard.requireWrite(activity.getAthlete().getId());
-		sourceService.setPrimarySource(activityId, field, sourceId);
-		return activityService.toResponse(activityService.getActivity(activityId));
+		DeferredThresholdRebuild.Outcome rebuild;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			sourceService.setPrimarySource(activityId, field, sourceId);
+			rebuild = scope.outcome();
+		}
+		return WithThresholdRebuild.of(activityService.toResponse(activityService.getActivity(activityId)), rebuild);
 	}
 
 	@McpTool(name = "detach_source", description = "Issue #542: removes an attached source (from "
@@ -314,7 +329,7 @@ public class ActivityWriteTools {
 			+ "reflects what a real call would do. Pass preview=false to actually detach it.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = true, idempotentHint = false, openWorldHint = false))
-	public DetachSourceResponse detachSource(
+	public WithThresholdRebuild<DetachSourceResponse> detachSource(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
 			@McpToolParam(description = "The source id to detach, e.g. src_xxxxxxxxxxxx (from "
 					+ "list_activity_sources)", required = true) String sourceId,
@@ -324,15 +339,19 @@ public class ActivityWriteTools {
 		Activity activity = activityService.getActivity(activityId);
 		accessGuard.requireWrite(activity.getAthlete().getId());
 		boolean effectivePreview = preview == null || preview;
-		try {
-			boolean needsRestore = sourceService.detachSource(activityId, sourceId, effectivePreview);
-			return new DetachSourceResponse(activityService.toResponse(activityService.getActivity(activityId)),
-					needsRestore);
+		DeferredThresholdRebuild.Outcome rebuild;
+		boolean needsRestore;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			needsRestore = sourceService.detachSource(activityId, sourceId, effectivePreview);
+			rebuild = scope.outcome();
 		}
 		catch (DetachSourcePreviewRollbackSignal signal) {
-			return new DetachSourceResponse(activityService.toResponse(activityService.getActivity(activityId)),
-					signal.needsRestore());
+			return WithThresholdRebuild.preview(new DetachSourceResponse(
+					activityService.toResponse(activityService.getActivity(activityId)), signal.needsRestore()));
 		}
+		DetachSourceResponse response = new DetachSourceResponse(
+				activityService.toResponse(activityService.getActivity(activityId)), needsRestore);
+		return effectivePreview ? WithThresholdRebuild.preview(response) : WithThresholdRebuild.of(response, rebuild);
 	}
 
 	@McpTool(name = "patch_stream", description = "Issue #540 (phase 6): rewrites activityId's "
@@ -353,7 +372,7 @@ public class ActivityWriteTools {
 			+ "once you're happy with it.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = true, idempotentHint = false, openWorldHint = false))
-	public ActivityStreamPatchService.StreamPatchResult patchStream(
+	public WithThresholdRebuild<ActivityStreamPatchService.StreamPatchResult> patchStream(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
 			@McpToolParam(description = "'power', 'heartrate', or 'cadence' - must match fromSource's own field.",
 					required = true) String field,
@@ -372,12 +391,14 @@ public class ActivityWriteTools {
 		accessGuard.requireWrite(activity.getAthlete().getId());
 		List<Segment> explicitSegments = ActivityStreamPatchService.parseSegments(segments);
 		boolean effectivePreview = preview == null || preview;
-		try {
-			return streamPatchService.patchStream(activityId, field, fromSource, explicitSegments, kind, reference,
-					effectivePreview);
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			ActivityStreamPatchService.StreamPatchResult result = streamPatchService.patchStream(activityId, field,
+					fromSource, explicitSegments, kind, reference, effectivePreview);
+			return effectivePreview ? WithThresholdRebuild.preview(result)
+					: WithThresholdRebuild.of(result, scope.outcome());
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
-			return signal.result();
+			return WithThresholdRebuild.preview(signal.result());
 		}
 	}
 
@@ -395,7 +416,7 @@ public class ActivityWriteTools {
 			+ "shows what is applied.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = true, idempotentHint = false, openWorldHint = false))
-	public ActivityStreamCleanService.StreamCleanResult cleanStream(
+	public WithThresholdRebuild<ActivityStreamCleanService.StreamCleanResult> cleanStream(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
 			@McpToolParam(description = "'heartrate' or 'power'.", required = true) String field,
 			@McpToolParam(description = "\"flagged\", or a list of [startT, endT] inclusive pairs.",
@@ -452,12 +473,15 @@ public class ActivityWriteTools {
 		boolean effectivePreview = preview == null || preview;
 		// Validate the shape up front so a garbage value is a clean 400 on every path.
 		ActivityStreamPatchService.parseSegments(segments);
-		try {
-			return streamCleanService.cleanStream(activityId, field, segments, kind, params, method, interpolateMaxS,
-					null, effectivePreview, excludeFromHrMetrics != null && excludeFromHrMetrics);
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			ActivityStreamCleanService.StreamCleanResult result = streamCleanService.cleanStream(activityId, field,
+					segments, kind, params, method, interpolateMaxS, null, effectivePreview,
+					excludeFromHrMetrics != null && excludeFromHrMetrics);
+			return effectivePreview ? WithThresholdRebuild.preview(result)
+					: WithThresholdRebuild.of(result, scope.outcome());
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
-			return signal.result();
+			return WithThresholdRebuild.preview(signal.result());
 		}
 	}
 
@@ -483,8 +507,18 @@ public class ActivityWriteTools {
 		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
 		Activity activity = activityService.getActivity(activityId);
 		accessGuard.requireWrite(activity.getAthlete().getId());
-		StreamPatch patch = streamPatchService.unpatchStream(activityId, patchId);
-		return Map.of("patch_id", patch.getId(), "undone_at", patch.getUndoneAt());
+		StreamPatch patch;
+		DeferredThresholdRebuild.Outcome rebuild;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			patch = streamPatchService.unpatchStream(activityId, patchId);
+			rebuild = scope.outcome();
+		}
+		Map<String, Object> response = new java.util.LinkedHashMap<>();
+		response.put("patch_id", patch.getId());
+		response.put("undone_at", patch.getUndoneAt());
+		response.put("threshold_rebuild", rebuild.status());
+		response.put("threshold_rebuild_job_id", rebuild.jobId());
+		return response;
 	}
 
 	private NullPolicy parseNullPolicy(String nulls) {

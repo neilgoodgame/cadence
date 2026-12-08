@@ -19,6 +19,7 @@ import {
   type StreamFlags,
   type StreamPatchMode,
 } from "../../api/types";
+import { followQueuedRebuild } from "./watchThresholdRebuild";
 
 function errorMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
@@ -226,6 +227,7 @@ function ModelSummary({ data }: { data: StreamFlags }) {
  * are active on the activity. */
 export function StreamFlagsCard({
   activityId,
+  athleteId,
   field,
   referenceSourceId,
   referenceLabel,
@@ -234,6 +236,9 @@ export function StreamFlagsCard({
   onProposalChange,
 }: {
   activityId: string;
+  /** For following the threshold/TSS rebuild a write queues (issue #652), so the athlete-wide
+   * views refresh when it lands. */
+  athleteId: string;
   field: StreamComparisonField;
   referenceSourceId?: string;
   referenceLabel?: string;
@@ -399,10 +404,11 @@ export function StreamFlagsCard({
         segments: [[row.startT, row.endT]],
         preview: false,
       }),
-    onSuccess: () => {
+    onSuccess: (patched) => {
       setPreviewingKey(null);
       setProposing(null);
       invalidateAfterWrite();
+      followQueuedRebuild(queryClient, athleteId, patched);
     },
   });
 
@@ -418,16 +424,20 @@ export function StreamFlagsCard({
         preview: false,
         ...(field === "heartrate" && excludeFromHr ? { exclude_from_hr_metrics: true } : {}),
       }),
-    onSuccess: () => {
+    onSuccess: (cleaned) => {
       setProposing(null);
       setExcludeFromHr(false);
       invalidateAfterWrite();
+      followQueuedRebuild(queryClient, athleteId, cleaned);
     },
   });
 
   const undoMutation = useMutation({
     mutationFn: (patchId: string) => unpatchStream(activityId, patchId),
-    onSuccess: () => invalidateAfterWrite(),
+    onSuccess: (undone) => {
+      invalidateAfterWrite();
+      followQueuedRebuild(queryClient, athleteId, undone);
+    },
   });
 
   return (

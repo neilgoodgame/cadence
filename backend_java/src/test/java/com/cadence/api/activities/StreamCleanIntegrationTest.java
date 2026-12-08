@@ -341,16 +341,22 @@ class StreamCleanIntegrationTest extends IntegrationTest {
 		AuthContextHolder.set(AuthContext.self(athlete.getId(), Set.of("activities:read", "activities:write"),
 				AuthContext.CredentialKind.PERSONAL_ACCESS_TOKEN));
 
-		StreamCleanResult previewed = activityWriteTools.cleanStream(activity.getId(), "heartrate",
+		var previewedWithRebuild = activityWriteTools.cleanStream(activity.getId(), "heartrate",
 				List.of(List.of(100, 109)), null, null, null, null, null, null, null, null, null, null, null, null,
 				null, null, null, null);
+		StreamCleanResult previewed = previewedWithRebuild.result();
 		assertThat(previewed.patchId()).isNull();
+		// Issue #652: a preview changes nothing, so it queues no rebuild.
+		assertThat(previewedWithRebuild.thresholdRebuild()).isNull();
 		assertThat(heartrates(activity).subList(100, 110)).containsOnly(200);
 
-		StreamCleanResult applied = activityWriteTools.cleanStream(activity.getId(), "heartrate",
+		var appliedWithRebuild = activityWriteTools.cleanStream(activity.getId(), "heartrate",
 				List.of(List.of(100, 109)), null, null, null, false, null, null, null, null, null, null, null, null, null,
 				null, null, null);
+		StreamCleanResult applied = appliedWithRebuild.result();
 		assertThat(applied.patchId()).isNotNull();
+		assertThat(appliedWithRebuild.thresholdRebuild()).isEqualTo("queued");
+		assertThat(appliedWithRebuild.thresholdRebuildJobId()).isNotNull();
 		assertThat(activityReadTools.listStreamPatches(activity.getId(), null).get("data")).asList().hasSize(1);
 
 		assertThatThrownBy(() -> activityWriteTools.cleanStream(activity.getId(), "heartrate", "garbage", null, null,

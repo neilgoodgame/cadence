@@ -1054,6 +1054,14 @@ export interface StreamPatchFieldCount {
   dropouts_nulled: number;
 }
 
+/** Issue #652: what unmerge, primary-source, detach-source and stream patch/unpatch/clean did
+ * with the athlete-wide threshold/TSS rebuild they trigger - queued as a background job (poll it
+ * with watchThresholdRebuild), as a merge's is. Both null for a preview. */
+export interface QueuedThresholdRebuild {
+  threshold_rebuild: "queued" | "not_needed" | null;
+  threshold_rebuild_job_id: string | null;
+}
+
 /** POST /v1/activities/{id}/streams/patch. */
 export interface StreamPatchResult {
   /** Null for a preview - nothing was created. */

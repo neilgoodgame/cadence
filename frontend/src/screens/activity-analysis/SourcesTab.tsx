@@ -8,6 +8,7 @@ import { BlandAltmanScatter } from "./BlandAltmanScatter";
 import { StreamComparisonOverlayChart } from "./StreamComparisonOverlayChart";
 import { StreamDifferencePlot } from "./StreamDifferencePlot";
 import { StreamFlagsCard } from "./StreamFlagsCard";
+import { followQueuedRebuild } from "./watchThresholdRebuild";
 
 const ZONE_COLORS = ["var(--zone-1)", "var(--zone-2)", "var(--zone-3)", "var(--zone-4)", "var(--zone-5)"];
 
@@ -19,12 +20,14 @@ const FIELDS: { key: StreamComparisonField; label: string; unit: string }[] = [
 
 function StreamComparisonPanel({
   activityId,
+  athleteId,
   field,
   sourceB,
   sourceBLabel,
   unit,
 }: {
   activityId: string;
+  athleteId: string;
   field: StreamComparisonField;
   sourceB: string;
   sourceBLabel: string;
@@ -102,6 +105,7 @@ function StreamComparisonPanel({
 
       <StreamFlagsCard
         activityId={activityId}
+        athleteId={athleteId}
         field={field}
         referenceSourceId={sourceB}
         referenceLabel={sourceBLabel}
@@ -130,12 +134,14 @@ function StreamComparisonPanel({
 
 function FieldSourcesCard({
   activityId,
+  athleteId,
   field,
   label,
   unit,
   sources,
 }: {
   activityId: string;
+  athleteId: string;
   field: StreamComparisonField;
   label: string;
   unit: string;
@@ -145,7 +151,8 @@ function FieldSourcesCard({
   const [compareWith, setCompareWith] = useState<string | null>(null);
   const setPrimaryMutation = useMutation({
     mutationFn: (sourceId: string) => setActivityPrimarySource(activityId, field, sourceId),
-    onSuccess: () => {
+    onSuccess: (swapped) => {
+      followQueuedRebuild(queryClient, athleteId, swapped);
       queryClient.invalidateQueries({ queryKey: ["activity", activityId] });
       queryClient.invalidateQueries({ queryKey: ["activity-sources", activityId] });
       // The device agreement trend resolves each device tag off this same primary-source field
@@ -200,6 +207,7 @@ function FieldSourcesCard({
       ))}
       {compareWith && (
         <StreamComparisonPanel
+          athleteId={athleteId}
           activityId={activityId}
           field={field}
           sourceB={compareWith}
@@ -217,10 +225,12 @@ function FieldSourcesCard({
  * from a second source stays in each field's comparison panel below. */
 function DataQualityCard({
   activityId,
+  athleteId,
   onFlagged,
   onProposed,
 }: {
   activityId: string;
+  athleteId: string;
   onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
   onProposed?: (field: keyof ProposedSegments, segments: RepairProposalSegment[]) => void;
 }) {
@@ -234,6 +244,7 @@ function DataQualityCard({
     <div style={{ background: "var(--card)", border: "1px solid var(--line)", borderRadius: 14, padding: "6px 22px 20px" }}>
       <StreamFlagsCard
         activityId={activityId}
+        athleteId={athleteId}
         field="heartrate"
         title="HEART RATE QUALITY"
         onSegmentsChange={onHeartrate}
@@ -241,6 +252,7 @@ function DataQualityCard({
       />
       <StreamFlagsCard
         activityId={activityId}
+        athleteId={athleteId}
         field="power"
         title="POWER QUALITY"
         onSegmentsChange={onPower}
@@ -274,7 +286,12 @@ export function SourcesTab({
   if (sources.length === 0) {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <DataQualityCard activityId={activity.id} onFlagged={onFlagged} onProposed={onProposed} />
+        <DataQualityCard
+          activityId={activity.id}
+          athleteId={activity.athlete_id}
+          onFlagged={onFlagged}
+          onProposed={onProposed}
+        />
         <div style={{ color: "var(--ink3)", fontSize: 13 }}>
           No alternate sensor streams stored for this activity - nothing has been attached onto it from another
           activity, and no second power candidate was found at parse time.
@@ -285,11 +302,17 @@ export function SourcesTab({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <DataQualityCard activityId={activity.id} onFlagged={onFlagged} onProposed={onProposed} />
+      <DataQualityCard
+        activityId={activity.id}
+        athleteId={activity.athlete_id}
+        onFlagged={onFlagged}
+        onProposed={onProposed}
+      />
       {FIELDS.map((f) => (
         <FieldSourcesCard
           key={f.key}
           activityId={activity.id}
+          athleteId={activity.athlete_id}
           field={f.key}
           label={f.label}
           unit={f.unit}

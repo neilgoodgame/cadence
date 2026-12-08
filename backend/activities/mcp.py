@@ -36,6 +36,7 @@ from . import (
     stream_repair_proposal,
 )
 from .comments import resolve_parent_comment
+from .deferred_rebuild import deferred_threshold_rebuild
 from .duplicate_batches import resolve_duplicates_batch as resolve_duplicates_batch_action
 from .duplicate_batches import undo_batch as undo_batch_action
 from .merge_apply import CopyMode, NullPolicy, ZeroPolicy
@@ -716,8 +717,10 @@ class ActivityMCPTools(ScopedMCPToolset):
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        undo_merge(activity_id, merge_id=merge_id)
-        return self.get_activity(activity_id)
+        # Issue #652: the athlete-wide rebuild is queued as a job, as the REST endpoint's is.
+        with deferred_threshold_rebuild() as rebuild:
+            undo_merge(activity_id, merge_id=merge_id)
+        return {**self.get_activity(activity_id), **rebuild.response_fields()}
 
     def list_activity_sources(self, activity_id: str) -> list[dict[str, Any]]:
         """Issue #503 (phases 1-3): every non-primary stream kept alongside activity_id - power,
@@ -775,14 +778,16 @@ class ActivityMCPTools(ScopedMCPToolset):
         named source_id's stream (from list_activity_sources) - e.g. switching a ride's power
         back to its Garmin/pedal reading after a Zwift copy became primary. The stream being
         replaced is itself kept as a new source (never lost), so this can always be reversed by
-        calling it again with the other source's id. Reruns the same recompute cascade a merge
-        triggers, so TSS/FTP-candidate data reflects the new primary immediately. field must be
-        "power", "heartrate", or "cadence"."""
+        calling it again with the other source's id. The activity's own stats reflect the new
+        primary immediately; the athlete-wide threshold/TSS rebuild is queued as a background job
+        (threshold_rebuild_job_id), as a merge's is. field must be "power", "heartrate", or
+        "cadence"."""
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        activity_source_service.set_primary_source(activity_id, field, source_id)
-        return self.get_activity(activity_id)
+        with deferred_threshold_rebuild() as rebuild:
+            activity_source_service.set_primary_source(activity_id, field, source_id)
+        return {**self.get_activity(activity_id), **rebuild.response_fields()}
 
     def detach_source(self, activity_id: str, source_id: str, preview: bool = True) -> dict[str, Any]:
         """Issue #542: removes an attached source (from list_activity_sources) that was never
@@ -795,9 +800,11 @@ class ActivityMCPTools(ScopedMCPToolset):
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        needs_restore = activity_source_service.detach_source(activity_id, source_id, preview)
+        with deferred_threshold_rebuild(preview=preview) as rebuild:
+            needs_restore = activity_source_service.detach_source(activity_id, source_id, preview)
         result = self.get_activity(activity_id)
         result["needs_restore"] = needs_restore
+        result.update(rebuild.response_fields())
         return result
 
     def detect_stream_flags(
@@ -973,18 +980,19 @@ class ActivityMCPTools(ScopedMCPToolset):
             "model_max_gap_s": model_max_gap_s,
             "spike_adjacent_s": spike_adjacent_s,
         }
-        result = stream_clean_service.clean_stream(
-            activity_id,
-            field,
-            _parse_segments(segments),
-            kind,
-            params,
-            method,
-            interpolate_max_s,
-            preview=preview,
-            exclude_from_hr_metrics=exclude_from_hr_metrics,
-        )
-        return stream_clean_service.stream_clean_response(result)
+        with deferred_threshold_rebuild(preview=preview) as rebuild:
+            result = stream_clean_service.clean_stream(
+                activity_id,
+                field,
+                _parse_segments(segments),
+                kind,
+                params,
+                method,
+                interpolate_max_s,
+                preview=preview,
+                exclude_from_hr_metrics=exclude_from_hr_metrics,
+            )
+        return {**stream_clean_service.stream_clean_response(result), **rebuild.response_fields()}
 
     def list_stream_patches(self, activity_id: str, field: str | None = None) -> dict[str, Any]:
         """Issue #636 (part 3): every stream patch on activity_id (newest first), applied or
@@ -1025,10 +1033,11 @@ class ActivityMCPTools(ScopedMCPToolset):
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
         normalized_segments = _parse_segments(segments)
-        result = stream_patch_service.patch_stream(
-            activity_id, field, from_source, normalized_segments, kind=kind, reference=reference, preview=preview
-        )
-        return stream_patch_service.stream_patch_response(result)
+        with deferred_threshold_rebuild(preview=preview) as rebuild:
+            result = stream_patch_service.patch_stream(
+                activity_id, field, from_source, normalized_segments, kind=kind, reference=reference, preview=preview
+            )
+        return {**stream_patch_service.stream_patch_response(result), **rebuild.response_fields()}
 
     def unpatch_stream(self, activity_id: str, patch_id: str | None = None) -> dict[str, Any]:
         """Issue #540 (phase 6): undoes one of activity_id's active StreamPatches (from
@@ -1040,8 +1049,9 @@ class ActivityMCPTools(ScopedMCPToolset):
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        patch = stream_patch_service.unpatch_stream(activity_id, patch_id)
-        return {"patch_id": patch.id, "undone_at": patch.undone_at}
+        with deferred_threshold_rebuild() as rebuild:
+            patch = stream_patch_service.unpatch_stream(activity_id, patch_id)
+        return {"patch_id": patch.id, "undone_at": patch.undone_at, **rebuild.response_fields()}
 
     def set_merge_rule(
         self,
