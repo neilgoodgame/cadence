@@ -5,6 +5,9 @@
 #   bash tools/claude-sandbox/run.sh             # Claude Code, bypassPermissions
 #   bash tools/claude-sandbox/run.sh --shell     # plain bash in the sandbox
 #   bash tools/claude-sandbox/run.sh <cmd...>    # one command, e.g. bash -c 'cd backend_java && ./gradlew integrationTest'
+#   bash tools/claude-sandbox/run.sh --write [--shell | <cmd...>]
+#                                                # as above, plus an origin remote and gh/git auth as
+#                                                # neil-goodgame-claude (token from $GITLAB_CLAUDE_PAT)
 #   bash tools/claude-sandbox/run.sh --list      # runs on disk, with commits/dirty files per run
 #   bash tools/claude-sandbox/run.sh --clean [run-id...]   # delete runs (all if none named)
 #   bash tools/claude-sandbox/run.sh --reset     # remove the sandbox containers and volumes
@@ -15,6 +18,12 @@ REPO_ROOT="$(git -C "$SANDBOX_DIR" rev-parse --show-toplevel)"
 # Under $HOME rather than $TMPDIR: macOS purges $TMPDIR, which would silently
 # delete unreviewed sandbox work, and /Users is shared with Docker Desktop.
 SANDBOX_HOME="${CLAUDE_SANDBOX_HOME:-$HOME/.cache/cadence-claude-sandbox}"
+
+# The sandbox's GitHub identity: every commit made in it is authored as this
+# account, and in --write mode git and gh authenticate as it. The token must
+# belong to SANDBOX_GH_USER; run.sh checks that before starting.
+SANDBOX_GH_USER="${SANDBOX_GH_USER:-neil-goodgame-claude}"
+SANDBOX_GIT_EMAIL="${SANDBOX_GIT_EMAIL:-neil.goodgame+claude@gmail.com}"
 
 die() { echo "run.sh: $*" >&2; exit 1; }
 
@@ -45,9 +54,18 @@ list_runs() {
   done
 }
 
+WRITE=0
+if [[ "${1:-}" == "--write" ]]; then
+  WRITE=1
+  shift
+  case "${1:-}" in
+    -h|--help|--list|--clean|--reset) die "--write does not combine with $1" ;;
+  esac
+fi
+
 case "${1:-}" in
   -h|--help)
-    sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   --list)
@@ -79,6 +97,10 @@ case "${1:-}" in
     ;;
   --shell)
     shift
+    if [[ "${1:-}" == "--write" ]]; then
+      WRITE=1
+      shift
+    fi
     [[ $# -eq 0 ]] || die "--shell takes no arguments; to run a command use: run.sh <cmd...>"
     MODE=shell
     ;;
@@ -110,6 +132,31 @@ MODEL="${MTPLX_MODEL:-$(curl -s -m 5 "$HOST_BASE/v1/models" \
 CLAUDE_VERSION="$(claude --version 2>/dev/null | awk '{print $1}')"
 CLAUDE_VERSION="${CLAUDE_VERSION:-latest}"
 
+# --- --write: GitHub access as SANDBOX_GH_USER. The token comes from the
+# host environment (GITLAB_CLAUDE_PAT by default, despite the name a GitHub
+# token; SANDBOX_GH_TOKEN overrides it). It is checked here, on the host,
+# before anything starts: it must authenticate as SANDBOX_GH_USER and have
+# push access to the repo, so a token for the wrong account fails loudly
+# instead of pushing under your own name.
+GH_WRITE_TOKEN=""
+ORIGIN_URL=""
+if [[ "$WRITE" == 1 ]]; then
+  GH_WRITE_TOKEN="${SANDBOX_GH_TOKEN:-${GITLAB_CLAUDE_PAT:-}}"
+  [[ -n "$GH_WRITE_TOKEN" ]] \
+    || die "--write needs a GitHub token for $SANDBOX_GH_USER in GITLAB_CLAUDE_PAT (or SANDBOX_GH_TOKEN)"
+  command -v gh >/dev/null || die "--write needs the gh CLI on the host to check the token"
+  token_user="$(GH_TOKEN="$GH_WRITE_TOKEN" gh api user --jq .login 2>/dev/null)" \
+    || die "the --write token was rejected by GitHub (expired or revoked?)"
+  [[ "$token_user" == "$SANDBOX_GH_USER" ]] \
+    || die "the --write token belongs to '$token_user', not $SANDBOX_GH_USER"
+  SLUG="$(git -C "$REPO_ROOT" remote get-url origin \
+    | sed -E 's#^(ssh://)?git@github\.com[:/]##; s#^https://github\.com/##; s#\.git$##')"
+  [[ "$SLUG" == */* ]] || die "cannot work out the GitHub repo from the origin remote"
+  can_push="$(GH_TOKEN="$GH_WRITE_TOKEN" gh api "repos/$SLUG" --jq .permissions.push 2>/dev/null || true)"
+  [[ "$can_push" == true ]] || die "$SANDBOX_GH_USER has no push access to $SLUG"
+  ORIGIN_URL="https://github.com/$SLUG.git"
+fi
+
 mkdir -p "$SANDBOX_HOME"
 RUN_DIR="$(mktemp -d "$SANDBOX_HOME/run-$(date +%Y%m%d-%H%M%S)-XXXX")"
 RUN_ID="$(basename "$RUN_DIR")"
@@ -125,7 +172,9 @@ SETTINGS_FILE="$RUN_DIR/mtplx-settings.json"
 trap 'rm -f "$ENV_FILE" "$SETTINGS_FILE"' EXIT
 (
   umask 077
-  python3 - "$MTPLX_SETTINGS" "$ENV_FILE" "$SETTINGS_FILE" "$MODEL" \
+  # The GitHub token reaches python through its environment, not argv, so it
+  # never shows up in `ps`. Empty unless --write.
+  SANDBOX_GH_TOKEN_VALUE="$GH_WRITE_TOKEN" python3 - "$MTPLX_SETTINGS" "$ENV_FILE" "$SETTINGS_FILE" "$MODEL" \
     "http://host.docker.internal:$MTPLX_PORT" <<'PY'
 import json, os, sys
 settings_in, env_out, settings_out, model, base = sys.argv[1:6]
@@ -151,6 +200,11 @@ env = {
     "ENABLE_TOOL_SEARCH": "true",
     "CLAUDE_CODE_EFFORT_LEVEL": os.environ.get("MTPLX_EFFORT", "medium"),
 }
+# --write only: gh reads GH_TOKEN, and git asks gh for credentials (see the
+# credential helper run.sh sets in the copy).
+gh_token = os.environ.get("SANDBOX_GH_TOKEN_VALUE", "")
+if gh_token:
+    env["GH_TOKEN"] = gh_token
 with open(env_out, "w") as f:
     for k, v in env.items():
         f.write(f"{k}={v}\n")
@@ -171,13 +225,19 @@ echo "Cloning $REPO_ROOT -> $COPY"
 git clone --quiet --no-hardlinks --no-checkout "$REPO_ROOT" "$COPY"
 git -C "$COPY" remote remove origin
 git -C "$COPY" checkout --quiet -b "$BRANCH" "$BASE_SHA"
-# Commits made in the sandbox carry your usual identity (no global config is
-# mounted, so without this `git commit` fails inside the container).
-for key in user.name user.email; do
-  if value="$(git -C "$REPO_ROOT" config "$key")"; then
-    git -C "$COPY" config "$key" "$value"
-  fi
-done
+# Commits made in the sandbox are authored as the Claude account, whichever
+# clone run.sh was launched from (no global config is mounted, so without this
+# `git commit` fails inside the container).
+git -C "$COPY" config user.name "$SANDBOX_GH_USER"
+git -C "$COPY" config user.email "$SANDBOX_GIT_EMAIL"
+# --write: an https origin (no token in the URL or .git/config) with git's
+# credentials coming from gh, which authenticates with GH_TOKEN. The empty
+# helper entry first clears any inherited helper, as `gh auth setup-git` does.
+if [[ "$WRITE" == 1 ]]; then
+  git -C "$COPY" remote add origin "$ORIGIN_URL"
+  git -C "$COPY" config --add credential.https://github.com.helper ''
+  git -C "$COPY" config --add credential.https://github.com.helper '!gh auth git-credential'
+fi
 
 # 2. Overlay uncommitted work: modified/deleted tracked files, plus untracked
 #    files git does not ignore. Ignored files (.env, keys/, build output,
@@ -258,12 +318,20 @@ echo "pulls images and installs packages, so it needs the network and a few minu
 compose build --build-arg "CLAUDE_CODE_VERSION=$CLAUDE_VERSION" claude
 compose up -d --wait dind
 
+if [[ "$WRITE" == 1 ]]; then
+  GITHUB_LINE="WRITE MODE - git and gh act as $SANDBOX_GH_USER on $ORIGIN_URL (push + PRs)"
+else
+  GITHUB_LINE="no credentials, no remote (add --write to push and open PRs as $SANDBOX_GH_USER)"
+fi
+
 cat <<EOF
 
 Model:    $MODEL via host.docker.internal:$MTPLX_PORT (Claude Code $CLAUDE_VERSION)
 Run id:   $RUN_ID
 Copy:     $COPY
 Branch:   $BRANCH (from ${BASE_SHA:0:12})
+Git:      commits authored as $SANDBOX_GH_USER <$SANDBOX_GIT_EMAIL>
+GitHub:   $GITHUB_LINE
 
 Afterwards, from the real checkout:
   # what changed
@@ -274,6 +342,11 @@ Afterwards, from the real checkout:
   bash tools/claude-sandbox/run.sh --clean $RUN_ID
 
 EOF
+
+WRITE_PROMPT=""
+if [[ "$WRITE" == 1 ]]; then
+  WRITE_PROMPT=" GitHub: origin is $ORIGIN_URL and git and gh are authenticated as $SANDBOX_GH_USER, so you can push branches and open pull requests when the user asks you to. Never push to main (it is protected and needs a reviewed pull request) and never force-push a branch you did not create."
+fi
 
 # Not `exec`: compose is a shell function. The script's exit status is the
 # container's, since this is the last command.
@@ -286,5 +359,5 @@ else
   # plus bypass mode and a note about committing work in the sandbox.
   compose run --rm claude claude --settings /sandbox/mtplx-settings.json \
     --permission-mode bypassPermissions \
-    --append-system-prompt "Your replies are shown in a terminal that draws Markdown but not LaTeX: write math as plain text with Unicode symbols (x², √2, ∑, ≤, →, ∂f/∂x), never with \$...\$, \\(...\\) or other LaTeX commands. When the user asks you not to search or not to use a tool, keep to that for the rest of the topic unless they say otherwise. You are running in a disposable sandbox copy of the repo on branch $BRANCH. Commit your finished work to this branch (git add + git commit) before you stop: the user fetches the branch to review it, and uncommitted changes are not brought back."
+    --append-system-prompt "Your replies are shown in a terminal that draws Markdown but not LaTeX: write math as plain text with Unicode symbols (x², √2, ∑, ≤, →, ∂f/∂x), never with \$...\$, \\(...\\) or other LaTeX commands. When the user asks you not to search or not to use a tool, keep to that for the rest of the topic unless they say otherwise. You are running in a disposable sandbox copy of the repo on branch $BRANCH. Commit your finished work to this branch (git add + git commit) before you stop: the user fetches the branch to review it, and uncommitted changes are not brought back.$WRITE_PROMPT"
 fi
