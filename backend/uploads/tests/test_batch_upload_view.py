@@ -246,3 +246,32 @@ class PartialStagingFailureTests(TestCase):
         self.assertEqual(Activity.objects.filter(athlete=self.athlete).count(), 1)
         upload = Upload.objects.get(batch=batch, filename="a.tcx")
         self.assertEqual(upload.status, "ready")
+
+    def test_a_cleanup_failure_does_not_hide_the_staging_failure(self):
+        # PR #658 review (round 3): dispatch + sweep must not run bare in a finally - a
+        # cleanup error there would replace the staging failure as the reported cause
+        # (chained in Python, replaced outright in Java's catch). Dead broker here: the
+        # caller still gets the BadZipFile and the cleanup failure is logged separately.
+        # The batch does stay processing - the cleanup abandoned - which is the trade-off
+        # both backends' comments document.
+        def files_with_corrupt_tail():
+            yield "a.tcx", build_tcx(self.start, duration_s=20, power=150)
+            raise zipfile.BadZipFile("Corrupt zip file: bad CRC")
+
+        dispatched = []
+
+        class DeadBroker:
+            def delay(self, upload_id):
+                dispatched.append(upload_id)
+                raise RuntimeError("broker down")
+
+        with (
+            patch("uploads.services.process_upload_task", DeadBroker()),
+            self.assertLogs("uploads.services", level="ERROR"),
+        ):
+            with self.assertRaises(zipfile.BadZipFile):
+                create_batch_from_files(self.athlete.pk, "half2.zip", "skip", files_with_corrupt_tail())
+
+        self.assertEqual(len(dispatched), 1)  # cleanup attempted its dispatch, then died
+        batch = UploadBatch.objects.get(filename="half2.zip")
+        self.assertEqual(batch.status, "processing")  # abandoned cleanup, by design
