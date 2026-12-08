@@ -27,7 +27,7 @@ from contextlib import ExitStack
 from datetime import date, timedelta
 
 from django.conf import settings
-from django.db import DEFAULT_DB_ALIAS, connections
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.utils import timezone
 
 from accounts.models import User
@@ -69,11 +69,21 @@ LOCK_RETRY_DEADLINE = timedelta(hours=2)
 
 
 def queue_threshold_rebuild(
-    athlete: User, activity: Activity | None, fields: Iterable[str], from_date: date
+    athlete: User,
+    activity: Activity | None,
+    fields: Iterable[str],
+    from_date: date,
+    *,
+    dispatch_after_commit: bool = False,
 ) -> ThresholdRebuildJob | None:
     """Records a queued rebuild of ``fields`` from ``from_date`` and hands it to Celery. Returns
     None, queuing nothing, when ``fields`` is empty - the rebuild would be a no-op. Call it after
-    the change's own transaction has committed, so the task sees that change."""
+    the change's own transaction has committed, so the task sees that change; pass
+    ``dispatch_after_commit=True`` when the caller cannot commit first - the task is then
+    dispatched only once that transaction commits, or immediately when no transaction is open.
+    Same contract as backend_java's ThresholdRebuildJobService.queue: the runner re-reads the job
+    row, so dispatching inside an open transaction can hand a worker a job that does not exist
+    yet - silently, since a missing job is a no-op."""
     selected = set(fields)
     ordered = [field for field in THRESHOLD_FIELDS if field in selected]
     if not ordered:
@@ -82,15 +92,23 @@ def queue_threshold_rebuild(
 
     from .tasks import run_threshold_rebuild  # tasks imports this module
 
-    try:
-        run_threshold_rebuild.delay(job.id)
-    except Exception:
-        # The broker is down. The merge has already committed, so it isn't failed with it: the job
-        # is marked failed instead (the dialog says to rebuild from Preferences), rather than left
-        # queued forever with nothing to run it.
-        logger.exception("Could not queue threshold rebuild job %s", job.id)
-        _mark_failed(job.id)
-        job.refresh_from_db()
+    def _dispatch() -> None:
+        try:
+            run_threshold_rebuild.delay(job.id)
+        except Exception:
+            # The broker is down. The merge has already committed, so it isn't failed with it: the job
+            # is marked failed instead (the dialog says to rebuild from Preferences), rather than left
+            # queued forever with nothing to run it.
+            logger.exception("Could not queue threshold rebuild job %s", job.id)
+            _mark_failed(job.id)
+            job.refresh_from_db()
+
+    if dispatch_after_commit:
+        # Issue #656: used by the batch finalizer, which commits its one-shot claim together with
+        # the job row (see uploads.tasks._maybe_finalize_batch).
+        transaction.on_commit(_dispatch)
+    else:
+        _dispatch()
     return job
 
 

@@ -66,13 +66,16 @@ public class UploadJobFactory {
 
 		// A batch child holding a metadata-stub FIT (no activity data) is settled as skipped
 		// inside parseFileStep, which then exits NO_ACTIVITY_DATA; that routes straight to a
-		// clean COMPLETED end so Spring Batch never logs it as a failure. The explicit FAILED
-		// transition is load-bearing: with any explicit transition present, the on("*") branch
-		// would otherwise match a failed parse too and run the rest of the job on it.
+		// clean COMPLETED end so Spring Batch never logs it as a failure. So does a child
+		// settled as DUPLICATE there (a zip repeating its own file - see ParseFileTasklet): no
+		// second ingest, no second activity. The explicit FAILED transition is load-bearing:
+		// with any explicit transition present, the on("*") branch would otherwise match a
+		// failed parse too and run the rest of the job on it.
 		return new JobBuilder("processUploadJob", jobRepository)
 				.listener(listener)
 				.start(parseFileStep)
 				.on(ParseFileTasklet.EXIT_NO_ACTIVITY_DATA).end()
+				.from(parseFileStep).on(ParseFileTasklet.EXIT_DUPLICATE).end()
 				.from(parseFileStep).on(ExitStatus.FAILED.getExitCode()).fail()
 				.from(parseFileStep).on("*").to(loadRecordsStep)
 				.next(postProcessNewActivityStep)

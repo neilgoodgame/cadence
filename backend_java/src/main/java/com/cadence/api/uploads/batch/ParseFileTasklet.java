@@ -16,6 +16,7 @@ import com.cadence.api.common.config.CadenceProperties;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.NotFoundException;
 import com.cadence.api.gear.GearMileageService;
+import com.cadence.api.uploads.OnDuplicate;
 import com.cadence.api.uploads.Upload;
 import com.cadence.api.uploads.UploadCalculations;
 import com.cadence.api.uploads.UploadProcessingException;
@@ -34,6 +35,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.springframework.batch.core.ExitStatus;
 import org.springframework.batch.core.step.StepContribution;
 import org.springframework.batch.core.scope.context.ChunkContext;
@@ -57,6 +59,10 @@ public class ParseFileTasklet implements Tasklet {
 
 	/** Step exit code routing metadata-stub files to the job's clean skip end (see UploadJobConfig). */
 	static final String EXIT_NO_ACTIVITY_DATA = "NO_ACTIVITY_DATA";
+
+	/** Step exit code routing a batch child that turned out to repeat an already-ingested upload
+	 * to the same clean skip end (see UploadJobFactory). */
+	static final String EXIT_DUPLICATE = "DUPLICATE";
 
 	private final UploadJobContextRegistry contextRegistry;
 	private final UploadRepository uploadRepository;
@@ -88,6 +94,30 @@ public class ParseFileTasklet implements Tasklet {
 		UploadJobContext context = contextRegistry.forUpload(uploadId);
 		Upload upload = uploadRepository.findById(context.getUploadId())
 				.orElseThrow(() -> new NotFoundException("No such upload."));
+
+		// Issue #656 review (parity nit): a zip that repeats one of its own files, or repeats a
+		// file of another batch that was still being processed at this one's staging time. The
+		// staging duplicate check (UploadIngestService.stageUpload) can't see either - no child
+		// is READY yet while a batch is staging - so re-check at job start, after any earlier
+		// copy's job has committed. Job execution is one-at-a-time (UploadJobLauncher), which
+		// makes this deterministic here. Mirrors backend's tasks.process_upload. The current
+		// upload can never be its own match here: it is QUEUED, the finder wants READY with an
+		// activity.
+		if (upload.getBatch() != null && upload.getBatch().getOnDuplicate() == OnDuplicate.SKIP) {
+			Optional<Upload> prior = uploadRepository
+					.findFirstByAthleteIdAndFileHashAndStatusAndActivityIsNotNullOrderByReceivedAtDesc(
+							upload.getAthlete().getId(), upload.getFileHash(), UploadStatus.READY);
+			if (prior.isPresent()) {
+				upload.setStatus(UploadStatus.DUPLICATE);
+				upload.setActivity(prior.get().getActivity());
+				upload.setProgress(1.0);
+				upload.setCompletedAt(Instant.now());
+				uploadRepository.save(upload);
+				contribution.setExitStatus(new ExitStatus(EXIT_DUPLICATE));
+				return RepeatStatus.FINISHED;
+			}
+		}
+
 		upload.setStatus(UploadStatus.PROCESSING);
 		upload.setProgress(0.0);
 		uploadRepository.save(upload);

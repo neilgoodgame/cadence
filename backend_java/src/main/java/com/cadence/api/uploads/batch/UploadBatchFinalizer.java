@@ -58,17 +58,37 @@ public class UploadBatchFinalizer {
 		if (pending > 0) {
 			return;
 		}
+		// Issue #656: claim the batch with one conditional UPDATE instead of read-check-then-write.
+		// Two calls can legitimately overlap - the last two children's jobs finish together, or a
+		// job races the staging sweep in UploadService - and the old read-then-write let both
+		// through: two queued rebuilds and two upload_batch.completed events. Only the caller
+		// whose UPDATE matched a row continues (see UploadBatchRepository.markCompletedIfNotAlready
+		// for how the loser is made to match none); if the claim's transaction later rolls back,
+		// the claim goes with it and a later call can still finalize the batch.
+		if (uploadBatchRepository.markCompletedIfNotAlready(batchId, UploadBatchStatus.COMPLETED, Instant.now()) == 0) {
+			return; // no such batch, already completed, or a concurrent call won the claim
+		}
 		UploadBatch batch = uploadBatchRepository.findById(batchId).orElse(null);
-		if (batch == null || batch.getStatus() == UploadBatchStatus.COMPLETED) {
-			return;
+		if (batch == null) {
+			return; // unreachable bar a concurrent delete; the claim had matched the row
 		}
 		// Issue #498: runs once for the whole batch, rather than once per marked file (see
 		// ParseFileTasklet's own call site, skipped for a batch child precisely so this is the
 		// one place it happens).
 		if (uploadRepository.existsByBatchIdAndOverlapAction(batchId, OverlapAction.MARKED)) {
 			// Issue #653: queued as a ThresholdRebuildJob rather than run here, where it held the
-			// finalizer's transaction open for as long as it ran - and in a transaction of its own,
-			// so a failure to queue can't stop the batch completing.
+			// finalizer's transaction open for as long as it ran. Issue #656 review (round 2):
+			// queue() in this transaction was tried first, to keep the racing loser's row-lock wait
+			// off a second pool connection - but a failed save in the caller's transaction marks it
+			// rollback-only, the catch swallows the error, and the commit then throws
+			// UnexpectedRollbackException, undoing the claim and (from afterJob) the failed
+			// upload's FAILED status: the batch stays PROCESSING forever, which is exactly the
+			// failure #653 moved this call into queueInOwnTransaction to prevent. Own transaction,
+			// own connection: a failure rolls back only the job row and the batch still completes
+			// (without its rebuild, logged). The pool concern is bounded in practice -
+			// UploadJobLauncher serializes job execution, so at most the staging sweep can race
+			// one job's afterJob here; and the savepoint alternative (PROPAGATION_NESTED) shares
+			// the Hibernate session, which savepoint rollback does not unwind.
 			try {
 				queueRebuild(batch);
 			}
@@ -76,9 +96,6 @@ public class UploadBatchFinalizer {
 				log.error("Post-batch duplicate recompute failed for batch {} (its uploads are unaffected)", batchId, e);
 			}
 		}
-		batch.setStatus(UploadBatchStatus.COMPLETED);
-		batch.setCompletedAt(Instant.now());
-		uploadBatchRepository.save(batch);
 		eventPublisher.publishEvent(new UploadBatchCompletedEvent(batch.getId(), batch.getAthlete().getId()));
 	}
 

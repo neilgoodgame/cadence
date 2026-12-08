@@ -1,3 +1,4 @@
+import zipfile
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
@@ -8,7 +9,9 @@ from accounts.models import User
 from activities.models import Activity
 
 from ..fixtures_helpers import build_gpx, build_tcx, build_zip
+from ..models import Upload, UploadBatch
 from ..processing import UploadProcessingError
+from ..services import create_batch_from_files
 from .helpers import _bearer_client, _delegated_client
 
 
@@ -213,3 +216,62 @@ class UploadPollingPermissionTests(TestCase):
         outsider_client = _delegated_client(self.outsider, self.athlete, scopes=["activities:read"])
         response = outsider_client.get(f"/v1/uploads/batches/{batch_id}")
         self.assertEqual(response.status_code, 403)
+
+
+class PartialStagingFailureTests(TestCase):
+    """Issue #656 review (PR #658 round 2): when the staging loop dies partway through a batch,
+    the children already staged must not be left queued with nobody to process them. The zip is
+    unpacked lazily into create_batch_from_files, so a BadZipFile/CRC error on entry N lands
+    mid-loop; the service now fails the undispatchable staged children, dispatches the healthy
+    ones, and gives the batch its finalize before re-raising. Here the corrupt entry never
+    becomes an Upload row at all (the stream raises before its create), so the batch is just the
+    one healthy child - processed inline by eager Celery - and still settles. backend_java's
+    UploadService.createBatchUpload has the same guard for its staging loop.
+    """
+
+    def setUp(self):
+        self.athlete = User.objects.create_user(email="staging-fail@example.cc", password="x", name="Staging Fail")
+        self.start = datetime(2026, 6, 20, 7, 0, tzinfo=UTC)
+
+    def test_staging_failure_dispatches_staged_children_and_finalizes(self):
+        def files_with_corrupt_tail():
+            yield "a.tcx", build_tcx(self.start, duration_s=20, power=150)
+            raise zipfile.BadZipFile("Corrupt zip file: bad CRC")
+
+        with self.assertRaises(zipfile.BadZipFile):
+            create_batch_from_files(self.athlete.pk, "half.zip", "skip", files_with_corrupt_tail())
+
+        batch = UploadBatch.objects.get(filename="half.zip")
+        self.assertEqual(batch.status, "completed")
+        self.assertEqual(Activity.objects.filter(athlete=self.athlete).count(), 1)
+        upload = Upload.objects.get(batch=batch, filename="a.tcx")
+        self.assertEqual(upload.status, "ready")
+
+    def test_a_cleanup_failure_does_not_hide_the_staging_failure(self):
+        # PR #658 review (round 3): dispatch + sweep must not run bare in a finally - a
+        # cleanup error there would replace the staging failure as the reported cause
+        # (chained in Python, replaced outright in Java's catch). Dead broker here: the
+        # caller still gets the BadZipFile and the cleanup failure is logged separately.
+        # The batch does stay processing - the cleanup abandoned - which is the trade-off
+        # both backends' comments document.
+        def files_with_corrupt_tail():
+            yield "a.tcx", build_tcx(self.start, duration_s=20, power=150)
+            raise zipfile.BadZipFile("Corrupt zip file: bad CRC")
+
+        dispatched = []
+
+        class DeadBroker:
+            def delay(self, upload_id):
+                dispatched.append(upload_id)
+                raise RuntimeError("broker down")
+
+        with (
+            patch("uploads.services.process_upload_task", DeadBroker()),
+            self.assertLogs("uploads.services", level="ERROR"),
+        ):
+            with self.assertRaises(zipfile.BadZipFile):
+                create_batch_from_files(self.athlete.pk, "half2.zip", "skip", files_with_corrupt_tail())
+
+        self.assertEqual(len(dispatched), 1)  # cleanup attempted its dispatch, then died
+        batch = UploadBatch.objects.get(filename="half2.zip")
+        self.assertEqual(batch.status, "processing")  # abandoned cleanup, by design
