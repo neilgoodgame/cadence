@@ -139,6 +139,22 @@ public class ThresholdRebuildJobService {
 		this.inline = inline;
 	}
 
+	/** {@link #queue}, in a transaction of its own, for a caller whose own transaction must not
+	 * fail because queuing did (issue #653: a post-upload step, the batch finalizer). Queued in
+	 * the caller's transaction, a failed save would mark it rollback-only - the caller's catch
+	 * would swallow the exception, then its commit would throw UnexpectedRollbackException anyway.
+	 * Here a failure rolls back only the job's insert and reaches the caller as the exception. The
+	 * job starts once this inner transaction commits, so only use it where everything the rebuild
+	 * reads has already been committed. */
+	public ThresholdRebuildJob queueInOwnTransaction(User athlete, Activity activity, Set<ThresholdField> fields,
+			LocalDate fromDate) {
+		if (fields.isEmpty()) {
+			// queue() would queue nothing; don't open a transaction just to find that out.
+			return null;
+		}
+		return newTransaction.execute(status -> queue(athlete, activity, fields, fromDate));
+	}
+
 	/** Records a queued rebuild of {@code fields} from {@code fromDate} for {@code athlete}, and
 	 * starts it once the caller's transaction commits (straight away if there is none). Returns
 	 * null, queuing nothing, when {@code fields} is empty - the rebuild would be a no-op. */
