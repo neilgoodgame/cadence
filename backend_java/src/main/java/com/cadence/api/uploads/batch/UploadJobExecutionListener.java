@@ -50,11 +50,13 @@ public class UploadJobExecutionListener implements JobExecutionListener {
 		contextRegistry.release(uploadId);
 		// Issue #659: the terminal status is committed (its own transaction) before the batch
 		// check below, as backend's tasks.process_upload does under autocommit. Written in the
-		// same transaction as the check, two children failing together each counted the other as
-		// still PROCESSING (its FAILED write not yet committed), both returned early, and with
-		// nothing left to settle no later finalize ever ran: the batch stayed PROCESSING forever.
-		// Committed first, whichever call counts last sees both failures and completes the batch;
-		// if both see them, the finalizer's claim (issue #656) still lets only one through.
+		// same transaction as the check, two children failing together would each count the
+		// other as still PROCESSING (its FAILED write not yet committed), both would return
+		// early, and with nothing left to settle the batch would stay PROCESSING forever. That
+		// can't happen today only because UploadJobLauncher runs one job at a time, so two
+		// afterJob calls never overlap; committing first removes the dependency on that. Then
+		// whichever call counts last sees both failures and completes the batch, and if both
+		// see them, the finalizer's claim (issue #656) still lets only one through.
 		String batchId = settleUpload(uploadId, jobExecution);
 		if (batchId != null) {
 			batchFinalizer.maybeFinalize(batchId);

@@ -22,6 +22,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.batch.core.BatchStatus;
 import org.springframework.batch.core.job.JobExecution;
@@ -36,7 +37,9 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
  * finalizer counted pending children, each call saw the other child as PROCESSING, both
  * returned early, and the batch stayed PROCESSING forever.
  *
- * <p>Deterministic, unlike a plain race: both afterJob calls are held at the entry to
+ * <p>Production can't produce this overlap today (UploadJobLauncher runs one job at a time), so
+ * the test calls afterJob directly from two threads. It is deterministic, unlike a plain race:
+ * both afterJob calls are held at the entry to
  * maybeFinalize until the other has reached it too, so both have written their status before
  * either counts. Before the fix that pins the losing interleaving every run.
  */
@@ -87,8 +90,13 @@ class UploadJobDoubleFailureIntegrationTest extends IntegrationTest {
 		Upload first = processingChild(athlete, batch, "a.fit");
 		Upload second = processingChild(athlete, batch, "b.fit");
 
+		// Counted, so a stub that stops intercepting (the listener wired to something other than
+		// this spy) fails the test rather than quietly leaving an unpinned two-thread race that
+		// would mostly pass even with #659 reintroduced.
+		AtomicInteger arrivals = new AtomicInteger();
 		CyclicBarrier bothAtTheCheck = new CyclicBarrier(2);
 		doAnswer(invocation -> {
+			arrivals.incrementAndGet();
 			bothAtTheCheck.await(30, TimeUnit.SECONDS);
 			return invocation.callRealMethod();
 		}).when(finalizer).maybeFinalize(anyString());
@@ -111,6 +119,7 @@ class UploadJobDoubleFailureIntegrationTest extends IntegrationTest {
 			pool.shutdownNow();
 		}
 
+		assertThat(arrivals).hasValue(2);
 		assertThat(uploadRepository.findById(first.getId()).orElseThrow().getStatus()).isEqualTo(UploadStatus.FAILED);
 		assertThat(uploadRepository.findById(second.getId()).orElseThrow().getStatus()).isEqualTo(UploadStatus.FAILED);
 		assertThat(uploadBatchRepository.findById(batch.getId()).orElseThrow().getStatus())
