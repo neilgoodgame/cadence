@@ -1,8 +1,10 @@
 package com.cadence.api.uploads.batch;
 
-import com.cadence.api.activities.ActivityService;
+import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.OverlapAction;
 import com.cadence.api.athletes.ThresholdField;
+import com.cadence.api.athletes.ThresholdRebuildJobService;
+import com.cadence.api.uploads.Upload;
 import com.cadence.api.uploads.UploadBatch;
 import com.cadence.api.uploads.UploadBatchRepository;
 import com.cadence.api.uploads.UploadBatchStatus;
@@ -10,8 +12,8 @@ import com.cadence.api.uploads.UploadRepository;
 import com.cadence.api.uploads.UploadStatus;
 import com.cadence.api.webhooks.UploadBatchCompletedEvent;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneOffset;
+import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
@@ -29,14 +31,14 @@ public class UploadBatchFinalizer {
 	private final UploadRepository uploadRepository;
 	private final UploadBatchRepository uploadBatchRepository;
 	private final ApplicationEventPublisher eventPublisher;
-	private final ActivityService activityService;
+	private final ThresholdRebuildJobService rebuildJobService;
 
 	public UploadBatchFinalizer(UploadRepository uploadRepository, UploadBatchRepository uploadBatchRepository,
-			ApplicationEventPublisher eventPublisher, ActivityService activityService) {
+			ApplicationEventPublisher eventPublisher, ThresholdRebuildJobService rebuildJobService) {
 		this.uploadRepository = uploadRepository;
 		this.uploadBatchRepository = uploadBatchRepository;
 		this.eventPublisher = eventPublisher;
-		this.activityService = activityService;
+		this.rebuildJobService = rebuildJobService;
 	}
 
 	@Transactional
@@ -53,16 +55,18 @@ public class UploadBatchFinalizer {
 		// ParseFileTasklet's own call site, skipped for a batch child precisely so this is the
 		// one place it happens).
 		if (uploadRepository.existsByBatchIdAndOverlapAction(batchId, OverlapAction.MARKED)) {
-			// Issue #545: one recompute from the earliest marked upload's activity date - a
-			// duplicate-status change can only alter the ledger from that date onward. A null
-			// (no marked upload has an activity - shouldn't happen) falls back to the full
-			// rebuild inside recomputeAfterDuplicateChange.
-			LocalDate earliestChanged = uploadRepository.findByBatchIdWithActivity(batchId).stream()
+			// Issue #545: one rebuild from the earliest marked upload's activity date - a
+			// duplicate-status change can only alter the ledger from that date onward. Issue #653:
+			// queued as a ThresholdRebuildJob, started once this transaction commits, rather than
+			// run here, where it held the finalizer's transaction open for as long as it ran. No
+			// marked upload with an activity (shouldn't happen): nothing changed, nothing queued.
+			uploadRepository.findByBatchIdWithActivity(batchId).stream()
 					.filter(u -> u.getOverlapAction() == OverlapAction.MARKED && u.getActivity() != null)
-					.map(u -> u.getActivity().getStartDate().atZone(ZoneOffset.UTC).toLocalDate())
-					.min(LocalDate::compareTo)
-					.orElse(null);
-			activityService.recomputeAfterDuplicateChange(batch.getAthlete(), java.util.EnumSet.allOf(ThresholdField.class), earliestChanged);
+					.map(Upload::getActivity)
+					.min(Comparator.comparing(Activity::getStartDate))
+					.ifPresent(earliest -> rebuildJobService.queue(batch.getAthlete(), earliest,
+							EnumSet.allOf(ThresholdField.class),
+							earliest.getStartDate().atZone(java.time.ZoneOffset.UTC).toLocalDate()));
 		}
 		batch.setStatus(UploadBatchStatus.COMPLETED);
 		batch.setCompletedAt(Instant.now());

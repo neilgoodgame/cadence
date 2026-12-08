@@ -59,8 +59,12 @@ class RecomputeAfterIngestTimeMarkIntegrationTest extends IntegrationTest {
 	private UserRepository userRepository;
 	@Autowired
 	private UploadRepository uploadRepository;
+	@Autowired
+	private com.cadence.api.activities.ActivityRepository activityRepository;
 	@MockitoSpyBean
 	private ActivityService activityService;
+	@Autowired
+	private com.cadence.api.athletes.ThresholdRebuildJobRepository rebuildJobRepository;
 
 	@TempDir
 	Path tempDir;
@@ -124,6 +128,18 @@ class RecomputeAfterIngestTimeMarkIntegrationTest extends IntegrationTest {
 		throw new AssertionError("Timed out waiting for the batch to finish processing");
 	}
 
+	private List<com.cadence.api.athletes.ThresholdRebuildJob> rebuildJobsFor(User athlete) {
+		return rebuildJobRepository.findAll().stream()
+				.filter(job -> job.getAthlete().getId().equals(athlete.getId())).toList();
+	}
+
+	/** Issue #653: never the inline cascade - a ThresholdRebuildJob is queued instead. */
+	private void verifyNoInlineCascade(User athlete) {
+		verify(activityService, never()).recomputeAfterDuplicateChange(
+				argThat(a -> a.getId().equals(athlete.getId())), org.mockito.ArgumentMatchers.anySet(),
+				org.mockito.ArgumentMatchers.any());
+	}
+
 	@Test
 	void singleUploadAutoMarkReachesReadyAndRunsTheScopedCascadeOnceAfterwards() throws Exception {
 		User athlete = newAthlete("e2e-single-overlap-recompute@example.cc", OverlapHandling.MARK);
@@ -140,15 +156,12 @@ class RecomputeAfterIngestTimeMarkIntegrationTest extends IntegrationTest {
 
 		assertThat(secondDone.getStatus()).isEqualTo(UploadStatus.READY);
 		assertThat(secondDone.getOverlapAction().toString()).isEqualTo("MARKED");
-		// The cascade now runs from DuplicateRecomputeTasklet (after READY) with the scoped
-		// overload, never the old unscoped one inline in the parse step. Here the demoted
-		// duplicate (the new, sensor-less-at-parse-time activity) was never a ledger source, so
-		// the affected-field set is empty and nothing is rebuilt.
-		verify(activityService, never()).recomputeAfterDuplicateChange(argThat(a -> a.getId().equals(athlete.getId())),
-				org.mockito.ArgumentMatchers.anySet(), org.mockito.ArgumentMatchers.isNull());
-		verify(activityService, org.mockito.Mockito.timeout(10_000).times(1)).recomputeAfterDuplicateChange(
-				argThat(a -> a.getId().equals(athlete.getId())), argThat(java.util.Set::isEmpty),
-				org.mockito.ArgumentMatchers.notNull()); // issue #545: the demoted activity's date, not a full-history null
+		// DuplicateRecomputeTasklet (after READY) scopes the rebuild to the fields the demoted
+		// duplicate sourced. Here it (the new, sensor-less-at-parse-time activity) was never a
+		// ledger source, so the affected-field set is empty and no job is queued. Which job the
+		// tasklet queues when there are fields is covered by DuplicateRecomputeTaskletTest.
+		verifyNoInlineCascade(athlete);
+		assertThat(rebuildJobsFor(athlete)).isEmpty();
 	}
 
 	@Test
@@ -162,11 +175,8 @@ class RecomputeAfterIngestTimeMarkIntegrationTest extends IntegrationTest {
 		Upload secondDone = awaitTerminal(second.getId());
 
 		assertThat(secondDone.getOverlapAction().toString()).isEqualTo("FLAGGED");
-		verify(activityService, never()).recomputeAfterDuplicateChange(argThat(a -> a.getId().equals(athlete.getId())),
-				org.mockito.ArgumentMatchers.anySet(), org.mockito.ArgumentMatchers.isNull());
-		verify(activityService, never()).recomputeAfterDuplicateChange(
-				argThat(a -> a.getId().equals(athlete.getId())), org.mockito.ArgumentMatchers.anySet(),
-				org.mockito.ArgumentMatchers.notNull());
+		verifyNoInlineCascade(athlete);
+		assertThat(rebuildJobsFor(athlete)).isEmpty();
 	}
 
 	@Test
@@ -187,11 +197,24 @@ class RecomputeAfterIngestTimeMarkIntegrationTest extends IntegrationTest {
 				&& "MARKED".equals(u.getOverlapAction().toString())).count();
 
 		assertThat(marked).isEqualTo(2);
-		// The batch finalizer runs the cascade just after the last child settles, so the children
-		// being terminal doesn't guarantee it has run yet.
-		verify(activityService, org.mockito.Mockito.timeout(10_000).times(1))
-				.recomputeAfterDuplicateChange(argThat(a -> a.getId().equals(athlete.getId())),
-						org.mockito.ArgumentMatchers.anySet(), org.mockito.ArgumentMatchers.notNull()); // issue #545
+		// The batch finalizer queues the rebuild just after the last child settles, so the
+		// children being terminal doesn't guarantee it has been queued yet.
+		long deadline = System.currentTimeMillis() + Duration.ofSeconds(10).toMillis();
+		while (rebuildJobsFor(athlete).isEmpty() && System.currentTimeMillis() < deadline) {
+			Thread.sleep(100);
+		}
+		List<com.cadence.api.athletes.ThresholdRebuildJob> jobs = rebuildJobsFor(athlete);
+		assertThat(jobs).hasSize(1);
+		assertThat(jobs.get(0).getFields()).containsExactly("ftp", "critical_run_power", "threshold_pace");
+		// Issue #545: from the earliest marked upload's activity date, not a full-history rebuild.
+		java.time.LocalDate earliestMarked = uploadService.getBatchChildren(batch.getId()).stream()
+				.filter(u -> u.getOverlapAction() != null && "MARKED".equals(u.getOverlapAction().toString()))
+				.map(u -> uploadRepository.findById(u.getId()).orElseThrow().getActivity().getId())
+				.map(id -> activityRepository.findById(id).orElseThrow().getStartDate()
+						.atZone(java.time.ZoneOffset.UTC).toLocalDate())
+				.min(java.time.LocalDate::compareTo).orElseThrow();
+		assertThat(jobs.get(0).getFromDate()).isEqualTo(earliestMarked);
+		verifyNoInlineCascade(athlete);
 	}
 
 	private static byte[] readBytes(MockMultipartFile file) throws Exception {
