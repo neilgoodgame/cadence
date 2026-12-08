@@ -27,6 +27,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -80,6 +81,14 @@ class ThresholdRebuildJobServiceTest {
 		});
 		service = new ThresholdRebuildJobService(jobRepository, userRepository, activityService, activityRepository,
 				tssRecomputeService, rebuildLock, transactionManager, true);
+	}
+
+	@Test
+	void queueingNoFieldsInItsOwnTransactionOpensNoTransaction() {
+		assertThat(service.queueInOwnTransaction(athlete, null, Set.of(), LocalDate.of(2026, 2, 21))).isNull();
+
+		verify(transactionManager, never()).getTransaction(any());
+		verify(jobRepository, never()).save(any());
 	}
 
 	@Test

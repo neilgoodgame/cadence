@@ -148,6 +148,10 @@ public class ThresholdRebuildJobService {
 	 * reads has already been committed. */
 	public ThresholdRebuildJob queueInOwnTransaction(User athlete, Activity activity, Set<ThresholdField> fields,
 			LocalDate fromDate) {
+		if (fields.isEmpty()) {
+			// queue() would queue nothing; don't open a transaction just to find that out.
+			return null;
+		}
 		return newTransaction.execute(status -> queue(athlete, activity, fields, fromDate));
 	}
 
