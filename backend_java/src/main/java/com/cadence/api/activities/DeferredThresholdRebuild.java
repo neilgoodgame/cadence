@@ -115,7 +115,13 @@ public class DeferredThresholdRebuild {
 				fromDate = changedFrom;
 				activity = changed;
 			}
-			if (TransactionSynchronizationManager.isSynchronizationActive() && !synchronizationRegistered) {
+			if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+				// No transaction to wait for (recomputeAfterMerge is @Transactional, so no caller
+				// reaches this today): the change is already saved, so queue now.
+				flush();
+				return;
+			}
+			if (!synchronizationRegistered) {
 				synchronizationRegistered = true;
 				TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
 					@Override
@@ -163,18 +169,16 @@ public class DeferredThresholdRebuild {
 			return outcome != null ? outcome : Outcome.NOT_NEEDED;
 		}
 
-		/** Queues anything recorded outside a transaction, and ends the scope. */
+		/** Ends the scope. Queues nothing: a rebuild still pending here was recorded in a
+		 * transaction that never committed (the action threw), so it is discarded, as Django's
+		 * scope discards one on an error. */
 		@Override
 		public void close() {
 			if (joinedTo != null) {
 				return;
 			}
-			try {
-				flush();
-			}
-			finally {
-				CURRENT.remove();
-			}
+			clear();
+			CURRENT.remove();
 		}
 	}
 }

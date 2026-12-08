@@ -15,10 +15,13 @@ backend_java's DeferredThresholdRebuild.
 """
 
 import contextvars
+import logging
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
+
+logger = logging.getLogger(__name__)
 
 THRESHOLD_FIELDS = ("ftp", "critical_run_power", "threshold_pace")
 REBUILD_QUEUED = "queued"
@@ -66,7 +69,15 @@ class DeferredRebuild:
         if self._preview:
             return
         for each in pending:
-            job = queue_threshold_rebuild(each.athlete, each.activity, each.fields, each.from_date)
+            try:
+                job = queue_threshold_rebuild(each.athlete, each.activity, each.fields, each.from_date)
+            except Exception:
+                # The action has already committed, so it isn't failed with it (a 500 for a change
+                # that was applied): logged, as queue_threshold_rebuild logs a broker failure, and the
+                # response says nothing was queued. backend_java queues inside the action's
+                # transaction instead, so there the same failure rolls the action back.
+                logger.exception("Could not queue the threshold rebuild for activity %s", each.activity.pk)
+                continue
             if job is not None:
                 self._job_id = job.id
 

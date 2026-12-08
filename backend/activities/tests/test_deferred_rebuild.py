@@ -6,6 +6,7 @@ DeferredThresholdRebuildIntegrationTest."""
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 
+from django.db import transaction
 from django.test import TestCase
 
 from accounts.models import User
@@ -73,6 +74,28 @@ class DeferredRebuildTests(TestCase):
         self.assertEqual(rebuild.response_fields()["threshold_rebuild_job_id"], job.id)
         self.assertEqual(job.from_date, date(2026, 5, 22))
         self.assertEqual(job.activity_id, earlier.id)
+
+    def test_the_job_is_queued_only_once_the_action_has_committed(self):
+        """The Celery task has to see the change, so nothing is queued inside the action's own
+        transaction - only when the scope closes after it."""
+        activity = self._activity()
+        with deferred_threshold_rebuild() as rebuild:
+            with transaction.atomic():
+                recompute_after_merge(activity.id)
+                self.assertFalse(ThresholdRebuildJob.objects.exists())
+            self.assertFalse(ThresholdRebuildJob.objects.exists())
+        self.assertEqual(rebuild.response_fields()["threshold_rebuild"], "queued")
+        self.assertTrue(ThresholdRebuildJob.objects.exists())
+
+    def test_a_job_that_cannot_be_queued_does_not_fail_the_committed_action(self):
+        activity = self._activity()
+        with (
+            patch("athletes.threshold_rebuild.queue_threshold_rebuild", side_effect=RuntimeError("db down")),
+            self.assertLogs("activities.deferred_rebuild", level="ERROR"),
+            deferred_threshold_rebuild() as rebuild,
+        ):
+            recompute_after_merge(activity.id)
+        self.assertEqual(rebuild.response_fields()["threshold_rebuild"], "not_needed")
 
     def test_an_action_that_fails_queues_nothing(self):
         activity = self._activity()

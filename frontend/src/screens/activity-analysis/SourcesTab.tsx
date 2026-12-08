@@ -27,7 +27,7 @@ function StreamComparisonPanel({
   unit,
 }: {
   activityId: string;
-  athleteId?: string;
+  athleteId: string;
   field: StreamComparisonField;
   sourceB: string;
   sourceBLabel: string;
@@ -141,7 +141,7 @@ function FieldSourcesCard({
   sources,
 }: {
   activityId: string;
-  athleteId?: string;
+  athleteId: string;
   field: StreamComparisonField;
   label: string;
   unit: string;
@@ -230,7 +230,7 @@ function DataQualityCard({
   onProposed,
 }: {
   activityId: string;
-  athleteId?: string;
+  athleteId: string;
   onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
   onProposed?: (field: keyof ProposedSegments, segments: RepairProposalSegment[]) => void;
 }) {
@@ -287,11 +287,11 @@ export function SourcesTab({
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <DataQualityCard
-        activityId={activity.id}
-        athleteId={activity.athlete_id}
-        onFlagged={onFlagged}
-        onProposed={onProposed}
-      />
+          activityId={activity.id}
+          athleteId={activity.athlete_id}
+          onFlagged={onFlagged}
+          onProposed={onProposed}
+        />
         <div style={{ color: "var(--ink3)", fontSize: 13 }}>
           No alternate sensor streams stored for this activity - nothing has been attached onto it from another
           activity, and no second power candidate was found at parse time.

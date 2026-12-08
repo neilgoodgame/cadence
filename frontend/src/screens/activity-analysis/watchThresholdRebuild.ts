@@ -111,10 +111,10 @@ export async function watchThresholdRebuild(
  * lands. Fire and forget, as the merge dialog's own watch is. */
 export function followQueuedRebuild(
   queryClient: QueryClient,
-  athleteId: string | undefined,
+  athleteId: string,
   response: QueuedThresholdRebuild,
 ): void {
-  if (athleteId && response.threshold_rebuild_job_id) {
+  if (response.threshold_rebuild_job_id) {
     void watchThresholdRebuild(queryClient, athleteId, response.threshold_rebuild_job_id);
   }
 }

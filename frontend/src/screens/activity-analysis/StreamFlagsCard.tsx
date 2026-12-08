@@ -236,9 +236,9 @@ export function StreamFlagsCard({
   onProposalChange,
 }: {
   activityId: string;
-  /** For following the threshold/TSS rebuild a write queues (issue #652); without it the
-   * rebuild still runs, but the athlete-wide views refresh only on their own. */
-  athleteId?: string;
+  /** For following the threshold/TSS rebuild a write queues (issue #652), so the athlete-wide
+   * views refresh when it lands. */
+  athleteId: string;
   field: StreamComparisonField;
   referenceSourceId?: string;
   referenceLabel?: string;

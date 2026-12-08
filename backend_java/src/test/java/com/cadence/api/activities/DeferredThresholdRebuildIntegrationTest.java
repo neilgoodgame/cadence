@@ -137,13 +137,15 @@ class DeferredThresholdRebuildIntegrationTest extends IntegrationTest {
 		Activity later = newActivity(athlete, START);
 		Activity earlier = newActivity(athlete, START.minusSeconds(10 * 86400));
 
-		DeferredThresholdRebuild.Outcome outcome = transactionTemplate.execute(tx -> {
-			try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+		// As an endpoint does: the scope around the action's transaction.
+		DeferredThresholdRebuild.Outcome outcome;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			transactionTemplate.executeWithoutResult(tx -> {
 				postProcessingService.recomputeAfterMerge(later.getId());
 				postProcessingService.recomputeAfterMerge(earlier.getId());
-				return scope;
-			}
-		}).outcome();
+			});
+			outcome = scope.outcome();
+		}
 
 		List<ThresholdRebuildJob> jobs = jobsFor(athlete);
 		assertThat(jobs).hasSize(1);

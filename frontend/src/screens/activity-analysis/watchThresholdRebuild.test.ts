@@ -236,11 +236,10 @@ describe("followQueuedRebuild", () => {
     await vi.waitFor(() => expect(getThresholdRebuildJob).toHaveBeenCalledWith("usr_1", "trb_1"));
   });
 
-  it("does nothing when no job was queued, or the athlete isn't known", () => {
+  it("does nothing when no job was queued", () => {
     const queryClient = new QueryClient();
 
     followQueuedRebuild(queryClient, "usr_1", { threshold_rebuild: "not_needed", threshold_rebuild_job_id: null });
-    followQueuedRebuild(queryClient, undefined, { threshold_rebuild: "queued", threshold_rebuild_job_id: "trb_1" });
 
     expect(getThresholdRebuildJob).not.toHaveBeenCalled();
   });

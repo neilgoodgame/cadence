@@ -4,6 +4,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../../test/renderWithProviders";
 import { StreamFlagsCard } from "./StreamFlagsCard";
+import { followQueuedRebuild } from "./watchThresholdRebuild";
 import {
   cleanStream,
   detectStreamFlags,
@@ -25,6 +26,7 @@ import type {
 const NO_REBUILD: QueuedThresholdRebuild = { threshold_rebuild: "not_needed", threshold_rebuild_job_id: null };
 
 vi.mock("../../api/activities");
+vi.mock("./watchThresholdRebuild", () => ({ followQueuedRebuild: vi.fn() }));
 
 const PARAMS = {
   tolerance_bpm: 5,
@@ -124,7 +126,7 @@ describe("StreamFlagsCard", () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags());
     renderWithProviders(
-      <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
+      <StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
     );
 
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
@@ -137,7 +139,7 @@ describe("StreamFlagsCard", () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags({ kind: "cadence_lock", segments: [] }));
     renderWithProviders(
-      <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
+      <StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
     );
 
     await user.click(screen.getByRole("button", { name: "Cadence lock" }));
@@ -156,7 +158,7 @@ describe("StreamFlagsCard", () => {
       }),
     );
     renderWithProviders(
-      <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
+      <StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
     );
 
     await user.click(screen.getByRole("button", { name: "Cadence lock" }));
@@ -186,7 +188,7 @@ describe("StreamFlagsCard", () => {
         },
       }),
     );
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
 
     expect(screen.queryByRole("button", { name: "Contact loss" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
@@ -202,7 +204,7 @@ describe("StreamFlagsCard", () => {
   it("says when the HR vs power check was skipped", async () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags({ kind: "all", segments: [], skipped: ["hr_model"] }));
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
 
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
 
@@ -212,7 +214,7 @@ describe("StreamFlagsCard", () => {
   it("passes threshold overrides through to detection", async () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags({ kind: "cadence_lock", segments: [] }));
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
 
     await user.click(screen.getByRole("button", { name: "Cadence lock" }));
     await user.click(screen.getByRole("button", { name: "Thresholds" }));
@@ -230,7 +232,7 @@ describe("StreamFlagsCard", () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockClear();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags({ kind: "cadence_lock", segments: [] }));
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
 
     await user.click(screen.getByRole("button", { name: "Cadence lock" }));
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
@@ -252,7 +254,7 @@ describe("StreamFlagsCard", () => {
   it("says when the cadence lock check was skipped", async () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags({ kind: "all", segments: [], skipped: ["cadence_lock"] }));
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
 
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
 
@@ -260,7 +262,7 @@ describe("StreamFlagsCard", () => {
   });
 
   it("offers only spike and contact-loss checks for power", () => {
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="power" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="power" />);
 
     expect(screen.getByRole("button", { name: "Spikes" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cadence lock" })).not.toBeInTheDocument();
@@ -272,7 +274,7 @@ describe("StreamFlagsCard", () => {
     vi.mocked(detectStreamFlags).mockResolvedValue(flags());
     vi.mocked(patchStream).mockImplementation((_id, params) => fakePatch(params));
     renderWithProviders(
-      <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
+      <StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
     );
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await screen.findByText("t=100–105 (6s)");
@@ -297,6 +299,12 @@ describe("StreamFlagsCard", () => {
     });
     expect(await screen.findByText("Patched ✓")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    // Issue #652: the applied patch's queued rebuild is followed, for this athlete.
+    expect(followQueuedRebuild).toHaveBeenCalledWith(
+      expect.anything(),
+      "usr_1",
+      expect.objectContaining({ patch_id: "pat_1" }),
+    );
   });
 
   it("keeps showing Patched + Undo once the fix makes the segment stop being re-detected", async () => {
@@ -314,7 +322,7 @@ describe("StreamFlagsCard", () => {
       .mockResolvedValueOnce(flags({ segments: [] }));
     vi.mocked(patchStream).mockImplementation((_id, params) => fakePatch(params));
     renderWithProviders(
-      <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
+      <StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
     );
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await screen.findByText("t=100–105 (6s)");
@@ -336,7 +344,7 @@ describe("StreamFlagsCard", () => {
     vi.mocked(detectStreamFlags).mockResolvedValue(flags());
     vi.mocked(patchStream).mockImplementation((_id, params) => fakePatch(params));
     renderWithProviders(
-      <StreamFlagsCard activityId="act_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
+      <StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" referenceSourceId="src_reference" referenceLabel="Tickr" />,
     );
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await screen.findByText("t=100–105 (6s)");
@@ -359,6 +367,7 @@ describe("StreamFlagsCard", () => {
     renderWithProviders(
       <StreamFlagsCard
         activityId="act_1"
+        athleteId="usr_1"
         field="heartrate"
         referenceSourceId="src_reference"
         referenceLabel="Tickr"
@@ -377,7 +386,7 @@ describe("StreamFlagsCard", () => {
     vi.mocked(detectStreamFlags).mockResolvedValue(flags());
     vi.mocked(proposeStreamRepair).mockResolvedValue(proposal());
     renderWithProviders(
-      <StreamFlagsCard activityId="act_1" field="heartrate" onProposalChange={onProposalChange} />,
+      <StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" onProposalChange={onProposalChange} />,
     );
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
 
@@ -401,7 +410,7 @@ describe("StreamFlagsCard", () => {
     vi.mocked(detectStreamFlags).mockResolvedValue(flags());
     vi.mocked(proposeStreamRepair).mockResolvedValue(proposal());
     renderWithProviders(
-      <StreamFlagsCard activityId="act_1" field="heartrate" onProposalChange={onProposalChange} />,
+      <StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" onProposalChange={onProposalChange} />,
     );
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await user.click(await screen.findByRole("button", { name: "Propose fix" }));
@@ -429,7 +438,7 @@ describe("StreamFlagsCard", () => {
         segments: [{ ...proposal().segments[0], fallback: "no_power", anchors: { left: null, right: 134 } }],
       }),
     );
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await user.click(await screen.findByRole("button", { name: "Propose fix" }));
 
@@ -442,7 +451,7 @@ describe("StreamFlagsCard", () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags({ field: "power", kind: "spike" }));
     vi.mocked(proposeStreamRepair).mockResolvedValue(proposal({ field: "power" }));
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="power" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="power" />);
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await user.click(await screen.findByRole("button", { name: "Propose fix" }));
 
@@ -467,7 +476,7 @@ describe("StreamFlagsCard", () => {
         ...NO_REBUILD,
       });
     });
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await user.click(await screen.findByRole("button", { name: "Propose fix" }));
     await screen.findByText("Nothing has been changed yet.");
@@ -500,7 +509,7 @@ describe("StreamFlagsCard", () => {
         },
       }),
     );
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await user.click(await screen.findByRole("button", { name: "Propose fix" }));
     await screen.findByText("Nothing has been changed yet.");
@@ -515,7 +524,7 @@ describe("StreamFlagsCard", () => {
     const user = userEvent.setup();
     vi.spyOn(window, "confirm").mockReturnValue(true);
     serverPatches = [summary({ id: "pat_9", mode: "model", segments: [[300, 400]] })];
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
 
     expect(await screen.findByText("t=300–400 (101s)")).toBeInTheDocument();
     expect(screen.getByText("Repaired (power model) ✓")).toBeInTheDocument();
@@ -531,7 +540,7 @@ describe("StreamFlagsCard", () => {
       summary({ id: "pat_2", undone_at: "2026-12-06T09:00:00Z" }),
       summary({ id: "pat_3", field: "power", segments: [[10, 20]] }),
     ];
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
 
     await waitFor(() => expect(listStreamPatches).toHaveBeenCalledWith("act_1", "heartrate"));
     expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
@@ -553,7 +562,7 @@ describe("StreamFlagsCard", () => {
         ...NO_REBUILD,
       });
     });
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="heartrate" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="heartrate" />);
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await user.click(await screen.findByRole("button", { name: "Propose fix" }));
     await screen.findByText("Nothing has been changed yet.");
@@ -572,7 +581,7 @@ describe("StreamFlagsCard", () => {
     const user = userEvent.setup();
     vi.mocked(detectStreamFlags).mockResolvedValue(flags({ field: "power", kind: "spike" }));
     vi.mocked(proposeStreamRepair).mockResolvedValue(proposal({ field: "power" }));
-    renderWithProviders(<StreamFlagsCard activityId="act_1" field="power" />);
+    renderWithProviders(<StreamFlagsCard activityId="act_1" athleteId="usr_1" field="power" />);
     await user.click(screen.getByRole("button", { name: "Detect issues" }));
     await user.click(await screen.findByRole("button", { name: "Propose fix" }));
 
