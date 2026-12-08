@@ -1,6 +1,9 @@
 package com.cadence.api.uploads.batch;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
@@ -22,6 +25,8 @@ import com.cadence.api.webhooks.WebhookDelivery;
 import com.cadence.api.webhooks.WebhookDeliveryRepository;
 import com.cadence.api.webhooks.WebhookEvent;
 import com.cadence.api.webhooks.WebhookRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,6 +37,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * Issue #656: racing {@code maybeFinalize} calls must complete a batch exactly once. Before the
@@ -54,8 +60,12 @@ class UploadBatchFinalizerConcurrencyIntegrationTest extends IntegrationTest {
 	private UploadBatchRepository uploadBatchRepository;
 	@Autowired
 	private UploadRepository uploadRepository;
-	@Autowired
+	/** A spy, so the queue-failure test can make the real job INSERT's transaction fail. Spy
+	 * calls default to the real repository (findAll below reads through it untouched). */
+	@MockitoSpyBean
 	private ThresholdRebuildJobRepository rebuildJobRepository;
+	@PersistenceContext
+	private EntityManager entityManager;
 	@Autowired
 	private WebhookRepository webhookRepository;
 	@Autowired
@@ -178,6 +188,38 @@ class UploadBatchFinalizerConcurrencyIntegrationTest extends IntegrationTest {
 		// the first call's completedAt survives untouched (the claim writes it, nothing else does).
 		assertThat(settled.getCompletedAt()).isEqualTo(completedAt);
 		assertThat(rebuildJobsFor(fixture.athlete())).hasSize(1);
+		assertThat(deliveriesFor(hook)).hasSize(1);
+	}
+
+	/**
+	 * Issue #656 review: a failed job INSERT must not take the batch completion down with it.
+	 * Queued in the finalizer's own transaction, a save failure marks that transaction
+	 * rollback-only (or aborts it outright at the Postgres level): the finalizer's catch
+	 * swallows the error and the commit then silently loses the claim - the batch stays
+	 * PROCESSING forever. The queue therefore runs in a transaction of its own
+	 * (queueInOwnTransaction). This test fails the way a real insert failure fails - the
+	 * failing statement runs on the transaction's own connection via the shared EntityManager,
+	 * which resolves to whichever transaction is current when the repository call happens. A
+	 * plain thrown exception would not poison anything, and the test would pass against the
+	 * broken wiring.
+	 */
+	@Test
+	void aQueueFailureStillCompletesTheBatchAndFiresItsWebhook() {
+		Fixture fixture = settledMarkedBatch("finalize-queue-failure");
+		Webhook hook = subscribeToBatchCompleted(fixture);
+
+		doAnswer(invocation -> {
+			entityManager.createNativeQuery("select cadence_test_no_such_fn_656()").getSingleResult();
+			return invocation.callRealMethod();
+		}).when(rebuildJobRepository).save(any(ThresholdRebuildJob.class));
+
+		assertThatCode(() -> finalizer.maybeFinalize(fixture.batch().getId())).doesNotThrowAnyException();
+
+		UploadBatch settled = uploadBatchRepository.findById(fixture.batch().getId()).orElseThrow();
+		// The claim committed without the job: the batch completes, its webhook fires, and the
+		// aborted queue transaction leaves no half-written job behind.
+		assertThat(settled.getStatus()).isEqualTo(UploadBatchStatus.COMPLETED);
+		assertThat(rebuildJobsFor(fixture.athlete())).isEmpty();
 		assertThat(deliveriesFor(hook)).hasSize(1);
 	}
 }

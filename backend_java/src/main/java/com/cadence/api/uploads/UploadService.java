@@ -92,23 +92,40 @@ public class UploadService {
 
 		UploadBatch batch = createBatch(athlete, filename, onDuplicate, onOverlap);
 		List<Upload> children = new ArrayList<>();
-		for (UploadIngestService.StagedFile entry : entries) {
-			Upload upload = details == null
-					? ingestService.stageUpload(athlete, batch, entry, null, null, null, null, null)
-					: ingestService.stageUpload(athlete, batch, entry, details.weightBeforeKg(), details.weightAfterKg(),
-							details.fluidsMl(), details.shoe(), null);
-			children.add(upload);
-		}
-		for (Upload upload : children) {
-			if (upload.getStatus() == UploadStatus.QUEUED) {
-				jobLauncher.launch(upload.getId());
+		try {
+			for (UploadIngestService.StagedFile entry : entries) {
+				Upload upload = details == null
+						? ingestService.stageUpload(athlete, batch, entry, null, null, null, null, null)
+						: ingestService.stageUpload(athlete, batch, entry, details.weightBeforeKg(), details.weightAfterKg(),
+								details.fluidsMl(), details.shoe(), null);
+				children.add(upload);
 			}
 		}
+		catch (RuntimeException e) {
+			// Issue #656 review: a staging failure partway through a batch used to abandon every
+			// child staged before it - QUEUED rows that no job would ever process, so the batch
+			// sat PROCESSING with pending children forever (its finalize never ran either).
+			// Launch what was staged and settle the batch before rethrowing the request failure:
+			// the batch finishes around its missing tail instead of stalling. Mirrors the same
+			// guard in backend's services.create_batch_from_files.
+			launchQueued(children);
+			batchFinalizer.maybeFinalize(batch.getId());
+			throw e;
+		}
+		launchQueued(children);
 		// A batch whose files all settled at staging (e.g. every one a duplicate) launched
 		// no jobs, so no job completion will ever finalize it - settle it here. No-ops when
 		// jobs are still pending; harmless if the async jobs already finished and settled it.
 		batchFinalizer.maybeFinalize(batch.getId());
 		return uploadBatchRepository.findById(batch.getId()).orElse(batch);
+	}
+
+	private void launchQueued(List<Upload> children) {
+		for (Upload upload : children) {
+			if (upload.getStatus() == UploadStatus.QUEUED) {
+				jobLauncher.launch(upload.getId());
+			}
+		}
 	}
 
 	// Plain save (not @Transactional) - this is a self-invoked private call, so a Spring AOP

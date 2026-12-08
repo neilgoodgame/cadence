@@ -27,10 +27,11 @@ def process_upload(self: Any, upload_id: str) -> None:
     # services.create_batch_from_files), so the staging-time duplicate check cannot see a
     # same-file sibling yet - none of them has been ingested at that point. Re-run the check
     # here against processing state: a zip that repeats one of its own files still ingests it
-    # once (workers run sequentially, so the earlier copy's committed READY row is visible by
-    # the time this child starts; a parallel double-ingest stays possible, exactly as in
-    # backend_java, whose batch jobs do not dedup within a batch either). Batch children only:
-    # single uploads and whole-batch repeats keep the staging-time check.
+    # once. Batch children only: single uploads and whole-batch repeats keep the staging-time
+    # check. backend_java runs the same check at the head of its per-file job
+    # (ParseFileTasklet), with identical results - its jobs are strictly serialized, so there
+    # the check is deterministic where this one depends on the earlier copy's worker having
+    # committed first.
     if upload.batch_id and upload.batch.on_duplicate == "skip":
         existing = (
             Upload.objects.filter(athlete_id=upload.athlete_id, file_hash=upload.file_hash, status="ready")
@@ -165,7 +166,15 @@ def _maybe_finalize_batch(batch_id: str) -> None:
         # call that won the claim, so a racing finalize can't queue a second one.
         if batch.uploads.filter(overlap_action="marked").exists():
             try:
-                _queue_batch_rebuild(batch)
+                # PR #658 review: its own savepoint. A database error here (an IntegrityError or
+                # OperationalError inside queue_threshold_rebuild) aborts the Postgres
+                # transaction, and without a savepoint to unwind to, the exception being caught
+                # doesn't undo that - the next query (the serializer reading the children below)
+                # would fail on the aborted transaction and the whole finalize would roll back,
+                # leaving the batch processing with no later finalizer. The savepoint confines the
+                # damage to the job row, like backend_java's queueInOwnTransaction.
+                with transaction.atomic():
+                    _queue_batch_rebuild(batch)
             except Exception:
                 # The batch's uploads have all succeeded; a failed queue mustn't leave it
                 # processing. The batch still completes without its rebuild, logged - like the

@@ -77,12 +77,18 @@ public class UploadBatchFinalizer {
 		// one place it happens).
 		if (uploadRepository.existsByBatchIdAndOverlapAction(batchId, OverlapAction.MARKED)) {
 			// Issue #653: queued as a ThresholdRebuildJob rather than run here, where it held the
-			// finalizer's transaction open for as long as it ran. Issue #656 review: queued in
-			// this transaction (ThresholdRebuildJobService.queue, which starts the job after
-			// commit) instead of queueInOwnTransaction - a racing loser waiting on the claim's
-			// row lock must not starve the winner of the second connection REQUIRES_NEW would
-			// need, and a job committed with the claim cannot be orphaned by a rollback to
-			// re-queue itself later.
+			// finalizer's transaction open for as long as it ran. Issue #656 review (round 2):
+			// queue() in this transaction was tried first, to keep the racing loser's row-lock wait
+			// off a second pool connection - but a failed save in the caller's transaction marks it
+			// rollback-only, the catch swallows the error, and the commit then throws
+			// UnexpectedRollbackException, undoing the claim and (from afterJob) the failed
+			// upload's FAILED status: the batch stays PROCESSING forever, which is exactly the
+			// failure #653 moved this call into queueInOwnTransaction to prevent. Own transaction,
+			// own connection: a failure rolls back only the job row and the batch still completes
+			// (without its rebuild, logged). The pool concern is bounded in practice -
+			// UploadJobLauncher serializes job execution, so at most the staging sweep can race
+			// one job's afterJob here; and the savepoint alternative (PROPAGATION_NESTED) shares
+			// the Hibernate session, which savepoint rollback does not unwind.
 			try {
 				queueRebuild(batch);
 			}
@@ -105,7 +111,7 @@ public class UploadBatchFinalizer {
 		Activity activity = earliest.orElse(null);
 		Optional<LocalDate> fromDate = earliest.map(a -> dateOf(a.getStartDate()))
 				.or(() -> activityRepository.findEarliestStartDate(batch.getAthlete().getId()).map(UploadBatchFinalizer::dateOf));
-		fromDate.ifPresent(date -> rebuildJobService.queue(batch.getAthlete(), activity,
+		fromDate.ifPresent(date -> rebuildJobService.queueInOwnTransaction(batch.getAthlete(), activity,
 				EnumSet.allOf(ThresholdField.class), date));
 	}
 

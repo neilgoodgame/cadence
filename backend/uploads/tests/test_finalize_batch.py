@@ -13,6 +13,7 @@ inside the block, its Celery dispatch deferred to after the real-world commit.""
 from datetime import UTC, datetime
 from unittest.mock import patch
 
+from django.db import DEFAULT_DB_ALIAS, connections
 from django.test import TestCase
 
 from accounts.models import User
@@ -99,6 +100,34 @@ class FinalizeBatchClaimTests(TestCase):
         self.assertEqual(fire_event.call_count, 0)
         batch.refresh_from_db()
         self.assertEqual(batch.status, "processing")
+
+    def test_finalizing_still_completes_the_batch_when_queueing_breaks_the_transaction(self):
+        # PR #658 review: test_batch_finalize_still_completes_the_batch_when_queueing_fails
+        # (test_overlap_on_import.py) patches in a RuntimeError, which never breaks the
+        # transaction - a real queueing failure is a database error, and a database error
+        # aborts Postgres' transaction, so every later query fails until the block unwinds to
+        # a savepoint. Break it for real here (a failing statement on the same connection,
+        # standing in for the job INSERT). With _queue_batch_rebuild in its own nested atomic,
+        # the batch still completes and the webhook still fires; without the savepoint, the
+        # serializer's children read inside the block raises and the whole finalize - claim
+        # included - rolls back, leaving the batch processing.
+        batch = self._settled_marked_batch("txabort")
+
+        def aborting_queue(*args, **kwargs):
+            with connections[DEFAULT_DB_ALIAS].cursor() as cursor:
+                cursor.execute("SELECT cadence_test_no_such_fn_656()")
+
+        with (
+            patch("athletes.threshold_rebuild.queue_threshold_rebuild", side_effect=aborting_queue),
+            patch("uploads.tasks.fire_event") as fire_event,
+            self.assertLogs("uploads.tasks", level="ERROR"),
+        ):
+            _maybe_finalize_batch(str(batch.id))
+
+        self.assertEqual(self._jobs().count(), 0)
+        self.assertEqual(fire_event.call_count, 1)
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "completed")
 
     def test_unmarked_batch_completes_without_a_rebuild_but_still_fires(self):
         batch = self._settled_marked_batch("unmarked")

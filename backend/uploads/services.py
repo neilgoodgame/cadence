@@ -166,42 +166,62 @@ def create_batch_from_files(
     # UploadService.createBatchUpload already stages all children before launching any job.
     to_process: list[str] = []
 
-    for name, content in files:
-        file_hash = hashlib.sha256(content).hexdigest()
-        short_name = name.rsplit("/", 1)[-1]
-        existing = _existing_ready_upload(athlete_id, file_hash)
+    try:
+        for name, content in files:
+            file_hash = hashlib.sha256(content).hexdigest()
+            short_name = name.rsplit("/", 1)[-1]
+            existing = _existing_ready_upload(athlete_id, file_hash)
 
-        upload = Upload.objects.create(
-            athlete_id=athlete_id,
-            batch=batch,
-            filename=short_name,
-            file_hash=file_hash,
-            weight_before_kg=session.get("weight_before_kg"),
-            weight_after_kg=session.get("weight_after_kg"),
-            fluids_ml=session.get("fluids_ml"),
-            shoe_id=session.get("shoe_id"),
+            upload = Upload.objects.create(
+                athlete_id=athlete_id,
+                batch=batch,
+                filename=short_name,
+                file_hash=file_hash,
+                weight_before_kg=session.get("weight_before_kg"),
+                weight_after_kg=session.get("weight_after_kg"),
+                fluids_ml=session.get("fluids_ml"),
+                shoe_id=session.get("shoe_id"),
+            )
+
+            if existing and on_duplicate == "skip":
+                upload.status = "duplicate"
+                upload.activity_id = existing.activity_id
+                upload.completed_at = timezone.now()
+                upload.save(update_fields=["status", "activity", "completed_at"])
+                continue
+
+            if existing and on_duplicate == "replace" and existing.activity is not None:
+                existing.activity.delete()
+
+            upload.stored_path = default_storage.save(
+                f"uploads/{athlete_id}/{upload.id}_{short_name}", io.BytesIO(content)
+            )
+            upload.save(update_fields=["stored_path"])
+            to_process.append(upload.id)
+    except Exception:
+        # PR #658 review: the loop can die partway through a batch - the (name, content) stream
+        # reads zip entries lazily, so a BadZipFile/CRC error on entry N lands here, as can a
+        # storage.save failure. Without help, the children staged so far would sit queued with
+        # nobody left to dispatch them (the request is failing, so the normal sweep below never
+        # runs) and the batch would stay processing forever. Fail the staged children no task
+        # will ever pick up - they have no usable stored file - and let the finally block
+        # dispatch the healthy ones and give the batch its finalize. backend_java's
+        # UploadService.createBatchUpload has the same guard.
+        Upload.objects.filter(batch=batch, status="queued").exclude(id__in=to_process).update(
+            status="failed",
+            error_code="staging_failed",
+            error_message="The batch failed to stage completely.",
+            completed_at=timezone.now(),
         )
+        raise
+    finally:
+        for upload_id in to_process:
+            process_upload_task.delay(upload_id)
+        # A batch whose files all settled at staging (e.g. every one a duplicate) queued no
+        # tasks, so no task completion will ever finalize it. Use the shared finalizer so the
+        # upload_batch.completed webhook fires for this path too - including the failed-staging
+        # path above, where it is the only finalizer that ever sees the (short) batch.
+        _maybe_finalize_batch(batch.id)
 
-        if existing and on_duplicate == "skip":
-            upload.status = "duplicate"
-            upload.activity_id = existing.activity_id
-            upload.completed_at = timezone.now()
-            upload.save(update_fields=["status", "activity", "completed_at"])
-            continue
-
-        if existing and on_duplicate == "replace" and existing.activity is not None:
-            existing.activity.delete()
-
-        upload.stored_path = default_storage.save(f"uploads/{athlete_id}/{upload.id}_{short_name}", io.BytesIO(content))
-        upload.save(update_fields=["stored_path"])
-        to_process.append(upload.id)
-
-    for upload_id in to_process:
-        process_upload_task.delay(upload_id)
-
-    # A batch whose files all settled at staging (e.g. every one a duplicate) queued no
-    # tasks, so no task completion will ever finalize it. Use the shared finalizer so the
-    # upload_batch.completed webhook fires for this path too.
-    _maybe_finalize_batch(batch.id)
     batch.refresh_from_db()
     return batch
