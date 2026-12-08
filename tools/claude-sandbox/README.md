@@ -112,8 +112,8 @@ With `--write` (opt-in, per run):
   The token is never written into a URL or `.git/config`;
 - Claude is told it can push branches and open PRs when asked, and never to
   push to `main`;
-- when the run ends, `run.sh` removes the remote and credential helper from
-  the copy again. On the Mac that helper would use your own `gh` login, so a
+- when the run ends, `run.sh` removes every remote and every `credential.*`
+  setting from the copy, including any Claude added during the run. On the Mac that helper would use your own `gh` login, so a
   push from the copy would go out as you. Push from inside a `--write` run, or
   fetch the branch into the `PycharmProjects/claude/cadence` clone and push it
   from there.

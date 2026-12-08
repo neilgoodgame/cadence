@@ -152,7 +152,7 @@ if [[ "$WRITE" == 1 ]]; then
   SLUG="$(git -C "$REPO_ROOT" remote get-url origin \
     | sed -E 's#^(ssh://)?git@github\.com[:/]##; s#^https://github\.com/##; s#\.git$##')"
   [[ "$SLUG" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
-    || die "cannot work out the GitHub repo from the origin remote ($(git -C "$REPO_ROOT" remote get-url origin))"
+    || die "cannot work out the GitHub repo from the origin remote ($(git -C "$REPO_ROOT" remote get-url origin | sed -E 's#//[^@/]*@#//#'))"
   ORIGIN_URL="https://github.com/$SLUG.git"
   # Push rights of the TOKEN, not just the account: GitHub only offers
   # git-receive-pack to credentials that may push, so a read-only fine-grained
@@ -182,11 +182,19 @@ COPY_WIRED=0
 cleanup() {
   rm -f "$ENV_FILE" "$SETTINGS_FILE"
   # --write wired the copy to GitHub through `gh auth git-credential`. On the
-  # Mac that helper would use YOUR gh login, so a later push from the copy
-  # would go out as you, not as $SANDBOX_GH_USER: unwire it once the run ends.
+  # Mac that helper would use YOUR gh login (or keychain), so a later push from
+  # the copy would go out as you, not as $SANDBOX_GH_USER: unwire it once the
+  # run ends. Every remote and every credential.* setting goes, not just the
+  # ones run.sh added, since the agent may have added its own. A copy starts
+  # with no remotes, so nothing it needs is lost.
   if [[ "$COPY_WIRED" == 1 ]]; then
-    git -C "$COPY" remote remove origin 2>/dev/null || true
-    git -C "$COPY" config --unset-all credential.https://github.com.helper 2>/dev/null || true
+    local name
+    while IFS= read -r name; do
+      git -C "$COPY" remote remove "$name" 2>/dev/null || true
+    done < <(git -C "$COPY" remote 2>/dev/null)
+    while IFS= read -r name; do
+      git -C "$COPY" config --local --unset-all "$name" 2>/dev/null || true
+    done < <(git -C "$COPY" config --local --name-only --get-regexp '^credential\.' 2>/dev/null | sort -u)
   fi
 }
 trap cleanup EXIT
