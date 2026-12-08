@@ -156,7 +156,11 @@ public class ThresholdHistoryService {
 
 	/** Manual on-demand recompute (the dashboard's "this value is stale - refresh now" action) -
 	 * the same cheap current-window computation as the ingest hook, just athlete-triggered rather
-	 * than tied to a specific new activity. Returns whether the value actually changed.
+	 * than tied to a specific new activity. Returns whether the value actually changed. Like the
+	 * ingest hook, it doesn't look back before the window for #631 corroborators (see
+	 * ThresholdHistoryCalculator.currentWindowValue), so it can't lift an athlete stuck on a stale
+	 * or junk sanity reference unless a recent effort is corroborated inside the window.
+	 * Rebuilding the history does that.
 	 *
 	 * <p>Decay-enabled: append-only re-simulation from today (design doc 4.2's "refresh button"
 	 * row) - see ThresholdDecayRecomputeService.resimulateSuffix. */

@@ -33,7 +33,7 @@ populated rather than empty.
 from __future__ import annotations
 
 import math
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -123,6 +123,69 @@ def _within_sanity_band(candidate_value: float, reference_value: float | None, s
     if reference_value is None or reference_value == 0:
         return True
     return abs(candidate_value - reference_value) / reference_value <= sanity_pct / 100
+
+
+class SanityCorroboration:
+    """Issue #631: lets an upward sanity-band outlier through when other recent efforts agree with
+    it, so a stale or junk-low sanity reference can't lock a threshold field forever.
+
+    Without this, the band is checked against a reference that only moves when a candidate passes
+    the band. A low first value (an easy 5 km spin seeding FTP at 58 W) then rejects every real
+    effort more than sanity_pct above it, for the rest of the athlete's history. A single corrupt
+    spike still fails, because nothing else agrees with it. Several efforts at a similar level
+    are taken as evidence of a real change instead. The tracker can't tell independent efforts
+    from one faulty sensor read repeatedly (an undetected duplicate, a stuck or miscalibrated
+    meter), so a corroborated jump is never silent: candidate_statuses reports it as
+    "corroborated", where it can be reviewed and excluded (ExcludedThresholdCandidate).
+
+    Upward only: a run of low values is far more often dropouts or a missing power source than
+    real detraining, and a real drop is what decay and manual entries are for.
+
+    Feed it every activity with an implied value, in date order, rejected ones included. Call
+    corroborates_upward before add, so an activity never corroborates itself. Java twin:
+    SanityCorroboration."""
+
+    MIN_AGREEING = 2  # how many *other* efforts must agree
+
+    def __init__(self, window_days: int, sanity_pct: int):
+        self.window_days = window_days
+        self.sanity_pct = sanity_pct
+        self._recent: deque[tuple[date, float]] = deque()
+
+    def add(self, on: date, value: float) -> None:
+        self._recent.append((on, value))
+
+    def count(self, on: date, value: float) -> int:
+        """How many efforts already added, dated within the trailing window ending `on`, lie
+        within sanity_pct of `value`. The spread is measured relative to the lower of the two
+        values, so agreement is symmetric and a high candidate can't widen its own band (at 30%,
+        340 W and 260 W don't agree: 80 W is 31% of 260 W)."""
+        cutoff = on - timedelta(days=self.window_days)
+        while self._recent and self._recent[0][0] <= cutoff:
+            self._recent.popleft()
+        limit = self.sanity_pct / 100
+        return sum(1 for _, other in self._recent if abs(other - value) / min(other, value) <= limit)
+
+    def corroborates_upward(self, on: date, value: float, reference_value: float | None, lower_is_better: bool) -> bool:
+        """Whether `value` is an upward outlier relative to `reference_value` that enough recent
+        efforts agree with. False with no usable reference, since the band passes everything then."""
+        if reference_value is None or reference_value == 0:
+            return False
+        upward = value < reference_value if lower_is_better else value > reference_value
+        return upward and self.count(on, value) >= self.MIN_AGREEING
+
+
+def _seeded_corroboration(
+    settings: DecaySettings, candidates_by_day: dict[date, list[DecayCandidate]], before: date
+) -> SanityCorroboration:
+    """Issue #631: a tracker already fed every candidate dated before `before` - the lookback the
+    callers gather but the day loop never visits - so an early in-loop outlier can be corroborated
+    by them, as in threshold_history's own replays. Java twin: ThresholdDecay.seededCorroboration."""
+    corroboration = SanityCorroboration(settings.window_days, settings.sanity_pct)
+    for d in sorted(day for day in candidates_by_day if day < before):
+        for candidate in candidates_by_day[d]:
+            corroboration.add(d, candidate.implied_value)
+    return corroboration
 
 
 def decay_load_ratio(load_by_day: dict[date, float], anchor_date: date, as_of: date) -> float:
@@ -273,6 +336,7 @@ def _simulate_enabled(
     last_emitted_native = _round_native(field, _from_effort(field, v_effort)) if v_effort is not None else None
     steps: list[Step] = []
 
+    corroboration = _seeded_corroboration(settings, candidates_by_day, start)
     for d in _daterange(start, end):
         anchor_event: tuple[str, str | None, date] | None = None
         # Set when an already-recorded manual entry resets the anchor this day - its own ledger
@@ -301,10 +365,16 @@ def _simulate_enabled(
         else:
             ref_native = _round_native(field, _from_effort(field, v_effort)) if v_effort is not None else None
         for candidate in candidates_by_day.get(d, []):
+            # Issue #631: recorded before the verdict, rejected or not, so it can corroborate later ones.
+            corroborated = corroboration.corroborates_upward(
+                d, candidate.implied_value, ref_native, field == _PACE_FIELD
+            )
+            corroboration.add(d, candidate.implied_value)
             if (
                 not candidate.accepted
                 and ref_native is not None
                 and not _within_sanity_band(candidate.implied_value, ref_native, settings.sanity_pct)
+                and not corroborated
             ):
                 continue
             candidate_effort = _to_effort(field, candidate.implied_value)
@@ -385,6 +455,7 @@ def _simulate_disabled(
     steps: list[Step] = []
 
     loop_start = min(start, seed_anchor_date) if seed_anchor_date is not None else start
+    corroboration = _seeded_corroboration(settings, candidates_by_day, loop_start)
     for d in _daterange(loop_start, end):
         manual = manual_by_day.get(d)
         if manual is not None:
@@ -395,10 +466,16 @@ def _simulate_disabled(
         ref_effort = window[0][1] if window else None
         ref_native = _round_native(field, _from_effort(field, ref_effort)) if ref_effort is not None else None
         for candidate in candidates_by_day.get(d, []):
+            # Issue #631: recorded before the verdict, rejected or not, so it can corroborate later ones.
+            corroborated = corroboration.corroborates_upward(
+                d, candidate.implied_value, ref_native, field == _PACE_FIELD
+            )
+            corroboration.add(d, candidate.implied_value)
             if (
                 not candidate.accepted
                 and ref_native is not None
                 and not _within_sanity_band(candidate.implied_value, ref_native, settings.sanity_pct)
+                and not corroborated
             ):
                 continue
             candidate_effort = _to_effort(field, candidate.implied_value)

@@ -3556,3 +3556,119 @@ class AthleteDurabilityViewTests(TestCase):
         cell = next(c for c in body["durability"]["ride"]["cells"] if c["threshold"] == 1000 and c["window_s"] == 300)
         self.assertEqual(cell["power"], 240)
         self.assertEqual(cell["activity_name"], "Higher")
+
+
+class SanityCorroborationReplayTests(TestCase):
+    """Issue #631: corroborated upward outliers escape a junk-low sanity reference. Mirrors the
+    Java ThresholdHistoryCalculatorTest's #631 section."""
+
+    def setUp(self):
+        self.athlete = User.objects.create_user(email="threshold-631@example.cc", password="x", name="Athlete")
+
+    def _set(self, **fields):
+        for name, value in fields.items():
+            setattr(self.athlete, name, value)
+        self.athlete.save(update_fields=list(fields))
+
+    def _ride(self, sport, day, power, duration_seconds=1200):
+        start = datetime(day.year, day.month, day.day, 7, 0, tzinfo=UTC)
+        activity = Activity.objects.create(
+            athlete=self.athlete, sport=sport, name="Ride", start_date=start, moving_time=duration_seconds
+        )
+        Record.objects.bulk_create(
+            Record(activity=activity, t=t, ts=start + timedelta(seconds=t), power=power)
+            for t in range(duration_seconds)
+        )
+        return activity
+
+    def test_replay_escapes_a_junk_low_seed_once_efforts_corroborate(self):
+        junk = self._ride("bike", date(2026, 1, 1), 62)  # 59
+        self._ride("bike", date(2026, 3, 1), 200)  # 190, nothing agrees yet
+        self._ride("bike", date(2026, 3, 10), 210)  # 200, one agrees
+        third = self._ride("bike", date(2026, 3, 20), 220)  # 209, two agree
+        test = self._ride("bike", date(2026, 4, 1), 260)  # 247, in band of 209
+
+        entries = replay_full_history(self.athlete, "ftp")
+
+        self.assertEqual([e.activity_id for e in entries], [junk.id, third.id, test.id])
+        self.assertEqual(entries[1].value, 209)
+        self.assertEqual(entries[2].value, 247)
+
+    def test_replay_still_rejects_a_spike_only_one_other_effort_agrees_with(self):
+        # Default 112-day window, so nothing here depends on an earlier spike ageing out.
+        real = self._ride("bike", date(2026, 1, 1), 210)  # 200
+        self._ride("bike", date(2026, 1, 5), 420)
+        self._ride("bike", date(2026, 1, 7), 420)  # one agrees
+
+        entries = replay_full_history(self.athlete, "ftp")
+
+        self.assertEqual([e.activity_id for e in entries], [real.id])
+
+    def test_a_self_corroborated_spike_is_reported_as_corroborated(self):
+        # The known limit of corroboration: three readings from one faulty meter agree with each
+        # other just as well as three real efforts. It can't be told apart here, so it must stay
+        # visible: "corroborated", not "qualified", and so reviewable and excludable.
+        self._set(ftp=200)
+        first = self._ride("bike", date(2026, 1, 5), 420)  # 399
+        second = self._ride("bike", date(2026, 1, 7), 420)
+        third = self._ride("bike", date(2026, 1, 9), 420)
+
+        statuses = candidate_statuses(self.athlete, "ftp", date(2026, 1, 1), date(2026, 1, 31))
+
+        self.assertEqual(
+            [(s.activity_id, s.status) for s in statuses],
+            [(first.id, "rejected_sanity"), (second.id, "rejected_sanity"), (third.id, "corroborated")],
+        )
+        # It already counts, so it isn't also offered as a "rejected" suggestion to accept.
+        rejected = rejected_candidates(self.athlete, "ftp", as_of=date(2026, 1, 31))
+        self.assertEqual({c.activity_id for c in rejected}, {first.id, second.id})
+
+    def test_replay_never_corroborates_agreeing_lows_below_a_stale_reference(self):
+        self._set(threshold_window_days=10)
+        real = self._ride("run", date(2026, 1, 1), 250, duration_seconds=3600)
+        for day in (20, 21, 22):
+            self._ride("run", date(2026, 1, day), 100, duration_seconds=3600)
+
+        entries = replay_full_history(self.athlete, "critical_run_power")
+
+        self.assertEqual([e.activity_id for e in entries], [real.id])
+
+    def test_replay_from_counts_corroborators_from_before_the_scan_start(self):
+        self._set(threshold_window_days=10)
+        junk = self._ride("bike", date(2025, 12, 20), 62)  # 59
+        self._ride("bike", date(2026, 1, 5), 200)  # r1 190, before the scan start
+        self._ride("bike", date(2026, 1, 9), 210)  # r2 200
+        r3 = self._ride("bike", date(2026, 1, 14), 220)  # 209
+        t = self._ride("bike", date(2026, 1, 20), 253)  # 240
+
+        from_date = date(2026, 1, 18)
+        full = replay_full_history(self.athlete, "ftp")
+        self.assertEqual([e.activity_id for e in full], [junk.id, r3.id, t.id])
+
+        for source, value, on in ((junk, 59, date(2025, 12, 20)), (r3, 209, date(2026, 1, 14))):
+            ThresholdHistory.objects.create(
+                athlete=self.athlete,
+                field="ftp",
+                value_numeric=value,
+                source_activity=source,
+                effective_from=on,
+                current_from=on,
+                kind="measured",
+            )
+
+        from_entries = replay_from(self.athlete, "ftp", from_date)
+
+        self.assertEqual(from_entries, [e for e in full if e.current_from >= from_date])
+        self.assertEqual([e.activity_id for e in from_entries], [t.id])
+
+    def test_current_window_value_accepts_a_corroborated_upward_outlier(self):
+        self._set(ftp=74)
+        self._ride("bike", date(2026, 5, 1), 200)
+        self._ride("bike", date(2026, 5, 10), 210)
+        third = self._ride("bike", date(2026, 5, 20), 220)
+
+        candidate = current_window_value(self.athlete, "ftp", date(2026, 6, 1))
+
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate.activity_id, third.id)
+        self.assertEqual(candidate.implied_value, 209)
