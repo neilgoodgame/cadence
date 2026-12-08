@@ -7,7 +7,7 @@
 #   bash tools/claude-sandbox/run.sh <cmd...>    # one command, e.g. bash -c 'cd backend_java && ./gradlew integrationTest'
 #   bash tools/claude-sandbox/run.sh --write [--shell | <cmd...>]
 #                                                # as above, plus an origin remote and gh/git auth as
-#                                                # neil-goodgame-claude (token from $GITLAB_CLAUDE_PAT)
+#                                                # neil-goodgame-claude (token from $GITHUB_CLAUDE_PAT)
 #   bash tools/claude-sandbox/run.sh --list      # runs on disk, with commits/dirty files per run
 #   bash tools/claude-sandbox/run.sh --clean [run-id...]   # delete runs (all if none named)
 #   bash tools/claude-sandbox/run.sh --reset     # remove the sandbox containers and volumes
@@ -133,17 +133,17 @@ CLAUDE_VERSION="$(claude --version 2>/dev/null | awk '{print $1}')"
 CLAUDE_VERSION="${CLAUDE_VERSION:-latest}"
 
 # --- --write: GitHub access as SANDBOX_GH_USER. The token comes from the
-# host environment (GITLAB_CLAUDE_PAT by default, despite the name a GitHub
-# token; SANDBOX_GH_TOKEN overrides it). It is checked here, on the host,
+# host environment (GITHUB_CLAUDE_PAT, set by ~/.secrets; SANDBOX_GH_TOKEN
+# overrides it). It is checked here, on the host,
 # before anything starts: it must authenticate as SANDBOX_GH_USER and have
 # push access to the repo, so a token for the wrong account fails loudly
 # instead of pushing under your own name.
 GH_WRITE_TOKEN=""
 ORIGIN_URL=""
 if [[ "$WRITE" == 1 ]]; then
-  GH_WRITE_TOKEN="${SANDBOX_GH_TOKEN:-${GITLAB_CLAUDE_PAT:-}}"
+  GH_WRITE_TOKEN="${SANDBOX_GH_TOKEN:-${GITHUB_CLAUDE_PAT:-}}"
   [[ -n "$GH_WRITE_TOKEN" ]] \
-    || die "--write needs a GitHub token for $SANDBOX_GH_USER in GITLAB_CLAUDE_PAT (or SANDBOX_GH_TOKEN)"
+    || die "--write needs a GitHub token for $SANDBOX_GH_USER in GITHUB_CLAUDE_PAT (or SANDBOX_GH_TOKEN)"
   command -v gh >/dev/null || die "--write needs the gh CLI on the host to check the token"
   token_user="$(GH_TOKEN="$GH_WRITE_TOKEN" gh api user --jq .login 2>/dev/null)" \
     || die "the --write token was rejected by GitHub (expired or revoked?)"

@@ -99,8 +99,8 @@ branch back as described above.
 
 With `--write` (opt-in, per run):
 
-- the token comes from `GITLAB_CLAUDE_PAT` in your shell environment (a GitHub
-  token despite the name; `SANDBOX_GH_TOKEN` overrides it). Before anything
+- the token comes from `GITHUB_CLAUDE_PAT` in your shell environment (set by
+  `~/.secrets`; `SANDBOX_GH_TOKEN` overrides it). Before anything
   starts, `run.sh` checks on the host that the token authenticates as
   `neil-goodgame-claude` and that the token itself can push to the repo (not
   just the account), and stops if not, so nothing can be pushed under your own
