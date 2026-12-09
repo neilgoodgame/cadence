@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { extent, max } from "d3-array";
 import { scaleLinear } from "d3-scale";
@@ -144,6 +145,29 @@ export function StreamChart({
             {m.label}
           </button>
         ))}
+        {/* Issue #671. The editor's way in, and the only thing this chart says about data
+            quality: the read-only chart never runs detection, so it has no "N issues found" to
+            advertise. Cadence has no repair path of its own, so the Cadence tab opens the
+            heart-rate editor, where the 2 x cadence guide is drawn and where a cadence lock gets
+            repaired. */}
+        <Link
+          to={`/activities/${activity.id}/edit/${metric === "power" ? "power" : "heartrate"}`}
+          title="Open the stream editor"
+          style={{
+            marginLeft: "auto",
+            alignSelf: "flex-start",
+            border: "1px solid var(--line)",
+            borderRadius: 8,
+            padding: "6px 12px",
+            fontSize: 13,
+            fontWeight: 600,
+            textDecoration: "none",
+            background: "transparent",
+            color: "var(--ink)",
+          }}
+        >
+          Edit data
+        </Link>
       </div>
 
       <svg

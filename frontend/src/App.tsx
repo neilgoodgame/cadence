@@ -5,6 +5,7 @@ import { RequireAuth } from "./auth/RequireAuth";
 import { AppShell } from "./layout/AppShell";
 import { ActivitiesScreen } from "./screens/ActivitiesScreen";
 import { ActivityAnalysisScreen } from "./screens/ActivityAnalysisScreen";
+import { StreamEditorScreen } from "./screens/activity-analysis/editor/StreamEditorScreen";
 import { AdminScreen } from "./screens/AdminScreen";
 import { BestEffortsScreen } from "./screens/BestEffortsScreen";
 import { CalendarScreen } from "./screens/CalendarScreen";
@@ -40,6 +41,10 @@ export function App() {
                 <Route path="/" element={<DashboardScreen />} />
                 <Route path="/activities" element={<ActivitiesScreen />} />
                 <Route path="/activities/:id" element={<ActivityAnalysisScreen />} />
+                {/* Issue #671's stream editor. StreamEditorScreen guards an unknown :field itself
+                    (it refuses rather than redirecting, since no other field is editable) - same
+                    guard placement as the two :field routes below. */}
+                <Route path="/activities/:id/edit/:field" element={<StreamEditorScreen />} />
                 <Route path="/admin" element={<AdminScreen />} />
                 <Route path="/best-efforts" element={<BestEffortsScreen />} />
                 <Route path="/calendar" element={<CalendarScreen />} />

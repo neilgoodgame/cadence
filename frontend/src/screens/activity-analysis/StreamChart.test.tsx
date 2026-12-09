@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../../test/renderWithProviders";
 import { StreamChart } from "./StreamChart";
 import { getStreams } from "../../api/activities";
@@ -50,5 +51,25 @@ describe("StreamChart", () => {
     await screen.findByRole("img", { name: "Activity stream chart" });
     expect(screen.queryByTestId("flagged-range")).not.toBeInTheDocument();
     expect(screen.queryByTestId("proposed-fill")).not.toBeInTheDocument();
+  });
+
+  it("links Edit data to the editor for the stream on screen", async () => {
+    const user = userEvent.setup();
+    mockStreams();
+    renderWithProviders(<StreamChart activity={{ ...ACTIVITY, avg_power: 250 }} />);
+
+    await screen.findByRole("img", { name: "Activity stream chart" });
+    // Power is on screen, and power is what the editor would repair.
+    expect(screen.getByRole("link", { name: "Edit data" })).toHaveAttribute(
+      "href",
+      "/activities/act_1/edit/power",
+    );
+
+    // Cadence has no repair path, so its editor is the heart-rate one the guide draws on.
+    await user.click(screen.getByRole("button", { name: "Cadence" }));
+    expect(screen.getByRole("link", { name: "Edit data" })).toHaveAttribute(
+      "href",
+      "/activities/act_1/edit/heartrate",
+    );
   });
 });
