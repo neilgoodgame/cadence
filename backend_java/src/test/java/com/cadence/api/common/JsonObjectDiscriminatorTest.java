@@ -9,12 +9,13 @@ import com.cadence.api.uploads.UploadStatus;
 import com.cadence.api.uploads.dto.UploadBatchCounts;
 import com.cadence.api.uploads.dto.UploadBatchResponse;
 import com.cadence.api.uploads.dto.UploadResponse;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * UploadResponse, UploadBatchResponse, CursorPage, and StreamsResponse each had a bare
@@ -26,8 +27,10 @@ import org.junit.jupiter.api.Test;
  */
 class JsonObjectDiscriminatorTest {
 
-	private final ObjectMapper mapper =
-			new ObjectMapper().findAndRegisterModules().setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
+	private final ObjectMapper mapper = JsonMapper.builder()
+			.findAndAddModules()
+			.propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE)
+			.build();
 
 	@Test
 	void uploadResponseIncludesObjectDiscriminator() throws Exception {

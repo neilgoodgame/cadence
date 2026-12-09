@@ -2,8 +2,6 @@ package com.cadence.api.activities.calc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,6 +16,9 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Issue #636 (part 1): runs each detector over the shared JSON fixtures - stream-flag-fixtures/ is
@@ -30,7 +31,7 @@ class StreamFlagFixturesTest {
 
 	private static final Path FIXTURES = Path.of("src/test/resources/stream-flag-fixtures");
 	private static final Path PYTHON_FIXTURES = Path.of("../backend/activities/tests/fixtures/stream_flags");
-	private static final ObjectMapper MAPPER = new ObjectMapper();
+	private static final ObjectMapper MAPPER = JsonMapper.builder().build();
 
 	static Stream<Path> fixtures() throws IOException {
 		try (Stream<Path> files = Files.list(FIXTURES)) {
@@ -64,7 +65,7 @@ class StreamFlagFixturesTest {
 		Map<Integer, Integer> cadence = series(s.get("cadence"));
 		Map<Integer, Integer> power = series(s.get("power"));
 		List<Map<String, Object>> out = new ArrayList<>();
-		switch (fixture.get("detector").asText()) {
+		switch (fixture.get("detector").asString()) {
 			case "cadence_lock" -> {
 				for (CadenceLockDetector.LockRun r : CadenceLockDetector.detectCadenceLock(hr, cadence)) {
 					Map<String, Object> segment = segment(r.startT(), r.endT());
@@ -90,7 +91,7 @@ class StreamFlagFixturesTest {
 				}
 			}
 			case "spike" -> {
-				String field = fixture.get("field").asText();
+				String field = fixture.get("field").asString();
 				Map<Integer, Integer> primary = field.equals("heartrate") ? hr : power;
 				Map<Integer, Integer> gracePower = field.equals("heartrate") && !power.isEmpty() ? power : null;
 				JsonNode threshold = fixture.get("threshold_power");
@@ -116,7 +117,7 @@ class StreamFlagFixturesTest {
 		List<Map<String, Object>> expected = MAPPER.convertValue(fixture.get("expected"),
 				MAPPER.getTypeFactory().constructCollectionType(List.class, Map.class));
 
-		assertThat(run(fixture)).as(fixture.get("description").asText()).isEqualTo(expected);
+		assertThat(run(fixture)).as(fixture.get("description").asString()).isEqualTo(expected);
 	}
 
 	@ParameterizedTest(name = "{0}")

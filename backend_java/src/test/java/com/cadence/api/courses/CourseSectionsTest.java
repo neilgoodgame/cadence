@@ -3,9 +3,6 @@ package com.cadence.api.courses;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +11,10 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.PropertyNamingStrategies;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Golden-fixture parity with the Python backend's courses/sections.py: section-fixtures/ is a
@@ -25,7 +26,7 @@ class CourseSectionsTest {
 
 	private static final Path FIXTURES = Path.of("src/test/resources/section-fixtures");
 	private static final Path PYTHON_FIXTURES = Path.of("../backend/courses/fixtures/sections");
-	private static final ObjectMapper MAPPER = new ObjectMapper();
+	private static final ObjectMapper MAPPER = JsonMapper.builder().build();
 
 	private record Profile(List<Double> distancesKm, List<Double> elevationsM) {}
 
@@ -40,7 +41,7 @@ class CourseSectionsTest {
 
 	private static CourseSections.Settings settings(JsonNode s) {
 		return new CourseSections.Settings(
-				s.get("algorithm").asText(), s.get("flat_max_pct").asDouble(), s.get("steep_min_pct").asDouble(),
+				s.get("algorithm").asString(), s.get("flat_max_pct").asDouble(), s.get("steep_min_pct").asDouble(),
 				s.get("fit_tolerance_m").asDouble(), s.get("min_section_m").asDouble(), s.get("keep_min_rise_m").asDouble(),
 				s.get("spike_window_m").asDouble(), s.get("smoothing_window_m").asDouble(), s.get("resample_step_m").asDouble());
 	}
@@ -50,17 +51,17 @@ class CourseSectionsTest {
 		JsonNode cases = MAPPER.readTree(FIXTURES.resolve("expected.json").toFile()).get("cases");
 		assertThat(cases.size()).isGreaterThanOrEqualTo(10);
 		for (JsonNode c : cases) {
-			String where = c.get("profile").asText() + " " + c.get("settings");
-			Profile p = profile(c.get("profile").asText());
+			String where = c.get("profile").asString() + " " + c.get("settings");
+			Profile p = profile(c.get("profile").asString());
 			CourseSections.Result result = CourseSections.detect(p.distancesKm(), p.elevationsM(), settings(c.get("settings")));
-			assertThat(result.elevationQuality()).as(where).isEqualTo(c.get("elevation_quality").asText());
+			assertThat(result.elevationQuality()).as(where).isEqualTo(c.get("elevation_quality").asString());
 			JsonNode expected = c.get("sections");
 			assertThat(result.sections()).as(where).hasSize(expected.size());
 			for (int k = 0; k < expected.size(); k++) {
 				JsonNode e = expected.get(k);
 				CourseSections.Section s = result.sections().get(k);
 				String at = where + " section " + k;
-				assertThat(s.type()).as(at).isEqualTo(e.get("type").asText());
+				assertThat(s.type()).as(at).isEqualTo(e.get("type").asString());
 				assertThat(s.startKm()).as(at).isEqualTo(e.get("start_km").asDouble());
 				assertThat(s.endKm()).as(at).isEqualTo(e.get("end_km").asDouble());
 				assertThat(s.lengthM()).as(at).isEqualTo(e.get("length_m").asInt());
@@ -77,8 +78,8 @@ class CourseSectionsTest {
 		JsonNode profiles = MAPPER.readTree(FIXTURES.resolve("expected.json").toFile()).get("profiles");
 		assertThat(profiles.size()).isGreaterThanOrEqualTo(5);
 		for (JsonNode c : profiles) {
-			String where = c.get("profile").asText() + " " + c.get("settings");
-			Profile p = profile(c.get("profile").asText());
+			String where = c.get("profile").asString() + " " + c.get("settings");
+			Profile p = profile(c.get("profile").asString());
 			List<Double> series = CourseSections.buildElevationSeries(p.distancesKm(), p.elevationsM()).series();
 			List<double[]> points = CourseSections.profileFromSeries(series, settings(c.get("settings")));
 			JsonNode expected = c.get("points");
@@ -114,7 +115,7 @@ class CourseSectionsTest {
 
 	@Test
 	void steepestFieldSerializesWithTheContractName() throws IOException {
-		ObjectMapper snake = new ObjectMapper().setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
+		ObjectMapper snake = JsonMapper.builder().propertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE).build();
 		String json = snake.writeValueAsString(new CourseSections.Section("climb", 1.0, 2.0, 1000, 20, 0, 2.0, 3.1));
 		assertThat(json).contains("\"steepest_100m_pct\":3.1").contains("\"avg_grade_pct\":2.0").contains("\"start_km\":1.0");
 	}
