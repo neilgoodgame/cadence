@@ -12,8 +12,8 @@
 #                             the bare 7-char commit sha (deploy-backend.sh bakes the raw
 #                             GIT_SHA; only the image TAG gets the "sha-" prefix), so pass
 #                             the same value: EXPECT_BUILD=$(git rev-parse --short=7 HEAD)
-#   SMOKE_TOKEN=...           adds one authenticated GET /v1/activities (the token is
-#                             sent but never echoed; don't set it via shared shells).
+#   SMOKE_TOKEN=...           adds one authenticated GET /v1/activities (the token travels
+#                             to curl via stdin, never in argv or output).
 #
 # Exit code is 0 only if every check passed.
 set -eu
@@ -98,14 +98,21 @@ else
 fi
 
 # 7. Optional, with a token: the full read path (auth -> DB -> Jackson 3 snake_case JSON).
+#    The marker is the paging KEYS, not any underscore: values (file names, cursors) can
+#    contain underscores even after the keys go camelCase, so a stray "_" in a value must
+#    not count as a pass. CursorPage always emits its paging fields, so require "has_more":
+#    and reject "hasMore":. The token reaches curl through stdin so it is never visible in
+#    process arguments (ps -ef on a shared runner).
 if [ -n "${SMOKE_TOKEN:-}" ]; then
-	req authed -H "Authorization: Bearer $SMOKE_TOKEN" "$BASE/v1/activities"
+	printf 'Authorization: Bearer %s\n' "$SMOKE_TOKEN" | \
+		curl -sS -o "$TMP/body" -w '%{http_code}' --max-time 20 -H @- "$BASE/v1/activities" > "$TMP/status" 2>/dev/null || true
+	STATUS=$(cat "$TMP/status")
 	if [ "$STATUS" != "200" ]; then
 		fail "authenticated GET /v1/activities returned $STATUS, expected 200 (token may be expired)"
-	elif grep -q '"data":\[{' "$TMP/body" && ! grep -q '_[a-z]' "$TMP/body"; then
-		fail "authenticated activities response is non-empty but has no snake_case keys - serializer config changed"
+	elif grep -q '"hasMore"' "$TMP/body" || ! grep -q '"has_more":' "$TMP/body"; then
+		fail "paging keys are not snake_case - Jackson 3 lost the PropertyNamingStrategies.SNAKE_CASE config"
 	else
-		pass "authenticated read path works (200; empty data counts as a pass)"
+		pass "authenticated read path works and paging keys are snake_case"
 	fi
 fi
 
