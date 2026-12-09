@@ -2,18 +2,18 @@ package com.cadence.api.athletes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Golden-fixture parity with the Python backend's athletes/threshold_decay.py:
@@ -25,14 +25,14 @@ class ThresholdDecayParityTest {
 
 	private static final Path FIXTURES = Path.of("src/test/resources/threshold-decay-fixtures");
 	private static final Path PYTHON_FIXTURES = Path.of("../backend/athletes/fixtures/decay");
-	private static final ObjectMapper MAPPER = new ObjectMapper();
+	private static final ObjectMapper MAPPER = JsonMapper.builder().build();
 
 	private static LocalDate date(JsonNode node) {
-		return node == null || node.isNull() ? null : LocalDate.parse(node.asText());
+		return node == null || node.isNull() ? null : LocalDate.parse(node.asString());
 	}
 
 	private static String text(JsonNode node) {
-		return node == null || node.isNull() ? null : node.asText();
+		return node == null || node.isNull() ? null : node.asString();
 	}
 
 	private static ThresholdDecay.DecaySettings settings(JsonNode s) {
@@ -60,9 +60,7 @@ class ThresholdDecayParityTest {
 
 	private static Map<LocalDate, Double> loadByDay(JsonNode obj) {
 		Map<LocalDate, Double> out = new HashMap<>();
-		Iterator<Map.Entry<String, JsonNode>> fields = obj.fields();
-		while (fields.hasNext()) {
-			Map.Entry<String, JsonNode> entry = fields.next();
+		for (Map.Entry<String, JsonNode> entry : obj.properties()) {
 			out.put(LocalDate.parse(entry.getKey()), entry.getValue().asDouble());
 		}
 		return out;
@@ -73,8 +71,8 @@ class ThresholdDecayParityTest {
 		JsonNode cases = MAPPER.readTree(FIXTURES.resolve("expected.json").toFile()).get("cases");
 		assertThat(cases.size()).isGreaterThanOrEqualTo(10);
 		for (JsonNode c : cases) {
-			String name = c.get("name").asText();
-			ThresholdField field = ThresholdField.fromWireValue(c.get("field").asText());
+			String name = c.get("name").asString();
+			ThresholdField field = ThresholdField.fromWireValue(c.get("field").asString());
 			ThresholdDecay.DecaySettings settings = settings(c.get("settings"));
 			JsonNode seedValueNode = c.get("seed_anchor_value");
 			Double seedAnchorValue = seedValueNode == null || seedValueNode.isNull() ? null : seedValueNode.asDouble();
@@ -93,7 +91,7 @@ class ThresholdDecayParityTest {
 				ThresholdDecay.Step s = steps.get(i);
 				String at = name + " step " + i;
 				assertThat(s.value()).as(at).isEqualTo(e.get("value").asDouble());
-				assertThat(s.kind()).as(at).isEqualTo(e.get("kind").asText());
+				assertThat(s.kind()).as(at).isEqualTo(e.get("kind").asString());
 				assertThat(s.activityId()).as(at).isEqualTo(text(e.get("activity_id")));
 				assertThat(s.effectiveFrom()).as(at).isEqualTo(date(e.get("effective_from")));
 				assertThat(s.currentFrom()).as(at).isEqualTo(date(e.get("current_from")));
