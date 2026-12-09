@@ -102,9 +102,12 @@ def create_activity_batch_upload(request: Request, athlete_id: str) -> tuple[Upl
     if not archive:
         raise ValidationError({"file": "This field is required."})
 
+    # Issue #665: only 'skip' exists - replace was undefined in openapi.yaml, unimplemented
+    # in backend_java, and destructive in this one, so the param is pinned to skip. The
+    # UploadBatch.on_duplicate choices keep 'replace' so pre-existing batch rows still read.
     on_duplicate = request.data.get("on_duplicate", "skip")
-    if on_duplicate not in ("skip", "replace"):
-        raise ValidationError({"on_duplicate": "Must be 'skip' or 'replace'."})
+    if on_duplicate != "skip":
+        raise ValidationError({"on_duplicate": "Only 'skip' is supported."})
 
     on_overlap = request.data.get("on_overlap")
     if on_overlap is not None and on_overlap not in ("off", "flag", "mark", "merge"):
@@ -158,6 +161,11 @@ def create_batch_from_files(
     batch only - None (no per-request value at all; Garmin sync's scheduled calls have no request
     to carry one) falls back to that default, resolved once here so it's never None past this
     point - see activities.overlap_detection."""
+    # Issue #665: defense in depth - the batch view rejects non-skip before this is ever
+    # called with it; this keeps direct callers on the same rule. See UploadService's
+    # createBatchUpload for the identical guard in backend_java.
+    if on_duplicate != "skip":
+        raise ValidationError({"on_duplicate": "Only 'skip' is supported."})
     if on_overlap is None:
         from accounts.models import User
 
@@ -198,15 +206,14 @@ def create_batch_from_files(
                 shoe_id=session.get("shoe_id"),
             )
 
-            if existing and on_duplicate == "skip":
+            # Every repeat of a known file settles as duplicate: the only other mode was
+            # rejected at the request boundary (issue #665).
+            if existing:
                 upload.status = "duplicate"
                 upload.activity_id = existing.activity_id
                 upload.completed_at = timezone.now()
                 upload.save(update_fields=["status", "activity", "completed_at"])
                 continue
-
-            if existing and on_duplicate == "replace" and existing.activity is not None:
-                existing.activity.delete()
 
             upload.stored_path = default_storage.save(
                 f"uploads/{athlete_id}/{upload.id}_{short_name}", io.BytesIO(content)
