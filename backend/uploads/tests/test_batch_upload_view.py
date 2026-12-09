@@ -3,6 +3,8 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import DatabaseError
+from django.db.models import QuerySet
 from django.test import TestCase
 
 from accounts.models import User
@@ -275,3 +277,39 @@ class PartialStagingFailureTests(TestCase):
         self.assertEqual(len(dispatched), 1)  # cleanup attempted its dispatch, then died
         batch = UploadBatch.objects.get(filename="half2.zip")
         self.assertEqual(batch.status, "processing")  # abandoned cleanup, by design
+
+    def test_a_failing_mark_failed_update_does_not_hide_the_staging_failure(self):
+        # Issue #661: the cleanup's mark-failed update ran unguarded, before the guarded
+        # dispatch - a database dead enough to fail staging can fail this too, and its
+        # DatabaseError would be what the caller sees instead of the BadZipFile. The new
+        # guard is also separate from the dispatch's, not shared: the plausible-real case
+        # for this test is staging having died in storage with a healthy database behind
+        # it, so after logging the update failure the cleanup must still dispatch the
+        # healthy child (eager Celery runs it here) and sweep the batch to completion.
+        def files_with_corrupt_tail():
+            yield "a.tcx", build_tcx(self.start, duration_s=20, power=150)
+            raise zipfile.BadZipFile("Corrupt zip file: bad CRC")
+
+        real_update = QuerySet.update
+
+        def dying_update(qs, **kwargs):
+            # Scoped to the cleanup's mark-failed update: the finalizer claims its batch
+            # with its own QuerySet.update (tasks._maybe_finalize_batch), so an
+            # unscoped patch would fail the sweep's finalize too and hide the fact that
+            # the healthy child settled.
+            if kwargs.get("error_code") == "staging_failed":
+                raise DatabaseError("db down")
+            return real_update(qs, **kwargs)
+
+        with (
+            patch.object(QuerySet, "update", autospec=True, side_effect=dying_update),
+            self.assertLogs("uploads.services", level="ERROR"),
+        ):
+            with self.assertRaises(zipfile.BadZipFile):
+                create_batch_from_files(self.athlete.pk, "half3.zip", "skip", files_with_corrupt_tail())
+
+        batch = UploadBatch.objects.get(filename="half3.zip")
+        self.assertEqual(batch.status, "completed")  # dispatch + sweep still ran
+        upload = Upload.objects.get(batch=batch, filename="a.tcx")
+        self.assertEqual(upload.status, "ready")  # dispatched despite the failed update
+        self.assertEqual(Activity.objects.filter(athlete=self.athlete).count(), 1)

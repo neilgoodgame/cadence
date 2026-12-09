@@ -220,17 +220,25 @@ def create_batch_from_files(
         # nobody left to dispatch them (the request is failing, so the normal dispatch below
         # never runs) and the batch would stay processing forever. Fail the staged children no
         # task will ever pick up - they have no usable stored file - then dispatch the healthy
-        # ones and finalize. The cleanup is guarded (round-3 review): a cleanup failure - a
-        # dead broker or database, most likely, since staging just failed - is logged on its
-        # own, never allowed to replace the staging error as the reported cause. A batch whose
-        # cleanup dies mid-way can indeed stall; that is accepted, the alternative is a wrong
-        # reported cause. backend_java's UploadService.createBatchUpload does the same.
-        Upload.objects.filter(batch=batch, status="queued").exclude(id__in=to_process).update(
-            status="failed",
-            error_code="staging_failed",
-            error_message="The batch failed to stage completely.",
-            completed_at=timezone.now(),
-        )
+        # ones and finalize. Each cleanup step has its own guard (round-3 review, issue #661):
+        # a cleanup failure - a dead broker or database, most likely, since staging just
+        # failed - is logged on its own, never allowed to replace the staging error as the
+        # reported cause. The guards are separate so a failed mark-failed update does not skip
+        # the dispatch: when storage broke staging the database is usually fine, and the
+        # healthy children must still reach the workers even though their stale queued
+        # siblings are left behind. A batch whose cleanup fails can stall; that is accepted,
+        # the alternative is a wrong reported cause. backend_java's
+        # UploadService.createBatchUpload guards its dispatch-and-settle the same way; it has
+        # no mark-failed step.
+        try:
+            Upload.objects.filter(batch=batch, status="queued").exclude(id__in=to_process).update(
+                status="failed",
+                error_code="staging_failed",
+                error_message="The batch failed to stage completely.",
+                completed_at=timezone.now(),
+            )
+        except Exception:
+            logger.exception("Could not mark staged children failed for batch %s", batch.id)
         try:
             _dispatch_and_sweep(batch, to_process)
         except Exception:
