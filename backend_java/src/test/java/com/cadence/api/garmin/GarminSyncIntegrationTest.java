@@ -37,7 +37,12 @@ import org.springframework.test.web.servlet.MvcResult;
 
 /**
  * Runs the real sync (and the real batch upload pipeline behind it) against a stub of Garmin's
- * Personal API: three activities backed by two real FIT fixtures.
+ * Personal API: three activities backed by two real FIT fixtures. 102 and 103 deliberately share
+ * one fixture's bytes, so the batch exercises the pipeline's within-batch duplicate handling:
+ * the second of those two to be processed settles as DUPLICATE of the first at job start
+ * (ParseFileTasklet, issue #656 review parity fix), giving two READY uploads + one DUPLICATE
+ * rather than three ingests. backend's garmin/sync.py documents the same intent ("the batch
+ * pipeline's duplicate handling make re-fetching the rest harmless").
  */
 @AutoConfigureMockMvc
 class GarminSyncIntegrationTest extends IntegrationTest {
@@ -211,11 +216,14 @@ class GarminSyncIntegrationTest extends IntegrationTest {
 	void importsThroughTheRealPipelineAndASecondSyncSkipsEverythingAsDuplicates() throws Exception {
 		User athlete = connectedAthlete("garmin-sync-happy@example.cc", GOOD_KEY);
 
+		// 102 and 103 share one FIT's bytes; the second of them to run settles as that file's
+		// DUPLICATE upload (pointing at the activity the first one ingested) instead of a third
+		// ingest - 2 ready + 1 duplicate, as backend's process_upload dedup does.
 		String first = syncAndAwait(athlete);
 		mockMvc.perform(get("/v1/uploads/batches/" + first).header("Authorization", bearer(athlete)))
 				.andExpect(jsonPath("$.counts.total").value(3))
-				.andExpect(jsonPath("$.counts.ready").value(3))
-				.andExpect(jsonPath("$.counts.duplicate").value(0));
+				.andExpect(jsonPath("$.counts.ready").value(2))
+				.andExpect(jsonPath("$.counts.duplicate").value(1));
 		assertThat(connectionRepository.findByOwnerId(athlete.getId()).orElseThrow().getLastSyncedAt()).isNotNull();
 
 		// Every id is now known, so nothing is downloaded or imported - not even as duplicates.
@@ -274,13 +282,20 @@ class GarminSyncIntegrationTest extends IntegrationTest {
 				.andExpect(jsonPath("$.data", hasSize(1)))
 				.andExpect(jsonPath("$.data[0].found").value(3))
 				.andExpect(jsonPath("$.data[0].error").value(nullValue()))
-				.andExpect(jsonPath("$.data[0].batch.counts.ready").value(3))
+				.andExpect(jsonPath("$.data[0].batch.counts.ready").value(2))
 				.andExpect(jsonPath("$.data[0].activities", hasSize(3)))
-				// Oldest first, each resolved to its imported Cadence activity.
+				// Oldest first, each resolved to its imported Cadence activity. The marathon
+				// fixture arrives twice (102 then 103); the later one dedupes at job start to
+				// the activity 102's upload ingested (see the class comment).
 				.andExpect(jsonPath("$.data[0].activities[0].garmin_activity_id").value(101))
 				.andExpect(jsonPath("$.data[0].activities[0].upload_status").value("ready"))
 				.andExpect(jsonPath("$.data[0].activities[0].activity_id").value(notNullValue()))
-				.andExpect(jsonPath("$.data[0].activities[0].sport").value(notNullValue()));
+				.andExpect(jsonPath("$.data[0].activities[0].sport").value(notNullValue()))
+				.andExpect(jsonPath("$.data[0].activities[1].garmin_activity_id").value(102))
+				.andExpect(jsonPath("$.data[0].activities[1].upload_status").value("ready"))
+				.andExpect(jsonPath("$.data[0].activities[2].garmin_activity_id").value(103))
+				.andExpect(jsonPath("$.data[0].activities[2].upload_status").value("duplicate"))
+				.andExpect(jsonPath("$.data[0].activities[2].activity_id").value(notNullValue()));
 
 		mockMvc.perform(get("/v1/garmin/connection").header("Authorization", auth))
 				.andExpect(jsonPath("$.last_run_at").value(notNullValue()))

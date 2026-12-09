@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -6,7 +6,8 @@ from django.test import TestCase
 
 from accounts.models import User
 from activities.models import Activity
-from athletes.models import ThresholdHistory
+from activities.tests.helpers import _make_activity
+from athletes.models import ThresholdHistory, ThresholdRebuildJob
 
 from ..fixtures_helpers import build_tcx, build_zip
 from ..models import Upload, UploadBatch
@@ -194,21 +195,21 @@ class OverlapOnSingleUploadTests(TestCase):
 
 
 class RecomputeAfterIngestTimeMarkTests(TestCase):
-    """Issue #498: an ingest-time auto-mark must trigger the same post-mark recompute cascade
-    (processing.recompute_after_duplicate_change) that mark_duplicate/unmark_duplicate/
-    set_primary and resolve_duplicates_batch already run - otherwise a duplicate-sourced best
-    effort stays an eligible threshold candidate, and TSS/intensity elsewhere stays stale, until
-    something else happens to trigger a rebuild. Patches the cascade itself rather than building
-    a full threshold-ledger scenario - its own correctness (what it rebuilds, and why) is covered
-    directly by activities/tests/test_duplicate_batches.py and athletes/tests.py's own
-    rebuild_history_stream tests; this only proves every auto-mark path reaches it, exactly once
-    per upload or batch."""
+    """Issue #498: an ingest-time auto-mark must trigger the same threshold-ledger/TSS rebuild that
+    mark_duplicate/unmark_duplicate/set_primary and resolve_duplicates_batch already run -
+    otherwise a duplicate-sourced best effort stays an eligible threshold candidate, and
+    TSS/intensity elsewhere stays stale, until something else happens to trigger a rebuild. Issue
+    #653: queued as a ThresholdRebuildJob, never run inline. Patches queue_threshold_rebuild
+    rather than building a full threshold-ledger scenario - the rebuild's own correctness is
+    covered directly by activities/tests/test_duplicate_batches.py and athletes/tests.py; this only
+    proves every auto-mark path reaches it, exactly once per upload or batch."""
 
     def setUp(self):
         self.start = datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC)
 
-    @patch("uploads.tasks.recompute_after_duplicate_change")
-    def test_single_upload_auto_mark_triggers_the_scoped_cascade_after_ready(self, mock_recompute):
+    @patch("athletes.threshold_rebuild.queue_threshold_rebuild")
+    @patch("uploads.processing.recompute_after_duplicate_change")
+    def test_single_upload_auto_mark_queues_the_scoped_rebuild_after_ready(self, mock_inline, mock_queue):
         athlete = User.objects.create_user(
             email="e2e-single-overlap-recompute@example.cc", password="x", overlap_handling="mark"
         )
@@ -218,7 +219,7 @@ class RecomputeAfterIngestTimeMarkTests(TestCase):
             {"file": SimpleUploadedFile("a.tcx", build_tcx(self.start, duration_s=60, power=200))},
             format="multipart",
         )
-        mock_recompute.assert_not_called()  # nothing to overlap with yet
+        mock_queue.assert_not_called()  # nothing to overlap with yet
 
         second = client.post(
             "/v1/activities",
@@ -229,17 +230,25 @@ class RecomputeAfterIngestTimeMarkTests(TestCase):
         self.assertEqual(poll["overlap_action"], "marked")
         self.assertEqual(poll["status"], "ready")
         # Runs from tasks.process_upload after the upload is ready, scoped to the threshold
-        # fields the demoted duplicate sourced - none here, so nothing would be rebuilt. Which of
-        # "a"/"b" choose_primary actually keeps isn't this test's concern (and both are dated
-        # self.start regardless), so from_date is derived from the real post-mark state rather
-        # than assumed (issue #545): None if the new activity ("b") is itself the demoted side -
-        # never a ledger source, so nothing to rebuild - else the demoted other activity's date.
+        # fields the demoted duplicate sourced - none here, so queue_threshold_rebuild queues
+        # nothing. Which of "a"/"b" choose_primary actually keeps isn't this test's concern, so
+        # the expectation follows the real post-mark state: no call if the new activity ("b") is
+        # itself the demoted side - never a ledger source - else one, from the demoted other
+        # activity's own date (issue #545).
+        mock_inline.assert_not_called()
         second_activity = Activity.objects.get(pk=poll["activity_id"])
-        expected_from_date = None if second_activity.primary_activity_id is not None else self.start.date()
-        mock_recompute.assert_called_once_with(athlete, [], from_date=expected_from_date)
+        if second_activity.primary_activity_id is not None:
+            mock_queue.assert_not_called()
+        else:
+            mock_queue.assert_called_once()
+            queued_athlete, queued_activity, fields, from_date = mock_queue.call_args.args
+            self.assertEqual(queued_athlete, athlete)
+            self.assertNotEqual(queued_activity.pk, second_activity.pk)
+            self.assertEqual(list(fields), [])
+            self.assertEqual(from_date, self.start.date())
 
-    @patch("uploads.tasks.recompute_after_duplicate_change")
-    def test_flag_only_mode_never_triggers_the_cascade(self, mock_recompute):
+    @patch("athletes.threshold_rebuild.queue_threshold_rebuild")
+    def test_flag_only_mode_never_triggers_the_cascade(self, mock_queue):
         athlete = User.objects.create_user(
             email="e2e-single-overlap-recompute-flag@example.cc", password="x", overlap_handling="flag"
         )
@@ -257,7 +266,7 @@ class RecomputeAfterIngestTimeMarkTests(TestCase):
         poll = client.get(f"/v1/uploads/{second.json()['id']}").json()
 
         self.assertEqual(poll["overlap_action"], "flagged")
-        mock_recompute.assert_not_called()
+        mock_queue.assert_not_called()
 
     # Exercises _maybe_finalize_batch directly against a batch already settled in the DB,
     # rather than through the real HTTP/Celery ingest pipeline: with CELERY_ALWAYS_EAGER (as in
@@ -266,11 +275,12 @@ class RecomputeAfterIngestTimeMarkTests(TestCase):
     # for a batch whose later files simply haven't been created yet - a timing artifact specific
     # to synchronous-task tests (a real deployment enqueues every file before any worker starts
     # on the first one), not something this fix needs to paper over. Testing the function's own
-    # logic directly - once settled, recompute exactly once no matter how many children were
+    # logic directly - once settled, queue exactly once no matter how many children were
     # marked - sidesteps that artifact entirely.
-    @patch("uploads.tasks.recompute_after_duplicate_change")
-    def test_batch_finalize_runs_the_cascade_once_regardless_of_how_many_uploads_were_marked(self, mock_recompute):
+    def test_batch_finalize_queues_one_rebuild_regardless_of_how_many_uploads_were_marked(self):
         athlete = User.objects.create_user(email="e2e-batch-overlap-recompute@example.cc", password="x")
+        later = _make_activity(athlete, start_date=self.start)
+        earlier = _make_activity(athlete, start_date=self.start - timedelta(days=3))
         batch = UploadBatch.objects.create(
             athlete=athlete, filename="dupes.zip", on_duplicate="skip", on_overlap="mark", status="processing"
         )
@@ -282,13 +292,72 @@ class RecomputeAfterIngestTimeMarkTests(TestCase):
                 file_hash=f"hash{i}",
                 status="ready",
                 overlap_action="marked" if i in (1, 3) else "",
+                activity={1: later, 3: earlier}.get(i),
             )
+
+        with patch("uploads.processing.recompute_after_duplicate_change") as mock_inline:
+            _maybe_finalize_batch(batch.id)
+
+        mock_inline.assert_not_called()
+        # Issue #545: one job, every field, from the earliest marked upload's activity date.
+        job = ThresholdRebuildJob.objects.get(athlete=athlete)
+        self.assertEqual(job.activity_id, earlier.id)
+        self.assertEqual(job.fields, ["ftp", "critical_run_power", "threshold_pace"])
+        self.assertEqual(job.from_date, (self.start - timedelta(days=3)).date())
+
+    def _marked_batch_without_activity(self, email):
+        athlete = User.objects.create_user(email=email, password="x")
+        batch = UploadBatch.objects.create(
+            athlete=athlete, filename="dupes.zip", on_duplicate="skip", on_overlap="mark", status="processing"
+        )
+        Upload.objects.create(
+            athlete=athlete,
+            batch=batch,
+            filename="f.tcx",
+            file_hash="hash-none",
+            status="ready",
+            overlap_action="marked",
+        )
+        return athlete, batch
+
+    def test_batch_finalize_with_no_marked_activity_rebuilds_the_whole_history(self):
+        athlete, batch = self._marked_batch_without_activity("e2e-batch-overlap-recompute-none@example.cc")
+        _make_activity(athlete, start_date=self.start)
+        _make_activity(athlete, start_date=self.start - timedelta(days=30))
 
         _maybe_finalize_batch(batch.id)
 
-        # None of these synthetic Upload rows have an attached activity, so from_date falls back
-        # to the full-rebuild None (issue #545) - still exactly one call either way.
-        mock_recompute.assert_called_once_with(athlete, from_date=None)
+        # Every marked upload's activity is gone, so there's no date to start from: the whole
+        # history, from the athlete's first activity.
+        job = ThresholdRebuildJob.objects.get(athlete=athlete)
+        self.assertIsNone(job.activity_id)
+        self.assertEqual(job.fields, ["ftp", "critical_run_power", "threshold_pace"])
+        self.assertEqual(job.from_date, (self.start - timedelta(days=30)).date())
+
+    def test_batch_finalize_with_no_activities_at_all_queues_nothing(self):
+        athlete, batch = self._marked_batch_without_activity("e2e-batch-overlap-recompute-empty@example.cc")
+
+        _maybe_finalize_batch(batch.id)
+
+        self.assertFalse(ThresholdRebuildJob.objects.filter(athlete=athlete).exists())
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "completed")
+
+    def test_batch_finalize_still_completes_the_batch_when_queueing_fails(self):
+        athlete, batch = self._marked_batch_without_activity("e2e-batch-overlap-recompute-fail@example.cc")
+        _make_activity(athlete, start_date=self.start)
+
+        with (
+            patch("athletes.threshold_rebuild.queue_threshold_rebuild", side_effect=RuntimeError("db down")),
+            patch("uploads.tasks.fire_event") as fire,
+            self.assertLogs("uploads.tasks", level="ERROR"),
+        ):
+            _maybe_finalize_batch(batch.id)
+
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "completed")
+        fire.assert_called_once()
+        self.assertEqual(fire.call_args.args[0], "upload_batch.completed")
 
 
 class ThresholdFieldsAffectedByDemotedDuplicateTests(TestCase):

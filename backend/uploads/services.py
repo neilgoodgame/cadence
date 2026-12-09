@@ -1,5 +1,6 @@
 import hashlib
 import io
+import logging
 import zipfile
 from collections.abc import Iterable
 from typing import Any
@@ -15,6 +16,8 @@ from gear.models import Shoe
 from .models import Upload, UploadBatch
 from .tasks import _maybe_finalize_batch
 from .tasks import process_upload as process_upload_task
+
+logger = logging.getLogger(__name__)
 
 SUPPORTED_EXTENSIONS = {".fit", ".gpx", ".tcx"}
 MAX_BATCH_FILES = 50000
@@ -99,9 +102,12 @@ def create_activity_batch_upload(request: Request, athlete_id: str) -> tuple[Upl
     if not archive:
         raise ValidationError({"file": "This field is required."})
 
+    # Issue #665: only 'skip' exists - replace was undefined in openapi.yaml, unimplemented
+    # in backend_java, and destructive in this one, so the param is pinned to skip. The
+    # UploadBatch.on_duplicate choices keep 'replace' so pre-existing batch rows still read.
     on_duplicate = request.data.get("on_duplicate", "skip")
-    if on_duplicate not in ("skip", "replace"):
-        raise ValidationError({"on_duplicate": "Must be 'skip' or 'replace'."})
+    if on_duplicate != "skip":
+        raise ValidationError({"on_duplicate": "Only 'skip' is supported."})
 
     on_overlap = request.data.get("on_overlap")
     if on_overlap is not None and on_overlap not in ("off", "flag", "mark", "merge"):
@@ -126,6 +132,18 @@ def create_activity_batch_upload(request: Request, athlete_id: str) -> tuple[Upl
     return batch, 202
 
 
+def _dispatch_and_sweep(batch: UploadBatch, to_process: list[str]) -> None:
+    """Dispatch every staged upload and hand the batch to the shared finalizer. A batch whose
+    files all settled at staging (e.g. every one a duplicate) queued no tasks, so no task
+    completion will ever finalize it - the sweep is what fires upload_batch.completed for that
+    path, and after a failed staging pass it is the only finalizer that ever sees the (short)
+    batch. Kept out of a bare finally so a cleanup failure cannot replace the staging error
+    that is already propagating (PR #658 review, round 3)."""
+    for upload_id in to_process:
+        process_upload_task.delay(upload_id)
+    _maybe_finalize_batch(batch.id)
+
+
 def create_batch_from_files(
     athlete_id: str,
     filename: str,
@@ -143,6 +161,11 @@ def create_batch_from_files(
     batch only - None (no per-request value at all; Garmin sync's scheduled calls have no request
     to carry one) falls back to that default, resolved once here so it's never None past this
     point - see activities.overlap_detection."""
+    # Issue #665: defense in depth - the batch view rejects non-skip before this is ever
+    # called with it; this keeps direct callers on the same rule. See UploadService's
+    # createBatchUpload for the identical guard in backend_java.
+    if on_duplicate != "skip":
+        raise ValidationError({"on_duplicate": "Only 'skip' is supported."})
     if on_overlap is None:
         from accounts.models import User
 
@@ -156,39 +179,79 @@ def create_batch_from_files(
         status="processing",
     )
 
-    for name, content in files:
-        file_hash = hashlib.sha256(content).hexdigest()
-        short_name = name.rsplit("/", 1)[-1]
-        existing = _existing_ready_upload(athlete_id, file_hash)
+    # Issue #656: stage every child first, dispatch after. Dispatching inside the staging loop let
+    # a fast worker finish a child before later Upload rows even existed; a finalize triggered in
+    # that window saw "no queued or processing siblings" for a batch that was only half staged,
+    # completed it, and burned the batch's one-shot claim - so a child marked as an overlap after
+    # that point lost both finalizes' rebuild coverage (ingest_upload skips the per-file recompute
+    # for batch children). Dispatching after the loop means every finalize - whether it runs from
+    # a task or from the sweep below - sees all siblings, queued or settled. backend_java's
+    # UploadService.createBatchUpload already stages all children before launching any job.
+    to_process: list[str] = []
 
-        upload = Upload.objects.create(
-            athlete_id=athlete_id,
-            batch=batch,
-            filename=short_name,
-            file_hash=file_hash,
-            weight_before_kg=session.get("weight_before_kg"),
-            weight_after_kg=session.get("weight_after_kg"),
-            fluids_ml=session.get("fluids_ml"),
-            shoe_id=session.get("shoe_id"),
-        )
+    try:
+        for name, content in files:
+            file_hash = hashlib.sha256(content).hexdigest()
+            short_name = name.rsplit("/", 1)[-1]
+            existing = _existing_ready_upload(athlete_id, file_hash)
 
-        if existing and on_duplicate == "skip":
-            upload.status = "duplicate"
-            upload.activity_id = existing.activity_id
-            upload.completed_at = timezone.now()
-            upload.save(update_fields=["status", "activity", "completed_at"])
-            continue
+            upload = Upload.objects.create(
+                athlete_id=athlete_id,
+                batch=batch,
+                filename=short_name,
+                file_hash=file_hash,
+                weight_before_kg=session.get("weight_before_kg"),
+                weight_after_kg=session.get("weight_after_kg"),
+                fluids_ml=session.get("fluids_ml"),
+                shoe_id=session.get("shoe_id"),
+            )
 
-        if existing and on_duplicate == "replace" and existing.activity is not None:
-            existing.activity.delete()
+            # Every repeat of a known file settles as duplicate: the only other mode was
+            # rejected at the request boundary (issue #665).
+            if existing:
+                upload.status = "duplicate"
+                upload.activity_id = existing.activity_id
+                upload.completed_at = timezone.now()
+                upload.save(update_fields=["status", "activity", "completed_at"])
+                continue
 
-        upload.stored_path = default_storage.save(f"uploads/{athlete_id}/{upload.id}_{short_name}", io.BytesIO(content))
-        upload.save(update_fields=["stored_path"])
-        process_upload_task.delay(upload.id)
+            upload.stored_path = default_storage.save(
+                f"uploads/{athlete_id}/{upload.id}_{short_name}", io.BytesIO(content)
+            )
+            upload.save(update_fields=["stored_path"])
+            to_process.append(upload.id)
+    except Exception:
+        # PR #658 review: the loop can die partway through a batch - the (name, content) stream
+        # reads zip entries lazily, so a BadZipFile/CRC error on entry N lands here, as can a
+        # storage.save failure. Without help, the children staged so far would sit queued with
+        # nobody left to dispatch them (the request is failing, so the normal dispatch below
+        # never runs) and the batch would stay processing forever. Fail the staged children no
+        # task will ever pick up - they have no usable stored file - then dispatch the healthy
+        # ones and finalize. Each cleanup step has its own guard (round-3 review, issue #661):
+        # a cleanup failure - a dead broker or database, most likely, since staging just
+        # failed - is logged on its own, never allowed to replace the staging error as the
+        # reported cause. The guards are separate so a failed mark-failed update does not skip
+        # the dispatch: when storage broke staging the database is usually fine, and the
+        # healthy children must still reach the workers even though their stale queued
+        # siblings are left behind. A batch whose cleanup fails can stall; that is accepted,
+        # the alternative is a wrong reported cause. backend_java's
+        # UploadService.createBatchUpload guards its dispatch-and-settle the same way; it has
+        # no mark-failed step.
+        try:
+            Upload.objects.filter(batch=batch, status="queued").exclude(id__in=to_process).update(
+                status="failed",
+                error_code="staging_failed",
+                error_message="The batch failed to stage completely.",
+                completed_at=timezone.now(),
+            )
+        except Exception:
+            logger.exception("Could not mark staged children failed for batch %s", batch.id)
+        try:
+            _dispatch_and_sweep(batch, to_process)
+        except Exception:
+            logger.exception("Staging cleanup failed for batch %s (the staging error follows)", batch.id)
+        raise
 
-    # A batch whose files all settled at staging (e.g. every one a duplicate) queued no
-    # tasks, so no task completion will ever finalize it. Use the shared finalizer so the
-    # upload_batch.completed webhook fires for this path too.
-    _maybe_finalize_batch(batch.id)
+    _dispatch_and_sweep(batch, to_process)
     batch.refresh_from_db()
     return batch

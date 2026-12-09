@@ -29,14 +29,22 @@ public class BestEffortComputeService {
 	/** Compute all applicable kinds for one activity. */
 	public void computeForActivity(Activity activity, User athlete, List<Integer> powerSeries,
 			List<Integer> hrSeries, List<Integer> tSeries, List<Double> distanceSeries) {
-		boolean hasHr = hrSeries.stream().anyMatch(Objects::nonNull);
+		computeForActivity(activity, athlete, powerSeries, hrSeries, tSeries, distanceSeries, null);
+	}
+
+	/** {@code hrExcluded} (issue #636 part 3b) marks seconds kept out of the heart-rate efforts. */
+	public void computeForActivity(Activity activity, User athlete, List<Integer> powerSeries,
+			List<Integer> hrSeries, List<Integer> tSeries, List<Double> distanceSeries, List<Boolean> hrExcluded) {
+		// An all-excluded series has no usable HR left, but still needs the stale efforts dropped.
+		boolean hasHr = hrSeries.stream().anyMatch(Objects::nonNull)
+				|| (hrExcluded != null && hrExcluded.stream().anyMatch(Boolean::booleanValue));
 
 		if (activity.getSport() == Sport.BIKE) {
 			if (athlete.getFtp() != null) {
 				updatePowerBestEfforts(activity, athlete, BestEffortKind.CYCLING_POWER, powerSeries);
 			}
 			if (hasHr) {
-				updateHrBestEfforts(activity, athlete, BestEffortKind.CYCLING_HR, hrSeries);
+				updateHrBestEfforts(activity, athlete, BestEffortKind.CYCLING_HR, hrSeries, hrExcluded);
 			}
 		} else if (activity.getSport() == Sport.RUN) {
 			if (athlete.getCriticalRunPower() != null && activity.matchesRunningPowerPreference(athlete)
@@ -45,7 +53,7 @@ public class BestEffortComputeService {
 			}
 			updatePaceBestEfforts(activity, athlete, tSeries, distanceSeries);
 			if (hasHr) {
-				updateHrBestEfforts(activity, athlete, BestEffortKind.RUNNING_HR, hrSeries);
+				updateHrBestEfforts(activity, athlete, BestEffortKind.RUNNING_HR, hrSeries, hrExcluded);
 			}
 		}
 	}
@@ -53,26 +61,40 @@ public class BestEffortComputeService {
 	/** Compute a single kind for one activity. */
 	public void computeForActivity(Activity activity, User athlete, BestEffortKind kind, List<Integer> powerSeries,
 			List<Integer> hrSeries, List<Integer> tSeries, List<Double> distanceSeries) {
+		computeForActivity(activity, athlete, kind, powerSeries, hrSeries, tSeries, distanceSeries, null);
+	}
+
+	public void computeForActivity(Activity activity, User athlete, BestEffortKind kind, List<Integer> powerSeries,
+			List<Integer> hrSeries, List<Integer> tSeries, List<Double> distanceSeries, List<Boolean> hrExcluded) {
 		switch (kind) {
 			case CYCLING_POWER -> updatePowerBestEfforts(activity, athlete, kind, powerSeries);
-			case CYCLING_HR -> updateHrBestEfforts(activity, athlete, kind, hrSeries);
+			case CYCLING_HR -> updateHrBestEfforts(activity, athlete, kind, hrSeries, hrExcluded);
 			case RUNNING_POWER -> {
 				if (activity.matchesRunningPowerPreference(athlete)) {
 					updatePowerBestEfforts(activity, athlete, kind, powerSeries);
 				}
 			}
-			case RUNNING_HR -> updateHrBestEfforts(activity, athlete, kind, hrSeries);
+			case RUNNING_HR -> updateHrBestEfforts(activity, athlete, kind, hrSeries, hrExcluded);
 			case RUNNING_PACE -> updatePaceBestEfforts(activity, athlete, tSeries, distanceSeries);
 		}
 	}
 
 	private void updateHrBestEfforts(Activity activity, User athlete, BestEffortKind kind,
-			List<Integer> hrSeries) {
+			List<Integer> hrSeries, List<Boolean> hrExcluded) {
 		int topN = athlete.getBestEffortTopNForKind(kind);
 		for (BestEffortWindows.PowerWindow window : BestEffortWindows.HR_BEST_EFFORT_WINDOWS) {
 			if (window.seconds() > hrSeries.size()) continue;
-			Double bestAvg = DurationCurveCalculator.bestAverage(hrSeries, window.seconds());
-			if (bestAvg == null) continue;
+			Double bestAvg = DurationCurveCalculator.bestAverage(hrSeries, window.seconds(), hrExcluded);
+			if (bestAvg == null) {
+				// Every window touches an excluded second: drop a stale effort from before the repair.
+				bestEffortRepository.findByAthleteIdAndKindAndWindowAndActivityId(
+						athlete.getId(), kind, window.label(), activity.getId())
+						.ifPresent(e -> {
+							bestEffortRepository.delete(e);
+							bestEffortRepository.flush();
+						});
+				continue;
+			}
 			upsertEffort(activity, athlete, kind, window.label(), round1(bestAvg), "bpm");
 			trimToTop(athlete.getId(), kind, window.label(), false, topN);
 		}

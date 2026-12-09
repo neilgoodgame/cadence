@@ -192,6 +192,10 @@ class MergeActivitiesSerializer(serializers.Serializer):
     # a confirmed power-meter dropout the same as a missing source sample; "keep" preserves the
     # pre-#541 behavior of copying a dropout zero through like any other reading.
     zero_policy = serializers.ChoiceField(choices=[("keep", "Keep"), ("as_null", "As null")], default="as_null")
+    # "queue" (default) runs the athlete-wide threshold-ledger/TSS rebuild as a ThresholdRebuildJob
+    # after the merge; "skip" leaves it for the athlete to run later. See merge_service's
+    # ThresholdRebuildMode - "inline" is internal only and not accepted here.
+    threshold_rebuild = serializers.ChoiceField(choices=[("queue", "Queue"), ("skip", "Skip")], default="queue")
 
 
 class SetPrimarySourceSerializer(serializers.Serializer):
@@ -237,6 +241,44 @@ class StreamPatchSerializer(serializers.Serializer):
         if malformed:
             raise serializers.ValidationError("segments must be 'flagged' or a list of [start_t, end_t] pairs.")
         return [tuple(seg) for seg in value]
+
+
+class RepairProposalSerializer(serializers.Serializer):
+    """POST /v1/activities/{id}/streams/repair-proposal request body (issue #636, part 2). A POST
+    only because the body can be large; the endpoint is read-only. kind and params only apply when
+    segments is "flagged" (kind is then required)."""
+
+    field = serializers.CharField()
+    segments = serializers.JSONField()
+    kind = serializers.ChoiceField(
+        choices=[(k, k) for k in ("contact_loss", "cadence_lock", "hr_model", "spike", "all")],
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    params = serializers.DictField(required=False, allow_null=True, default=None)
+    method = serializers.ChoiceField(choices=["auto", "interpolate", "model"], required=False, default="auto")
+    interpolate_max_s = serializers.IntegerField(required=False, default=30)
+
+    def validate_segments(self, value):
+        if value == "flagged":
+            return value
+        malformed = not isinstance(value, list) or not all(
+            isinstance(seg, list) and len(seg) == 2 and all(isinstance(x, int) for x in seg) for seg in value
+        )
+        if malformed:
+            raise serializers.ValidationError("segments must be 'flagged' or a list of [start_t, end_t] pairs.")
+        return [tuple(seg) for seg in value]
+
+
+class StreamCleanSerializer(RepairProposalSerializer):
+    """POST /v1/activities/{id}/streams/clean request body (issue #636, part 3): the proposal body
+    plus preview, and optionally the stats of the proposal the caller reviewed - if the data has
+    since changed so that they no longer match, the request is refused (409)."""
+
+    preview = serializers.BooleanField(required=False, default=False)
+    exclude_from_hr_metrics = serializers.BooleanField(required=False, default=False)
+    proposal_stats = serializers.ListField(child=serializers.DictField(), required=False, allow_null=True, default=None)
 
 
 class StreamUnpatchSerializer(serializers.Serializer):

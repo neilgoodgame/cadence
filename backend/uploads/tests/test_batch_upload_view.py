@@ -1,14 +1,20 @@
+import zipfile
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import DatabaseError
+from django.db.models import QuerySet
 from django.test import TestCase
+from rest_framework.exceptions import ValidationError
 
 from accounts.models import User
 from activities.models import Activity
 
 from ..fixtures_helpers import build_gpx, build_tcx, build_zip
+from ..models import Upload, UploadBatch
 from ..processing import UploadProcessingError
+from ..services import create_batch_from_files
 from .helpers import _bearer_client, _delegated_client
 
 
@@ -66,35 +72,22 @@ class ActivityBatchUploadViewTests(TestCase):
         self.assertEqual(statuses["a.tcx"], "ready")
         self.assertEqual(statuses["b.tcx"], "duplicate")
 
-    def test_on_duplicate_replace_recreates_activity(self):
+    def test_on_duplicate_replace_is_rejected(self):
+        # Issue #665: replace mode was deleted (it removed the matched activity during
+        # staging, skipped the gear-mileage backout, and no backend ever fully implemented
+        # it). The request now 400s at validation - before any batch or upload row exists.
         start = datetime(2026, 6, 6, 7, 0, tzinfo=UTC)
         content = build_tcx(start, duration_s=20, power=160)
         client = _bearer_client(self.athlete)
 
-        first = client.post(
+        response = client.post(
             "/v1/activities/batch",
-            {"file": SimpleUploadedFile("first.zip", build_zip({"ride.tcx": content}))},
+            {"file": SimpleUploadedFile("r.zip", build_zip({"ride.tcx": content})), "on_duplicate": "replace"},
             format="multipart",
         )
-        first_batch = client.get(f"/v1/uploads/batches/{first.json()['id']}").json()
-        original_activity_id = first_batch["uploads"][0]["activity_id"]
-        self.assertIsNotNone(original_activity_id)
-
-        second = client.post(
-            "/v1/activities/batch",
-            {
-                "file": SimpleUploadedFile("second.zip", build_zip({"ride.tcx": content})),
-                "on_duplicate": "replace",
-            },
-            format="multipart",
-        )
-        second_batch = client.get(f"/v1/uploads/batches/{second.json()['id']}").json()
-        new_activity_id = second_batch["uploads"][0]["activity_id"]
-
-        self.assertNotEqual(new_activity_id, original_activity_id)
-        self.assertFalse(Activity.objects.filter(pk=original_activity_id).exists())
-        self.assertTrue(Activity.objects.filter(pk=new_activity_id).exists())
-        self.assertEqual(Activity.objects.filter(athlete=self.athlete).count(), 1)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(UploadBatch.objects.count(), 0)
+        self.assertEqual(Upload.objects.count(), 0)
 
     def test_no_activity_data_file_is_skipped_in_batch(self):
         zip_bytes = build_zip({"stub.tcx": build_tcx(datetime(2026, 6, 5, 10, 0, tzinfo=UTC), duration_s=20)})
@@ -213,3 +206,114 @@ class UploadPollingPermissionTests(TestCase):
         outsider_client = _delegated_client(self.outsider, self.athlete, scopes=["activities:read"])
         response = outsider_client.get(f"/v1/uploads/batches/{batch_id}")
         self.assertEqual(response.status_code, 403)
+
+
+class PartialStagingFailureTests(TestCase):
+    """Issue #656 review (PR #658 round 2): when the staging loop dies partway through a batch,
+    the children already staged must not be left queued with nobody to process them. The zip is
+    unpacked lazily into create_batch_from_files, so a BadZipFile/CRC error on entry N lands
+    mid-loop; the service now fails the undispatchable staged children, dispatches the healthy
+    ones, and gives the batch its finalize before re-raising. Here the corrupt entry never
+    becomes an Upload row at all (the stream raises before its create), so the batch is just the
+    one healthy child - processed inline by eager Celery - and still settles. backend_java's
+    UploadService.createBatchUpload has the same guard for its staging loop.
+    """
+
+    def setUp(self):
+        self.athlete = User.objects.create_user(email="staging-fail@example.cc", password="x", name="Staging Fail")
+        self.start = datetime(2026, 6, 20, 7, 0, tzinfo=UTC)
+
+    def test_staging_failure_dispatches_staged_children_and_finalizes(self):
+        def files_with_corrupt_tail():
+            yield "a.tcx", build_tcx(self.start, duration_s=20, power=150)
+            raise zipfile.BadZipFile("Corrupt zip file: bad CRC")
+
+        with self.assertRaises(zipfile.BadZipFile):
+            create_batch_from_files(self.athlete.pk, "half.zip", "skip", files_with_corrupt_tail())
+
+        batch = UploadBatch.objects.get(filename="half.zip")
+        self.assertEqual(batch.status, "completed")
+        self.assertEqual(Activity.objects.filter(athlete=self.athlete).count(), 1)
+        upload = Upload.objects.get(batch=batch, filename="a.tcx")
+        self.assertEqual(upload.status, "ready")
+
+    def test_a_cleanup_failure_does_not_hide_the_staging_failure(self):
+        # PR #658 review (round 3): dispatch + sweep must not run bare in a finally - a
+        # cleanup error there would replace the staging failure as the reported cause
+        # (chained in Python, replaced outright in Java's catch). Dead broker here: the
+        # caller still gets the BadZipFile and the cleanup failure is logged separately.
+        # The batch does stay processing - the cleanup abandoned - which is the trade-off
+        # both backends' comments document.
+        def files_with_corrupt_tail():
+            yield "a.tcx", build_tcx(self.start, duration_s=20, power=150)
+            raise zipfile.BadZipFile("Corrupt zip file: bad CRC")
+
+        dispatched = []
+
+        class DeadBroker:
+            def delay(self, upload_id):
+                dispatched.append(upload_id)
+                raise RuntimeError("broker down")
+
+        with (
+            patch("uploads.services.process_upload_task", DeadBroker()),
+            self.assertLogs("uploads.services", level="ERROR"),
+        ):
+            with self.assertRaises(zipfile.BadZipFile):
+                create_batch_from_files(self.athlete.pk, "half2.zip", "skip", files_with_corrupt_tail())
+
+        self.assertEqual(len(dispatched), 1)  # cleanup attempted its dispatch, then died
+        batch = UploadBatch.objects.get(filename="half2.zip")
+        self.assertEqual(batch.status, "processing")  # abandoned cleanup, by design
+
+    def test_a_failing_mark_failed_update_does_not_hide_the_staging_failure(self):
+        # Issue #661: the cleanup's mark-failed update ran unguarded, before the guarded
+        # dispatch - a database dead enough to fail staging can fail this too, and its
+        # DatabaseError would be what the caller sees instead of the BadZipFile. The new
+        # guard is also separate from the dispatch's, not shared: the plausible-real case
+        # for this test is staging having died in storage with a healthy database behind
+        # it, so after logging the update failure the cleanup must still dispatch the
+        # healthy child (eager Celery runs it here) and sweep the batch to completion.
+        def files_with_corrupt_tail():
+            yield "a.tcx", build_tcx(self.start, duration_s=20, power=150)
+            raise zipfile.BadZipFile("Corrupt zip file: bad CRC")
+
+        real_update = QuerySet.update
+
+        def dying_update(qs, **kwargs):
+            # Scoped to the cleanup's mark-failed update: the finalizer claims its batch
+            # with its own QuerySet.update (tasks._maybe_finalize_batch), so an
+            # unscoped patch would fail the sweep's finalize too and hide the fact that
+            # the healthy child settled.
+            if kwargs.get("error_code") == "staging_failed":
+                raise DatabaseError("db down")
+            return real_update(qs, **kwargs)
+
+        with (
+            patch.object(QuerySet, "update", autospec=True, side_effect=dying_update),
+            self.assertLogs("uploads.services", level="ERROR"),
+        ):
+            with self.assertRaises(zipfile.BadZipFile):
+                create_batch_from_files(self.athlete.pk, "half3.zip", "skip", files_with_corrupt_tail())
+
+        batch = UploadBatch.objects.get(filename="half3.zip")
+        self.assertEqual(batch.status, "completed")  # dispatch + sweep still ran
+        upload = Upload.objects.get(batch=batch, filename="a.tcx")
+        self.assertEqual(upload.status, "ready")  # dispatched despite the failed update
+        self.assertEqual(Activity.objects.filter(athlete=self.athlete).count(), 1)
+
+
+class ReplaceRejectedAtServiceTests(TestCase):
+    """Issue #665: the request path is covered by the HTTP tests above; this pins the
+    service-level guard, which is what a direct caller of create_batch_from_files - the
+    Garmin sync, or code not written yet - would hit. Same rule at both layers: replace
+    raises before any batch row exists."""
+
+    def setUp(self):
+        self.athlete = User.objects.create_user(email="replace-reject@example.cc", password="x", name="R Reject")
+
+    def test_service_guard_rejects_replace_before_creating_a_batch(self):
+        with self.assertRaises(ValidationError):
+            create_batch_from_files(self.athlete.pk, "repl.zip", "replace", [("a.tcx", b"x")])
+        self.assertEqual(UploadBatch.objects.count(), 0)
+        self.assertEqual(Upload.objects.count(), 0)

@@ -1,4 +1,6 @@
-import { useState } from "react";
+import type { RepairProposalSegment } from "../../api/types";
+import type { FlaggedSegments, ProposedSegments } from "./flaggedRanges";
+import { useCallback, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getStreamComparison, listActivitySources, setActivityPrimarySource } from "../../api/activities";
 import type { Activity, ActivitySourceSummary, StreamComparisonField } from "../../api/types";
@@ -6,6 +8,7 @@ import { BlandAltmanScatter } from "./BlandAltmanScatter";
 import { StreamComparisonOverlayChart } from "./StreamComparisonOverlayChart";
 import { StreamDifferencePlot } from "./StreamDifferencePlot";
 import { StreamFlagsCard } from "./StreamFlagsCard";
+import { followQueuedRebuild } from "./watchThresholdRebuild";
 
 const ZONE_COLORS = ["var(--zone-1)", "var(--zone-2)", "var(--zone-3)", "var(--zone-4)", "var(--zone-5)"];
 
@@ -17,12 +20,14 @@ const FIELDS: { key: StreamComparisonField; label: string; unit: string }[] = [
 
 function StreamComparisonPanel({
   activityId,
+  athleteId,
   field,
   sourceB,
   sourceBLabel,
   unit,
 }: {
   activityId: string;
+  athleteId: string;
   field: StreamComparisonField;
   sourceB: string;
   sourceBLabel: string;
@@ -100,6 +105,7 @@ function StreamComparisonPanel({
 
       <StreamFlagsCard
         activityId={activityId}
+        athleteId={athleteId}
         field={field}
         referenceSourceId={sourceB}
         referenceLabel={sourceBLabel}
@@ -128,12 +134,14 @@ function StreamComparisonPanel({
 
 function FieldSourcesCard({
   activityId,
+  athleteId,
   field,
   label,
   unit,
   sources,
 }: {
   activityId: string;
+  athleteId: string;
   field: StreamComparisonField;
   label: string;
   unit: string;
@@ -143,7 +151,8 @@ function FieldSourcesCard({
   const [compareWith, setCompareWith] = useState<string | null>(null);
   const setPrimaryMutation = useMutation({
     mutationFn: (sourceId: string) => setActivityPrimarySource(activityId, field, sourceId),
-    onSuccess: () => {
+    onSuccess: (swapped) => {
+      followQueuedRebuild(queryClient, athleteId, swapped);
       queryClient.invalidateQueries({ queryKey: ["activity", activityId] });
       queryClient.invalidateQueries({ queryKey: ["activity-sources", activityId] });
       // The device agreement trend resolves each device tag off this same primary-source field
@@ -198,6 +207,7 @@ function FieldSourcesCard({
       ))}
       {compareWith && (
         <StreamComparisonPanel
+          athleteId={athleteId}
           activityId={activityId}
           field={field}
           sourceB={compareWith}
@@ -209,10 +219,61 @@ function FieldSourcesCard({
   );
 }
 
+/** Issue #636 (part 1): reference-free data-quality checks on the activity's own heart rate and
+ * power - shown whether or not any alternate source exists, since single-source (watch-only)
+ * activities are exactly the ones with nothing to compare against. Detection only; patching
+ * from a second source stays in each field's comparison panel below. */
+function DataQualityCard({
+  activityId,
+  athleteId,
+  onFlagged,
+  onProposed,
+}: {
+  activityId: string;
+  athleteId: string;
+  onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
+  onProposed?: (field: keyof ProposedSegments, segments: RepairProposalSegment[]) => void;
+}) {
+  // Stable, because StreamFlagsCard reports from an effect keyed on the callback.
+  const onHeartrate = useCallback((s: [number, number][]) => onFlagged?.("heartrate", s), [onFlagged]);
+  const onPower = useCallback((s: [number, number][]) => onFlagged?.("power", s), [onFlagged]);
+  const onHeartrateProposal = useCallback((s: RepairProposalSegment[]) => onProposed?.("heartrate", s), [onProposed]);
+  const onPowerProposal = useCallback((s: RepairProposalSegment[]) => onProposed?.("power", s), [onProposed]);
+
+  return (
+    <div style={{ background: "var(--card)", border: "1px solid var(--line)", borderRadius: 14, padding: "6px 22px 20px" }}>
+      <StreamFlagsCard
+        activityId={activityId}
+        athleteId={athleteId}
+        field="heartrate"
+        title="HEART RATE QUALITY"
+        onSegmentsChange={onHeartrate}
+        onProposalChange={onHeartrateProposal}
+      />
+      <StreamFlagsCard
+        activityId={activityId}
+        athleteId={athleteId}
+        field="power"
+        title="POWER QUALITY"
+        onSegmentsChange={onPower}
+        onProposalChange={onPowerProposal}
+      />
+    </div>
+  );
+}
+
 /** Issue #503 (phase 4): per-field source selector (phases 1-3 built list/set-primary, but never
  * a frontend consumer for them) plus, once a non-primary source is picked, its agreement
  * comparison against the activity's current primary. */
-export function SourcesTab({ activity }: { activity: Activity }) {
+export function SourcesTab({
+  activity,
+  onFlagged,
+  onProposed,
+}: {
+  activity: Activity;
+  onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
+  onProposed?: (field: keyof ProposedSegments, segments: RepairProposalSegment[]) => void;
+}) {
   const sourcesQuery = useQuery({
     queryKey: ["activity-sources", activity.id],
     queryFn: () => listActivitySources(activity.id),
@@ -224,19 +285,34 @@ export function SourcesTab({ activity }: { activity: Activity }) {
   const sources = sourcesQuery.data ?? [];
   if (sources.length === 0) {
     return (
-      <div style={{ color: "var(--ink3)", fontSize: 13 }}>
-        No alternate sensor streams stored for this activity - nothing has been attached onto it from another
-        activity, and no second power candidate was found at parse time.
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <DataQualityCard
+          activityId={activity.id}
+          athleteId={activity.athlete_id}
+          onFlagged={onFlagged}
+          onProposed={onProposed}
+        />
+        <div style={{ color: "var(--ink3)", fontSize: 13 }}>
+          No alternate sensor streams stored for this activity - nothing has been attached onto it from another
+          activity, and no second power candidate was found at parse time.
+        </div>
       </div>
     );
   }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <DataQualityCard
+        activityId={activity.id}
+        athleteId={activity.athlete_id}
+        onFlagged={onFlagged}
+        onProposed={onProposed}
+      />
       {FIELDS.map((f) => (
         <FieldSourcesCard
           key={f.key}
           activityId={activity.id}
+          athleteId={activity.athlete_id}
           field={f.key}
           label={f.label}
           unit={f.unit}

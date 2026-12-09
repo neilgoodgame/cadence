@@ -468,4 +468,39 @@ class ThresholdDecayTest {
 			}
 		}
 	}
+
+	@Test
+	void corroboratedUpwardOutliersEscapeAJunkLowAnchor() {
+		// Issue #631: a 59 W junk anchor plus a 30% band used to reject every real ride above
+		// ~77 W forever. Three agreeing rides lift it on the third.
+		ThresholdDecay.DecaySettings settings = new ThresholdDecay.DecaySettings(112, 30, 25.0, 3.0, 12.0, true);
+		LocalDate end = ANCHOR.plusDays(20);
+		List<ThresholdDecay.DecayCandidate> candidates = List.of(
+				new ThresholdDecay.DecayCandidate(ANCHOR.plusDays(10), 190.0, "r1", false),
+				new ThresholdDecay.DecayCandidate(ANCHOR.plusDays(12), 200.0, "r2", false),
+				new ThresholdDecay.DecayCandidate(ANCHOR.plusDays(14), 209.0, "r3", false));
+		List<ThresholdDecay.Step> steps = ThresholdDecay.simulate(ThresholdField.FTP, settings, 59.0, ANCHOR,
+				ThresholdDecay.MEASURED, candidates, List.of(), flatLoad(ANCHOR, 1.0, end), ANCHOR.plusDays(1), end);
+
+		assertThat(steps).extracting(ThresholdDecay.Step::activityId).containsExactly("r3");
+		assertThat(steps.get(0).value()).isEqualTo(209.0);
+		assertThat(steps.get(0).kind()).isEqualTo(ThresholdDecay.MEASURED);
+	}
+
+	@Test
+	void corroborationSeesCandidatesFromBeforeTheReplayStart() {
+		// The callers gather windowDays of candidates before the start date. Those must still
+		// count as corroborators, or a tail replay would disagree with a full one.
+		ThresholdDecay.DecaySettings settings = new ThresholdDecay.DecaySettings(112, 30, 25.0, 3.0, 12.0, true);
+		LocalDate start = ANCHOR.plusDays(13);
+		LocalDate end = ANCHOR.plusDays(20);
+		List<ThresholdDecay.DecayCandidate> candidates = List.of(
+				new ThresholdDecay.DecayCandidate(ANCHOR.plusDays(10), 190.0, "r1", false),
+				new ThresholdDecay.DecayCandidate(ANCHOR.plusDays(12), 200.0, "r2", false),
+				new ThresholdDecay.DecayCandidate(ANCHOR.plusDays(14), 209.0, "r3", false));
+		List<ThresholdDecay.Step> steps = ThresholdDecay.simulate(ThresholdField.FTP, settings, 59.0, ANCHOR,
+				ThresholdDecay.MEASURED, candidates, List.of(), flatLoad(ANCHOR, 1.0, end), start, end);
+
+		assertThat(steps).extracting(ThresholdDecay.Step::activityId).containsExactly("r3");
+	}
 }

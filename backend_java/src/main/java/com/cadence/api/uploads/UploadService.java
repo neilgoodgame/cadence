@@ -20,12 +20,16 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
 public class UploadService {
+
+	private static final Logger log = LoggerFactory.getLogger(UploadService.class);
 
 	private static final Set<String> ALLOWED_EXTENSIONS = Set.of("fit", "gpx", "tcx");
 
@@ -90,25 +94,61 @@ public class UploadService {
 			throw new ValidationException("The archive contained no supported files.", "file");
 		}
 
+		// Defense in depth for issue #665: the batch endpoint already rejects replace before
+		// this runs; this keeps direct callers (Garmin sync today, future code tomorrow) on
+		// the same rule instead of quietly ingesting a second copy beside the old activity.
+		// Matches the identical check in backend's create_batch_from_files.
+		if (onDuplicate == OnDuplicate.REPLACE) {
+			throw new ValidationException("Only 'skip' is supported.", "on_duplicate");
+		}
+
 		UploadBatch batch = createBatch(athlete, filename, onDuplicate, onOverlap);
 		List<Upload> children = new ArrayList<>();
-		for (UploadIngestService.StagedFile entry : entries) {
-			Upload upload = details == null
-					? ingestService.stageUpload(athlete, batch, entry, null, null, null, null, null)
-					: ingestService.stageUpload(athlete, batch, entry, details.weightBeforeKg(), details.weightAfterKg(),
-							details.fluidsMl(), details.shoe(), null);
-			children.add(upload);
+		try {
+			for (UploadIngestService.StagedFile entry : entries) {
+				Upload upload = details == null
+						? ingestService.stageUpload(athlete, batch, entry, null, null, null, null, null)
+						: ingestService.stageUpload(athlete, batch, entry, details.weightBeforeKg(), details.weightAfterKg(),
+								details.fluidsMl(), details.shoe(), null);
+				children.add(upload);
+			}
 		}
+		catch (RuntimeException e) {
+			// Issue #656 review: a staging failure partway through a batch used to abandon every
+			// child staged before it - QUEUED rows that no job would ever process, so the batch
+			// sat PROCESSING with pending children forever (its finalize never ran either).
+			// Launch what was staged and settle the batch before rethrowing the request failure:
+			// the batch finishes around its missing tail instead of stalling. Round-3 review:
+			// the settle is guarded because a throw from inside this catch REPLACES the staging
+			// failure as the reported cause (Java has no Python-style exception chaining) -
+			// a cleanup failure is logged on its own and the staging error propagates intact.
+			// A batch whose cleanup dies mid-way can stall; accepted, the alternative is a
+			// wrong reported cause. Mirrors the same guard in backend's
+			// services.create_batch_from_files.
+			try {
+				dispatchAndSettle(children, batch);
+			}
+			catch (RuntimeException settleFailure) {
+				log.warn("Could not settle a partially staged batch after a staging failure (batch {})",
+						batch.getId(), settleFailure);
+			}
+			throw e;
+		}
+		dispatchAndSettle(children, batch);
+		return uploadBatchRepository.findById(batch.getId()).orElse(batch);
+	}
+
+	/** Launch the staged-but-unlaunched children, then give the batch its chance to settle.
+	 * A batch whose files all settled at staging (e.g. every one a duplicate) launched no
+	 * jobs, so no job completion will ever finalize it - settle it here. No-ops when jobs are
+	 * still pending; harmless if the async jobs already finished and settled it. */
+	private void dispatchAndSettle(List<Upload> children, UploadBatch batch) {
 		for (Upload upload : children) {
 			if (upload.getStatus() == UploadStatus.QUEUED) {
 				jobLauncher.launch(upload.getId());
 			}
 		}
-		// A batch whose files all settled at staging (e.g. every one a duplicate) launched
-		// no jobs, so no job completion will ever finalize it - settle it here. No-ops when
-		// jobs are still pending; harmless if the async jobs already finished and settled it.
 		batchFinalizer.maybeFinalize(batch.getId());
-		return uploadBatchRepository.findById(batch.getId()).orElse(batch);
 	}
 
 	// Plain save (not @Transactional) - this is a self-invoked private call, so a Spring AOP

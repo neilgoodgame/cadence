@@ -56,13 +56,16 @@ def recompute_best_efforts(
         records = list(activity.records.order_by("t"))
         if records:
             power_series = [r.power for r in records]
-            hr_series = [r.heartrate for r in records]
+            hr_series = [None if r.hr_excluded else r.heartrate for r in records]
+            hr_excluded = [r.hr_excluded for r in records]
             t_series = [r.t for r in records]
             distance_series = [r.distance_km for r in records]
             if kind:
-                compute_kind_best_efforts(activity, athlete, kind, power_series, t_series, distance_series, hr_series)
+                compute_kind_best_efforts(
+                    activity, athlete, kind, power_series, t_series, distance_series, hr_series, hr_excluded
+                )
             else:
-                update_best_efforts(activity, athlete, power_series, t_series, distance_series, hr_series)
+                update_best_efforts(activity, athlete, power_series, t_series, distance_series, hr_series, hr_excluded)
         on_progress(i + 1)
 
     return total
@@ -203,3 +206,14 @@ def apply_threshold_decay() -> None:
                 resimulate_suffix(athlete, field, today)
             except Exception:
                 logger.exception("Threshold decay daily job failed for athlete %s field %s", athlete.pk, field)
+
+
+# acks_late + reject_on_worker_lost: a worker killed mid-rebuild (its transaction rolls back) gets
+# the task redelivered instead of leaving the job processing forever - run_job re-runs a job that
+# isn't finished, and a duplicate delivery waits for the rebuild lock and then finds it ready.
+@shared_task(max_retries=0, acks_late=True, reject_on_worker_lost=True)  # type: ignore[untyped-decorator]
+def run_threshold_rebuild(job_id: str) -> None:
+    """See athletes/threshold_rebuild.py."""
+    from .threshold_rebuild import run_job
+
+    run_job(job_id)

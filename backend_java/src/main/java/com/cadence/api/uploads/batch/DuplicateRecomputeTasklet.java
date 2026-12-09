@@ -1,11 +1,12 @@
 package com.cadence.api.uploads.batch;
 
+import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
-import com.cadence.api.activities.ActivityService;
 import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ThresholdHistory;
 import com.cadence.api.athletes.ThresholdHistoryKind;
 import com.cadence.api.athletes.ThresholdHistoryRepository;
+import com.cadence.api.athletes.ThresholdRebuildJobService;
 import com.cadence.api.uploads.Upload;
 import com.cadence.api.uploads.UploadRepository;
 import java.time.LocalDate;
@@ -33,10 +34,14 @@ import org.springframework.transaction.annotation.Transactional;
  * (the new activity, if it's the demoted side, was already excluded from the ledger by the
  * duplicate filter before {@code thresholdHistoryStep} ran), so nothing needs rebuilding.
  *
+ * <p>Issue #653: the rebuild is queued as a {@link com.cadence.api.athletes.ThresholdRebuildJob},
+ * as a merge's is (issue #648), rather than run here - inside the step it held a second pooled
+ * connection for as long as it ran, which can be minutes. The job replays only from the demoted
+ * activity's date onward (issue #545). It is queued in a transaction of its own (see
+ * {@link ThresholdRebuildJobService#queueInOwnTransaction}).
+ *
  * <p>Failures are logged, not propagated: the upload has already succeeded and a failed job here
- * would make {@link UploadJobExecutionListener} flip it to FAILED. The rebuild itself is the
- * from-date variant (issue #545) - it replays only from the demoted activity's date onward, not
- * the athlete's whole history.
+ * would make {@link UploadJobExecutionListener} flip it to FAILED.
  */
 @Component
 public class DuplicateRecomputeTasklet implements Tasklet {
@@ -46,17 +51,17 @@ public class DuplicateRecomputeTasklet implements Tasklet {
 	private final UploadJobContextRegistry contextRegistry;
 	private final UploadRepository uploadRepository;
 	private final ThresholdHistoryRepository thresholdHistoryRepository;
-	private final ActivityService activityService;
 	private final ActivityRepository activityRepository;
+	private final ThresholdRebuildJobService rebuildJobService;
 
 	public DuplicateRecomputeTasklet(UploadJobContextRegistry contextRegistry, UploadRepository uploadRepository,
-			ThresholdHistoryRepository thresholdHistoryRepository, ActivityService activityService,
-			ActivityRepository activityRepository) {
+			ThresholdHistoryRepository thresholdHistoryRepository, ActivityRepository activityRepository,
+			ThresholdRebuildJobService rebuildJobService) {
 		this.contextRegistry = contextRegistry;
 		this.uploadRepository = uploadRepository;
 		this.thresholdHistoryRepository = thresholdHistoryRepository;
-		this.activityService = activityService;
 		this.activityRepository = activityRepository;
+		this.rebuildJobService = rebuildJobService;
 	}
 
 	@Override
@@ -72,14 +77,20 @@ public class DuplicateRecomputeTasklet implements Tasklet {
 			if (upload == null) {
 				return RepeatStatus.FINISHED;
 			}
+			// A demoted activity deleted in the meantime took its threshold history with it (ON
+			// DELETE CASCADE), so there is nothing of its to rebuild.
+			Activity demoted = activityRepository.findById(change.demotedActivityId()).orElse(null);
+			if (demoted == null) {
+				return RepeatStatus.FINISHED;
+			}
 			Set<ThresholdField> fields = affectedFields(change);
-			// Issue #545: the recompute can start at the demoted activity's own date - its
-			// duplicate status is the only thing that changed. A missing activity (deleted in the
-			// meantime) falls back to the full rebuild via a null date.
-			LocalDate fromDate = activityRepository.findById(change.demotedActivityId())
-					.map(a -> a.getStartDate().atZone(ZoneOffset.UTC).toLocalDate())
-					.orElse(null);
-			activityService.recomputeAfterDuplicateChange(upload.getAthlete(), fields, fromDate);
+			// Issue #545: the rebuild can start at the demoted activity's own date - its duplicate
+			// status is the only thing that changed. No fields: queue() queues nothing.
+			LocalDate fromDate = demoted.getStartDate().atZone(ZoneOffset.UTC).toLocalDate();
+			// Its own transaction: a failed insert must not mark this step's rollback-only, which would
+			// fail the (already READY) upload despite the catch below. The upload and the duplicate
+			// mark were committed by earlier steps, so the job can start as soon as it is saved.
+			rebuildJobService.queueInOwnTransaction(upload.getAthlete(), demoted, fields, fromDate);
 		}
 		catch (RuntimeException e) {
 			log.error("Post-upload duplicate recompute failed for upload {} (upload itself is unaffected)", uploadId, e);

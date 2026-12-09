@@ -265,3 +265,43 @@ class RunningPowerSourceRecomputeJob(PrefixedIDModel):
 
     def __str__(self) -> str:
         return f"{self.athlete_id} running-power-source recompute ({self.status})"
+
+
+THRESHOLD_REBUILD_PHASE_CHOICES = [*THRESHOLD_FIELD_CHOICES, ("tss", "TSS")]
+
+
+class ThresholdRebuildJob(PrefixedIDModel):
+    """One queued run of the athlete-wide threshold-ledger/TSS rebuild that follows a merge - see
+    athletes/threshold_rebuild.py. The merge itself only re-derives the target's own stats; this
+    rebuild re-reads every later activity, which on an old activity takes minutes - past
+    CloudFront's 120s origin timeout when it ran inside the merge request - so it runs as a
+    Celery task after the merge and the frontend polls this row for progress. Mirrors
+    backend_java's ThresholdRebuildJob - keep the two in sync.
+    """
+
+    id_prefix = "trb"
+
+    athlete = models.ForeignKey(User, on_delete=models.CASCADE, related_name="threshold_rebuild_jobs")
+    # The merge target the rebuild was queued for. SET_NULL: the job stays a valid record of the
+    # rebuild if the activity is later deleted.
+    activity = models.ForeignKey(
+        Activity, on_delete=models.SET_NULL, null=True, blank=True, related_name="threshold_rebuild_jobs"
+    )
+    # Threshold field wire values, in rebuild order.
+    fields = models.JSONField()
+    from_date = models.DateField()
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default="queued")
+    # Which step is running: a threshold field's ledger, then "tss". The counts restart each phase.
+    phase = models.CharField(max_length=20, choices=THRESHOLD_REBUILD_PHASE_CHOICES, null=True, blank=True)  # noqa: DJ001 -- null until started, as in backend_java
+    processed_items = models.IntegerField(default=0)
+    total_items = models.IntegerField(null=True, blank=True)
+    error_message = models.CharField(max_length=500, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.athlete_id} threshold rebuild ({self.status})"

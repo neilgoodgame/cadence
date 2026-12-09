@@ -31,12 +31,14 @@ public class ActivityPostProcessingService {
 	private final WorkoutAutoMatchService workoutAutoMatchService;
 	private final ThresholdHistoryService thresholdHistoryService;
 	private final ThresholdSuggestionService thresholdSuggestionService;
+	private final DeferredThresholdRebuild deferredRebuild;
 
 	public ActivityPostProcessingService(ActivityRepository activityRepository, ActivityService activityService,
 			DerivedStatsRecomputeService derivedStatsRecomputeService,
 			DurationCurveRecomputeService durationCurveRecomputeService,
 			BestEffortRecomputeService bestEffortRecomputeService, WorkoutAutoMatchService workoutAutoMatchService,
-			ThresholdHistoryService thresholdHistoryService, ThresholdSuggestionService thresholdSuggestionService) {
+			ThresholdHistoryService thresholdHistoryService, ThresholdSuggestionService thresholdSuggestionService,
+			DeferredThresholdRebuild deferredRebuild) {
 		this.activityRepository = activityRepository;
 		this.activityService = activityService;
 		this.derivedStatsRecomputeService = derivedStatsRecomputeService;
@@ -45,6 +47,7 @@ public class ActivityPostProcessingService {
 		this.workoutAutoMatchService = workoutAutoMatchService;
 		this.thresholdHistoryService = thresholdHistoryService;
 		this.thresholdSuggestionService = thresholdSuggestionService;
+		this.deferredRebuild = deferredRebuild;
 	}
 
 	/** Avg/norm/max power, avg/max HR, cadence, elevation, calories, TRIMP, run air temp/
@@ -136,8 +139,21 @@ public class ActivityPostProcessingService {
 		// own date - the merge only rewrote its streams, so nothing earlier in the ledger can
 		// have changed.
 		LocalDate fromDate = activity.getStartDate().atZone(ZoneOffset.UTC).toLocalDate();
-		activityService.recomputeAfterDuplicateChange(activity.getAthlete(), thresholdFields, fromDate);
+		// Issue #652: under a DeferredThresholdRebuild scope (a REST or MCP action), queued as one
+		// ThresholdRebuildJob instead of run here - inline it can outlast CloudFront's timeout.
+		if (!deferredRebuild.defer(activity, thresholdFields, fromDate)) {
+			activityService.recomputeAfterDuplicateChange(activity.getAthlete(), thresholdFields, fromDate);
+		}
 
+		workoutAutoMatchService.attemptMatch(targetId);
+	}
+
+	/** {@link #recomputeAfterMerge} without the athlete-wide cascade: the target's own stats and
+	 * its workout-match attempt only. For a merge that queues the cascade as a {@code
+	 * ThresholdRebuildJob} (or skips it) instead of running it inside its own request. */
+	@Transactional
+	public void recomputeAfterMergeWithoutCascade(String targetId) {
+		recomputeActivityLevelOnly(targetId);
 		workoutAutoMatchService.attemptMatch(targetId);
 	}
 

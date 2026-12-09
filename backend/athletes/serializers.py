@@ -7,7 +7,7 @@ from accounts.models import User
 from core.race_distances import RACE_DISTANCE_BUCKETS
 from courses.sections import ALGORITHMS, SectionSettings
 
-from .models import BestEffortRecomputeJob, RunningPowerSourceRecomputeJob, ZoneSet
+from .models import BestEffortRecomputeJob, RunningPowerSourceRecomputeJob, ThresholdRebuildJob, ZoneSet
 from .zones import reference_for
 
 
@@ -221,6 +221,35 @@ class BestEffortRecomputeJobSerializer(serializers.ModelSerializer):
 
     def get_object(self, obj: BestEffortRecomputeJob) -> str:
         return "best_effort_recompute_job"
+
+
+class ThresholdRebuildJobSerializer(serializers.ModelSerializer):
+    """GET /v1/athletes/{id}/threshold-rebuild-jobs/{job_id}. phase/processed_items/total_items
+    describe the step in progress - each threshold field's ledger in turn, then "tss"; the counts
+    restart at each phase."""
+
+    object = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ThresholdRebuildJob
+        fields = [
+            "id",
+            "object",
+            "status",
+            "phase",
+            "processed_items",
+            "total_items",
+            "error_message",
+            "activity_id",
+            "fields",
+            "from_date",
+            "created_at",
+            "started_at",
+            "completed_at",
+        ]
+
+    def get_object(self, obj: ThresholdRebuildJob) -> str:
+        return "threshold_rebuild_job"
 
 
 class RunningPowerSourceRecomputeJobSerializer(serializers.ModelSerializer):

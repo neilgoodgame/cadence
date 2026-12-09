@@ -11,7 +11,7 @@ inherited scope/ownership helpers are underscore-prefixed instead.
 
 import base64
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from django.db.models import Exists, F, Min, OuterRef, Q
 from django.db.models.functions import Mod
@@ -27,8 +27,16 @@ from core.cql.compiler import compile_ast_to_q
 from core.cql.parser import parse
 from core.units import parse_distance_meters
 
-from . import activity_source_service, merge_rule_service, stream_flag_service, stream_patch_service
+from . import (
+    activity_source_service,
+    merge_rule_service,
+    stream_clean_service,
+    stream_flag_service,
+    stream_patch_service,
+    stream_repair_proposal,
+)
 from .comments import resolve_parent_comment
+from .deferred_rebuild import deferred_threshold_rebuild
 from .duplicate_batches import resolve_duplicates_batch as resolve_duplicates_batch_action
 from .duplicate_batches import undo_batch as undo_batch_action
 from .merge_apply import CopyMode, NullPolicy, ZeroPolicy
@@ -86,6 +94,10 @@ DEFAULT_STREAM_FIELDS = ["power", "heartrate", "cadence", "altitude"]
 STREAM_RESOLUTION_STEP = 15  # "low" resolution only - matches the Java tool, no resolution param exposed.
 
 # Duration-in-seconds keys DurationCurve.points is stored under, per activities/models.py.
+# propose_stream_repair keeps every second of a stretch up to this long, then every Nth one - the
+# same 15 s thinning get_activity_stream_summary applies.
+_PROPOSAL_DOWNSAMPLE_OVER_S = 120
+_PROPOSAL_DOWNSAMPLE_STEP_S = 15
 _CURVE_KEYS = {"sec5": "5", "min1": "60", "min5": "300", "min20": "1200", "min60": "3600"}
 
 
@@ -178,6 +190,15 @@ def _parse_zero_policy(value: str | None) -> ZeroPolicy:
     return value
 
 
+def _parse_threshold_rebuild(value: str | None) -> Literal["queue", "skip"]:
+    """merge_activities' `threshold_rebuild` param - defaults to queue, the REST default."""
+    if value is None:
+        return "queue"
+    if value not in ("queue", "skip"):
+        raise ValidationError({"threshold_rebuild": "threshold_rebuild must be 'queue' or 'skip'."})
+    return value  # type: ignore[return-value]
+
+
 def _merge_record_summary(merge: Merge) -> dict[str, Any]:
     """get_merge/list_merges' return shape - the merge record itself, not the before/after
     summary merge_activities/run_merge returns (MergeResult is for an in-progress call's own
@@ -210,6 +231,18 @@ def _merge_rule_response(sport: str, rule: Any) -> dict[str, Any]:
         "fields": rule.fields,
         "null_policy": rule.null_policy,
     }
+
+
+def _parse_segments(segments: Any) -> str | list[tuple[int, int]]:
+    """'flagged' or a list of [start_t, end_t] int pairs; anything else is a clean 400 (as in the Java tool)."""
+    if segments == "flagged":
+        return "flagged"
+    if isinstance(segments, list) and all(
+        isinstance(s, (list, tuple)) and len(s) == 2 and all(isinstance(v, int) and not isinstance(v, bool) for v in s)
+        for s in segments
+    ):
+        return [(s[0], s[1]) for s in segments]
+    raise ValidationError({"segments": "segments must be 'flagged' or a list of [start_t, end_t] pairs."})
 
 
 def _encode_cursor(activity: Activity) -> str:
@@ -612,6 +645,7 @@ class ActivityMCPTools(ScopedMCPToolset):
         copy_mode: str | None = None,
         source_kind: str | None = None,
         zeros: str | None = None,
+        threshold_rebuild: str | None = None,
     ) -> MergeResult:
         """Issue #501: copies fields from source_id into target_id - the target's timeline is
         authoritative, no stream rows are created or deleted. Resolves offset_seconds
@@ -641,7 +675,14 @@ class ActivityMCPTools(ScopedMCPToolset):
         happened mid-effort, not a real stop) the same as a missing source sample, so it's then
         subject to `nulls` like any other gap; "keep" copies a dropout zero through unchanged,
         the pre-#541 behavior. field_counts in the result gains a dropouts_nulled count per
-        field, always 0 outside power."""
+        field, always 0 outside power. threshold_rebuild controls the athlete-wide
+        threshold-history/TSS rebuild a real merge needs (it re-reads every later activity, so on
+        an old activity it takes minutes): "queue" (default) runs it in the background after the
+        merge is saved - the result's threshold_rebuild_job_id is then set, and
+        get_threshold_rebuild_job reports its progress; "skip" leaves it for the athlete to run
+        later. The result's threshold_rebuild says which happened: queued, skipped, or not_needed
+        (nothing merged can define a threshold). threshold_rebuild_activity_count (also set on a
+        preview) is how many activities the rebuild re-rates."""
         self._require_scope(ACTIVITIES_WRITE)
         target = get_object_or_404(Activity, pk=target_id)
         self._require_write(target.athlete_id)
@@ -658,6 +699,7 @@ class ActivityMCPTools(ScopedMCPToolset):
             copy_mode=_parse_copy_mode(copy_mode),
             source_kind=source_kind,
             zero_policy=_parse_zero_policy(zeros),
+            threshold_rebuild=_parse_threshold_rebuild(threshold_rebuild),
         )
 
     def unmerge_activity(self, activity_id: str, merge_id: str | None = None) -> dict[str, Any]:
@@ -675,8 +717,10 @@ class ActivityMCPTools(ScopedMCPToolset):
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        undo_merge(activity_id, merge_id=merge_id)
-        return self.get_activity(activity_id)
+        # Issue #652: the athlete-wide rebuild is queued as a job, as the REST endpoint's is.
+        with deferred_threshold_rebuild() as rebuild:
+            undo_merge(activity_id, merge_id=merge_id)
+        return {**self.get_activity(activity_id), **rebuild.response_fields()}
 
     def list_activity_sources(self, activity_id: str) -> list[dict[str, Any]]:
         """Issue #503 (phases 1-3): every non-primary stream kept alongside activity_id - power,
@@ -734,14 +778,16 @@ class ActivityMCPTools(ScopedMCPToolset):
         named source_id's stream (from list_activity_sources) - e.g. switching a ride's power
         back to its Garmin/pedal reading after a Zwift copy became primary. The stream being
         replaced is itself kept as a new source (never lost), so this can always be reversed by
-        calling it again with the other source's id. Reruns the same recompute cascade a merge
-        triggers, so TSS/FTP-candidate data reflects the new primary immediately. field must be
-        "power", "heartrate", or "cadence"."""
+        calling it again with the other source's id. The activity's own stats reflect the new
+        primary immediately; the athlete-wide threshold/TSS rebuild is queued as a background job
+        (threshold_rebuild_job_id), as a merge's is. field must be "power", "heartrate", or
+        "cadence"."""
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        activity_source_service.set_primary_source(activity_id, field, source_id)
-        return self.get_activity(activity_id)
+        with deferred_threshold_rebuild() as rebuild:
+            activity_source_service.set_primary_source(activity_id, field, source_id)
+        return {**self.get_activity(activity_id), **rebuild.response_fields()}
 
     def detach_source(self, activity_id: str, source_id: str, preview: bool = True) -> dict[str, Any]:
         """Issue #542: removes an attached source (from list_activity_sources) that was never
@@ -754,32 +800,209 @@ class ActivityMCPTools(ScopedMCPToolset):
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        needs_restore = activity_source_service.detach_source(activity_id, source_id, preview)
+        with deferred_threshold_rebuild(preview=preview) as rebuild:
+            needs_restore = activity_source_service.detach_source(activity_id, source_id, preview)
         result = self.get_activity(activity_id)
         result["needs_restore"] = needs_restore
+        result.update(rebuild.response_fields())
         return result
 
     def detect_stream_flags(
-        self, activity_id: str, field: str, kind: str, reference: str | None = None
+        self,
+        activity_id: str,
+        field: str,
+        kind: str,
+        reference: str | None = None,
+        tolerance_bpm: float | None = None,
+        lock_min_duration_s: int | None = None,
+        tau_s: int | None = None,
+        residual_bpm: float | None = None,
+        model_min_duration_s: int | None = None,
+        window_s: int | None = None,
+        n_sigma: float | None = None,
+        max_rate_bpm_per_s: float | None = None,
+        lock_max_gap_s: int | None = None,
+        model_max_gap_s: int | None = None,
+        spike_adjacent_s: int | None = None,
     ) -> dict[str, Any]:
-        """Issue #540 (phase 6): detects contact-loss or cadence-lock runs on one of activity_id's
-        streams - read-only, always recomputed fresh, never persisted, same stance
-        compare_streams' own dropout detection already takes. kind="contact_loss":
-        field="power" re-runs compare_streams' own dropout detection; field="heartrate" or
-        "cadence" instead detects a physiologically-impossible second-to-second jump (frozen or
-        garbage sensor value), confirmed only when reference stays smooth and plausible
-        throughout the run - with no reference, nothing is confirmed. kind="cadence_lock" (field
-        must be "heartrate") detects a wrist HR stream correlating with activity_id's own cadence
-        instead of a true pulse signal; each flagged segment's reference_confirmed is true only
-        when reference was given and tracked HR less well than cadence did - with no reference,
-        segments are flagged on the cadence correlation alone (weaker evidence); don't treat an
-        unconfirmed segment the same as a confirmed one. reference accepts either "primary" or a
-        real source id from list_activity_sources."""
+        """Issues #540/#636: detects bad stretches in one of activity_id's streams - read-only,
+        always recomputed fresh, never persisted. kind:
+        - "contact_loss" (power/heartrate/cadence): power dropouts, or physiologically-impossible
+          HR/cadence jumps; needs reference to confirm anything.
+        - "cadence_lock" (heartrate): HR within tolerance_bpm (default 5) of step rate (cadence x2,
+          or x1 for devices that report steps/min) for lock_min_duration_s (default 60) or longer,
+          bridging gaps of up to lock_max_gap_s (default 10) off-lock or missing-HR seconds.
+          Each segment's multiplier says which. Runs and walks only; otherwise listed in skipped.
+        - "hr_model" (heartrate, needs power): HR modelled as a + b x power smoothed over tau_s
+          (default 45) + drift, fitted on this activity's trusted seconds (or the athlete's
+          recent same-sport activities); flags HR more than residual_bpm (default 15) from the
+          prediction for model_min_duration_s (default 30) or longer, bridging gaps of up to
+          model_max_gap_s (default 10). The fit is returned as model. Skipped on multisport
+          sessions; run it on the legs.
+        - "spike" (heartrate/power): short glitches - Hampel filter (window_s default 21, n_sigma
+          default 3) plus, for heartrate, a jump-and-back rate limit (max_rate_bpm_per_s default
+          4.5).
+        - "all": every kind that applies to field, merged; each segment lists its kinds. A spike
+          within spike_adjacent_s (default 10) of a cadence_lock/hr_model segment widens that
+          segment instead of being listed on its own. Kinds that couldn't run are in skipped.
+        cadence_lock, hr_model and spike need no reference. When reference ("primary" or a source
+        id from list_activity_sources) is given, segments it disagrees with are
+        reference_confirmed and segments it agrees with are dropped. Don't treat an unconfirmed
+        segment the same as a confirmed one. Omitted thresholds use the defaults; the response's
+        params echoes the values used."""
         self._require_scope(ACTIVITIES_READ)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_read(activity.athlete_id)
-        result = stream_flag_service.detect_stream_flags(activity_id, field, kind, reference)
+        params = {
+            "tolerance_bpm": tolerance_bpm,
+            "lock_min_duration_s": lock_min_duration_s,
+            "tau_s": tau_s,
+            "residual_bpm": residual_bpm,
+            "model_min_duration_s": model_min_duration_s,
+            "window_s": window_s,
+            "n_sigma": n_sigma,
+            "max_rate_bpm_per_s": max_rate_bpm_per_s,
+            "lock_max_gap_s": lock_max_gap_s,
+            "model_max_gap_s": model_max_gap_s,
+            "spike_adjacent_s": spike_adjacent_s,
+        }
+        result = stream_flag_service.detect_stream_flags(activity_id, field, kind, reference, params)
         return stream_flag_service.stream_flags_response(result)
+
+    def propose_stream_repair(
+        self,
+        activity_id: str,
+        field: str,
+        segments: list[list[int]] | str,
+        kind: str | None = None,
+        method: str = "auto",
+        interpolate_max_s: int = 30,
+        tolerance_bpm: float | None = None,
+        lock_min_duration_s: int | None = None,
+        tau_s: int | None = None,
+        residual_bpm: float | None = None,
+        model_min_duration_s: int | None = None,
+        window_s: int | None = None,
+        n_sigma: float | None = None,
+        max_rate_bpm_per_s: float | None = None,
+        lock_max_gap_s: int | None = None,
+        model_max_gap_s: int | None = None,
+        spike_adjacent_s: int | None = None,
+    ) -> dict[str, Any]:
+        """Issue #636 (part 2): proposes replacement values for bad stretches of activity_id's
+        heartrate or power - read-only, nothing is changed. segments is "flagged" (runs
+        detect_stream_flags now with kind, required in that case, and the threshold params) or
+        explicit [start_t, end_t] pairs. method: "interpolate" draws a straight line between the
+        trusted values just outside each end; "model" fills heartrate from the power-to-HR model,
+        shifted to meet those values; "auto" (default) interpolates stretches shorter than
+        interpolate_max_s (default 30) and uses the model for longer ones, falling back to
+        interpolation (fallback says why) when there is no usable model. power supports
+        interpolation only. Each segment returns original and proposed per second, the anchors
+        used, and the mean and largest change; t, original and proposed are downsampled to every
+        15th second for a segment over 120 s, but stats always use every second. This only
+        proposes - it does not apply anything."""
+        self._require_scope(ACTIVITIES_READ)
+        activity = get_object_or_404(Activity, pk=activity_id)
+        self._require_read(activity.athlete_id)
+        params = {
+            "tolerance_bpm": tolerance_bpm,
+            "lock_min_duration_s": lock_min_duration_s,
+            "tau_s": tau_s,
+            "residual_bpm": residual_bpm,
+            "model_min_duration_s": model_min_duration_s,
+            "window_s": window_s,
+            "n_sigma": n_sigma,
+            "max_rate_bpm_per_s": max_rate_bpm_per_s,
+            "lock_max_gap_s": lock_max_gap_s,
+            "model_max_gap_s": model_max_gap_s,
+            "spike_adjacent_s": spike_adjacent_s,
+        }
+        normalized = _parse_segments(segments)
+        result = stream_repair_proposal.propose_repair(
+            activity_id, field, normalized, kind, params, method, interpolate_max_s
+        )
+        response = stream_repair_proposal.repair_proposal_response(result)
+        for segment in response["segments"]:
+            if len(segment["t"]) > _PROPOSAL_DOWNSAMPLE_OVER_S:
+                for key in ("t", "original", "proposed"):
+                    segment[key] = segment[key][::_PROPOSAL_DOWNSAMPLE_STEP_S]
+        return response
+
+    def clean_stream(
+        self,
+        activity_id: str,
+        field: str,
+        segments: list[list[int]] | str,
+        kind: str | None = None,
+        method: str = "auto",
+        interpolate_max_s: int = 30,
+        preview: bool = True,
+        exclude_from_hr_metrics: bool = False,
+        tolerance_bpm: float | None = None,
+        lock_min_duration_s: int | None = None,
+        tau_s: int | None = None,
+        residual_bpm: float | None = None,
+        model_min_duration_s: int | None = None,
+        window_s: int | None = None,
+        n_sigma: float | None = None,
+        max_rate_bpm_per_s: float | None = None,
+        lock_max_gap_s: int | None = None,
+        model_max_gap_s: int | None = None,
+        spike_adjacent_s: int | None = None,
+    ) -> dict[str, Any]:
+        """Issue #636 (part 3): repairs bad stretches of activity_id's heartrate or power in a
+        single-source stream - writes the values propose_stream_repair would propose (same
+        segments/kind/method/interpolate_max_s and threshold params; see it for what they mean)
+        into the activity's own stream, then recomputes every stat. Use this when there is no
+        second source to copy from (otherwise patch_stream). The values are recomputed here, never
+        taken from you. Returns the segments actually applied, each with the method used and its
+        mean and largest change; segments="flagged" is detected live, so a preview and a later
+        commit can differ if the data changed. preview defaults to true - call again with
+        preview=false to apply. Rejected (409-equivalent) if a segment overlaps another active
+        patch on this activity/field. exclude_from_hr_metrics (heartrate only, default false) keeps the
+        repaired seconds out of every HR-based stat - avg/max HR, HR zones, TRIMP, HR TSS, HR
+        curves and best efforts, decoupling - instead of counting the filled-in values; the values
+        stay on the stream, and undo gives the seconds back. Undo with unpatch_stream;
+        list_stream_patches shows what is applied."""
+        self._require_scope(ACTIVITIES_WRITE)
+        activity = get_object_or_404(Activity, pk=activity_id)
+        self._require_write(activity.athlete_id)
+        params = {
+            "tolerance_bpm": tolerance_bpm,
+            "lock_min_duration_s": lock_min_duration_s,
+            "tau_s": tau_s,
+            "residual_bpm": residual_bpm,
+            "model_min_duration_s": model_min_duration_s,
+            "window_s": window_s,
+            "n_sigma": n_sigma,
+            "max_rate_bpm_per_s": max_rate_bpm_per_s,
+            "lock_max_gap_s": lock_max_gap_s,
+            "model_max_gap_s": model_max_gap_s,
+            "spike_adjacent_s": spike_adjacent_s,
+        }
+        with deferred_threshold_rebuild(preview=preview) as rebuild:
+            result = stream_clean_service.clean_stream(
+                activity_id,
+                field,
+                _parse_segments(segments),
+                kind,
+                params,
+                method,
+                interpolate_max_s,
+                preview=preview,
+                exclude_from_hr_metrics=exclude_from_hr_metrics,
+            )
+        return {**stream_clean_service.stream_clean_response(result), **rebuild.response_fields()}
+
+    def list_stream_patches(self, activity_id: str, field: str | None = None) -> dict[str, Any]:
+        """Issue #636 (part 3): every stream patch on activity_id (newest first), applied or
+        already undone - id, field, mode ("from_source", "interpolate" or "model"), segments,
+        created_at and undone_at (null while applied). Use it to find a patch_id for
+        unpatch_stream, or to check what a repair left in place."""
+        self._require_scope(ACTIVITIES_READ)
+        activity = get_object_or_404(Activity, pk=activity_id)
+        self._require_read(activity.athlete_id)
+        return {"object": "list", "data": stream_clean_service.list_patches(activity_id, field)}
 
     def patch_stream(
         self,
@@ -800,17 +1023,21 @@ class ActivityMCPTools(ScopedMCPToolset):
         patches whatever it currently finds - flags are never stored, so the response always
         echoes the segments actually applied, not just a count, since a preview and its later
         commit could otherwise silently diverge if the underlying data changes between the two.
+        Flagged detection uses default thresholds and, with a reference, patches only
+        reference_confirmed segments. Seconds from_source lacks keep their original value.
         Rejected (409-equivalent) if segments overlap another active patch on this activity/
         field - keeps undo order-independent. preview defaults to true here (the opposite of the
-        web app's own default) - call again with preview=false once you're happy with it."""
+        web app's own default) - call again with preview=false once you're happy with it. With no
+        second source to copy from, use clean_stream instead."""
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        normalized_segments = segments if segments == "flagged" else [tuple(s) for s in segments]
-        result = stream_patch_service.patch_stream(
-            activity_id, field, from_source, normalized_segments, kind=kind, reference=reference, preview=preview
-        )
-        return stream_patch_service.stream_patch_response(result)
+        normalized_segments = _parse_segments(segments)
+        with deferred_threshold_rebuild(preview=preview) as rebuild:
+            result = stream_patch_service.patch_stream(
+                activity_id, field, from_source, normalized_segments, kind=kind, reference=reference, preview=preview
+            )
+        return {**stream_patch_service.stream_patch_response(result), **rebuild.response_fields()}
 
     def unpatch_stream(self, activity_id: str, patch_id: str | None = None) -> dict[str, Any]:
         """Issue #540 (phase 6): undoes one of activity_id's active StreamPatches (from
@@ -822,8 +1049,9 @@ class ActivityMCPTools(ScopedMCPToolset):
         self._require_scope(ACTIVITIES_WRITE)
         activity = get_object_or_404(Activity, pk=activity_id)
         self._require_write(activity.athlete_id)
-        patch = stream_patch_service.unpatch_stream(activity_id, patch_id)
-        return {"patch_id": patch.id, "undone_at": patch.undone_at}
+        with deferred_threshold_rebuild() as rebuild:
+            patch = stream_patch_service.unpatch_stream(activity_id, patch_id)
+        return {"patch_id": patch.id, "undone_at": patch.undone_at, **rebuild.response_fields()}
 
     def set_merge_rule(
         self,

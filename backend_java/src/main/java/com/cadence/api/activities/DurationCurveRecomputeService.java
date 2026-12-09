@@ -60,8 +60,9 @@ public class DurationCurveRecomputeService {
 			if (records.isEmpty()) return null;
 			List<Integer> powerSeries = RunningPowerSanitizer.sanitize(records.stream().map(Record::getPower).toList(),
 					activity.getSport(), activity.getAthlete().getMaxRunningPowerWatts());
-			List<Integer> hrSeries = records.stream().map(Record::getHeartrate).toList();
-			computeService.computeForActivity(activity, powerSeries, hrSeries);
+			List<Integer> hrSeries = records.stream().map(Record::getHeartrateForStats).toList();
+			computeService.computeForActivity(activity, powerSeries, hrSeries,
+					records.stream().map(Record::isHrExcluded).toList());
 			return null;
 		});
 	}

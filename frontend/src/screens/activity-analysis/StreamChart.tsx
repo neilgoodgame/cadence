@@ -5,6 +5,7 @@ import { scaleLinear } from "d3-scale";
 import { area, line } from "d3-shape";
 import { getStreams } from "../../api/activities";
 import type { Activity } from "../../api/types";
+import { segmentToX, timeToX, type FlaggedSegments, type ProposedSegments } from "./flaggedRanges";
 
 type Metric = "power" | "heartrate" | "cadence";
 
@@ -19,6 +20,7 @@ const HEIGHT = 230;
 const MARGIN = { top: 10, right: 16, bottom: 24, left: 40 };
 
 interface Sample {
+  t: number;
   x: number;
   power: number | null;
   heartrate: number | null;
@@ -26,7 +28,15 @@ interface Sample {
   altitude: number | null;
 }
 
-export function StreamChart({ activity }: { activity: Activity }) {
+export function StreamChart({
+  activity,
+  flagged,
+  proposed,
+}: {
+  activity: Activity;
+  flagged?: FlaggedSegments;
+  proposed?: ProposedSegments;
+}) {
   const [metric, setMetric] = useState<Metric>(activity.avg_power ? "power" : "heartrate");
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -42,6 +52,7 @@ export function StreamChart({ activity }: { activity: Activity }) {
     const length = fields.time?.length ?? 0;
     const useDistance = activity.has_gps && fields.distance;
     return Array.from({ length }, (_, i) => ({
+      t: fields.time![i] ?? 0,
       x: useDistance ? (fields.distance![i] ?? 0) : (fields.time![i] ?? 0),
       power: fields.power?.[i] ?? null,
       heartrate: fields.heartrate?.[i] ?? null,
@@ -61,7 +72,9 @@ export function StreamChart({ activity }: { activity: Activity }) {
       .range([0, innerWidth]);
 
     const metricValues = samples.map((s) => s[metric]).filter((v): v is number => v != null);
-    const yMax = max(metricValues) ?? 1;
+    // A proposed fill (e.g. clamped near max HR) can sit above anything in the stream, so it sets the scale too.
+    const proposedValues = (metric !== "cadence" ? (proposed?.[metric] ?? []) : []).flatMap((p) => p.proposed);
+    const yMax = max([...metricValues, ...proposedValues]) ?? 1;
     const y = scaleLinear().domain([0, yMax * 1.1]).range([innerHeight, 0]);
 
     const altitudeValues = samples.map((s) => s.altitude).filter((v): v is number => v != null);
@@ -81,7 +94,7 @@ export function StreamChart({ activity }: { activity: Activity }) {
       .y1((s) => yAlt(s.altitude as number));
 
     return { innerWidth, innerHeight, x, y, metricLine, elevationArea, ticks: y.ticks(4) };
-  }, [samples, metric]);
+  }, [samples, metric, proposed]);
 
   function handleMouseMove(event: React.MouseEvent<SVGSVGElement>) {
     if (!chart || !svgRef.current) return;
@@ -105,6 +118,10 @@ export function StreamChart({ activity }: { activity: Activity }) {
   }
 
   const activeMetric = METRICS.find((m) => m.key === metric)!;
+  const segments = (metric !== "cadence" && flagged?.[metric]) || [];
+  const times = samples.map((s) => s.t);
+  const xs = samples.map((s) => s.x);
+  const proposals = (metric !== "cadence" && proposed?.[metric]) || [];
   const hovered = hoverIndex != null ? samples[hoverIndex] : null;
 
   return (
@@ -149,7 +166,34 @@ export function StreamChart({ activity }: { activity: Activity }) {
           ))}
 
           <path d={chart.elevationArea(samples) ?? ""} fill="var(--line)" opacity={0.5} />
+          {segments.map((segment) => {
+            const [from, to] = segmentToX(segment, times, xs).map((v) => chart.x(v));
+            return (
+              <rect
+                key={segment.join("-")}
+                data-testid="flagged-range"
+                x={from}
+                y={0}
+                // A spike of a few seconds would otherwise be too thin to see.
+                width={Math.max(to - from, 2)}
+                height={chart.innerHeight}
+                fill="var(--ember)"
+                opacity={0.18}
+              />
+            );
+          })}
           <path d={chart.metricLine(samples) ?? ""} fill="none" stroke={activeMetric.color} strokeWidth={2} />
+          {proposals.map((proposal) => (
+            <path
+              key={proposal.start_t}
+              data-testid="proposed-fill"
+              d={proposal.t.map((t, i) => `${i === 0 ? "M" : "L"}${chart.x(timeToX(t, times, xs))},${chart.y(proposal.proposed[i])}`).join("")}
+              fill="none"
+              stroke={activeMetric.color}
+              strokeWidth={2}
+              strokeDasharray="5,3"
+            />
+          ))}
 
           {hovered && (
             <g>
@@ -159,6 +203,12 @@ export function StreamChart({ activity }: { activity: Activity }) {
           )}
         </g>
       </svg>
+
+      {segments.length > 0 && (
+        <div style={{ fontSize: 11, color: "var(--ink3)" }}>
+          Shaded: flagged by the data quality check.{proposals.length > 0 && " Dashed: proposed replacement (nothing changed yet)."}
+        </div>
+      )}
 
       {hovered && (
         <div style={{ display: "flex", gap: 18, fontSize: 12, color: "var(--ink2)" }}>

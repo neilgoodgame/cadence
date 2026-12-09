@@ -644,7 +644,12 @@ export interface MergeActivityParams {
   offset_seconds?: number | null;
   hide_source?: boolean;
   preview?: boolean;
+  /** When the athlete-wide threshold-history/TSS rebuild runs: "queue" (the default) as a
+   * background job after the merge is saved, or "skip" - rebuild later from Preferences. */
+  threshold_rebuild?: MergeThresholdRebuild;
 }
+
+export type MergeThresholdRebuild = "queue" | "skip";
 
 export interface MergeFieldCount {
   copied: number;
@@ -671,6 +676,17 @@ export interface MergeResult {
   before: MergeActivitySummary;
   after: MergeActivitySummary;
   source_hidden: boolean;
+  /** What happened to the threshold-history/TSS rebuild - null for a preview. "queued" means
+   * threshold_rebuild_job_id is set; poll it with getThresholdRebuildJob. */
+  threshold_rebuild?: "queued" | "skipped" | "done" | "not_needed" | null;
+  threshold_rebuild_job_id?: string | null;
+  /** How many activities the rebuild re-rates: this one and every later one. Set on a preview
+   * too. Null when nothing merged can define a threshold. */
+  threshold_rebuild_activity_count?: number | null;
+  /** The same count with the source hidden as well, so a client can switch it with a hide
+   * checkbox without re-running the preview. Null when there is no count or the source can't be
+   * hidden. */
+  threshold_rebuild_activity_count_hiding_source?: number | null;
 }
 
 export interface AthleteUpdate {
@@ -940,19 +956,52 @@ export interface StreamComparison {
   dropout_runs_b: DropoutRun[];
 }
 
-/** Issue #540 (phase 6). "contact_loss" (field="power"/"heartrate"/"cadence") is a frozen/
- * garbage sensor value or physiologically-impossible jump; "cadence_lock" (field="heartrate"
- * only) is a wrist HR stream correlating with cadence instead of a true pulse signal. */
-export type StreamFlagKind = "contact_loss" | "cadence_lock";
+/** Issues #540/#636. "contact_loss" (power/heartrate/cadence): frozen/garbage value or
+ * physiologically-impossible jump, needs a reference. "cadence_lock" (heartrate): HR sitting at
+ * step rate. "hr_model" (heartrate, needs power): HR far from a power-driven prediction.
+ * "spike" (heartrate/power): short glitches. "all": every kind that applies, merged. */
+export type StreamFlagKind = "contact_loss" | "cadence_lock" | "hr_model" | "spike" | "all";
+
+/** The detectors a merged segment can list - every kind except "all". */
+export type StreamFlagDetector = Exclude<StreamFlagKind, "all">;
 
 /** One flagged [start_t, end_t] inclusive span. reference_confirmed is always true for
- * contact_loss; for cadence_lock, false means this segment was flagged on the cadence
- * correlation alone, with no reference stream to confirm it - weaker evidence, don't present it
- * the same as a confirmed segment. */
+ * contact_loss; for the other kinds, false means no reference stream confirmed it - weaker
+ * evidence, don't present it the same as a confirmed segment. */
 export interface StreamFlagSegment {
   start_t: number;
   end_t: number;
   reference_confirmed: boolean;
+  kinds: StreamFlagDetector[];
+  /** Cadence lock only: the step-rate multiplier HR was locked to (cadence x 2 or x 1). */
+  multiplier: 1 | 2 | null;
+}
+
+/** Detector thresholds - every one optional on a request, all echoed back on the response. */
+export interface StreamFlagParams {
+  tolerance_bpm: number;
+  lock_min_duration_s: number;
+  tau_s: number;
+  residual_bpm: number;
+  model_min_duration_s: number;
+  window_s: number;
+  n_sigma: number;
+  max_rate_bpm_per_s: number;
+  lock_max_gap_s: number;
+  model_max_gap_s: number;
+  spike_adjacent_s: number;
+}
+
+/** The HR = a + b x smoothed power + c x minutes fit hr_model used. */
+export interface HrPowerModelFit {
+  a: number;
+  b: number;
+  c: number;
+  tau_s: number;
+  r2: number;
+  rmse_bpm: number;
+  n_samples: number;
+  fit_source: "activity" | "recent";
 }
 
 /** GET /v1/activities/{id}/streams/flags - read-only, never persisted; recomputed fresh on
@@ -961,16 +1010,56 @@ export interface StreamFlags {
   field: StreamComparisonField;
   kind: StreamFlagKind;
   segments: StreamFlagSegment[];
+  params: StreamFlagParams;
+  model: HrPowerModelFit | null;
+  /** Kinds that couldn't run, e.g. hr_model with no power or no good-enough fit. */
+  skipped: string[];
 }
 
-/** Same shape as MergeFieldCount, for the one field a patch touches - kept_original/
- * dropouts_nulled are always 0 here (a patch always applies; dropout masking is a merge/attach
- * concept, not a patch one), kept only for shape parity with the merge counts. */
+/** Issue #636 (part 2): how a flagged stretch is filled. auto interpolates short stretches and uses
+ * the power model for longer ones. */
+export type RepairMethod = "auto" | "interpolate" | "model";
+
+export interface RepairProposalSegment {
+  start_t: number;
+  end_t: number;
+  method_used: "interpolate" | "model";
+  /** Why method_used isn't what auto asked for: no power stream, or no trustworthy fit. */
+  fallback: "no_power" | "no_model" | null;
+  /** The trusted values the fill was matched to; null on a side with none. */
+  anchors: { left: number | null; right: number | null };
+  t: number[];
+  /** Null where the stream had no reading. */
+  original: (number | null)[];
+  proposed: number[];
+  stats: { mean_delta: number | null; max_abs_delta: number | null };
+}
+
+/** Nothing is written - this is only what would replace the stretch. */
+export interface RepairProposal {
+  field: StreamComparisonField;
+  method: RepairMethod;
+  model: HrPowerModelFit | null;
+  segments: RepairProposalSegment[];
+}
+
+/** Same shape as MergeFieldCount, for the one field a patch touches. kept_original is the seconds
+ * in the requested segments where the source had no reading, so the activity kept its own value.
+ * nulled and dropouts_nulled are always 0 here (a patch never writes a null, and dropout masking
+ * is a merge/attach concept), kept only for shape parity with the merge counts. */
 export interface StreamPatchFieldCount {
   copied: number;
   kept_original: number;
   nulled: number;
   dropouts_nulled: number;
+}
+
+/** Issue #652: what unmerge, primary-source, detach-source and stream patch/unpatch/clean did
+ * with the athlete-wide threshold/TSS rebuild they trigger - queued as a background job (poll it
+ * with watchThresholdRebuild), as a merge's is. Both null for a preview. */
+export interface QueuedThresholdRebuild {
+  threshold_rebuild: "queued" | "not_needed" | null;
+  threshold_rebuild_job_id: string | null;
 }
 
 /** POST /v1/activities/{id}/streams/patch. */
@@ -986,6 +1075,39 @@ export interface StreamPatchResult {
    * two. */
   segments: [number, number][];
   counts: StreamPatchFieldCount;
+}
+
+/** Issue #636 (part 3). How a patch's values were produced. */
+export type StreamPatchMode = "from_source" | "interpolate" | "model";
+
+/** POST /v1/activities/{id}/streams/clean. */
+export interface StreamCleanResult {
+  /** Null for a preview, or when there was nothing to repair. */
+  patch_id: string | null;
+  field: "heartrate" | "power";
+  mode: "interpolate" | "model" | null;
+  detected_kind: StreamFlagKind | null;
+  exclude_from_hr_metrics: boolean;
+  segments: {
+    start_t: number;
+    end_t: number;
+    method_used: "interpolate" | "model";
+    fallback: "no_power" | "no_model" | null;
+    stats: { mean_delta: number | null; max_abs_delta: number | null };
+  }[];
+}
+
+/** One row of GET /v1/activities/{id}/streams/patches. undone_at is null while applied. */
+export interface StreamPatchSummary {
+  id: string;
+  field: StreamComparisonField;
+  mode: StreamPatchMode;
+  detected_kind: StreamFlagKind | null;
+  /** True if the repaired seconds are kept out of heart-rate-based stats. */
+  exclude_from_hr_metrics: boolean;
+  segments: [number, number][];
+  created_at: string;
+  undone_at: string | null;
 }
 
 /** POST /v1/activities/{id}/streams/unpatch. */
@@ -1229,6 +1351,25 @@ export interface BestEffortRecomputeJob {
   processed_items: number;
   error_message: string;
   created_at: string;
+  completed_at: string | null;
+}
+
+/** GET /v1/athletes/{id}/threshold-rebuild-jobs/{job_id} - the rebuild a merge queues. phase is
+ * the step running (each threshold field's ledger, then "tss"); processed_items/total_items count
+ * activities within that step and restart at each phase. */
+export interface ThresholdRebuildJob {
+  id: string;
+  object: "threshold_rebuild_job";
+  status: BestEffortRecomputeJobStatus;
+  phase: ThresholdFieldName | "tss" | null;
+  processed_items: number;
+  total_items: number | null;
+  error_message: string;
+  activity_id: string | null;
+  fields: ThresholdFieldName[];
+  from_date: string;
+  created_at: string;
+  started_at: string | null;
   completed_at: string | null;
 }
 

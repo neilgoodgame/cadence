@@ -20,6 +20,7 @@ from uploads.processing import (
     update_best_efforts,
 )
 
+from . import deferred_rebuild
 from .models import Activity
 
 # A multisport parent's stream mixes sports (no fair curve/best-effort), same exclusion
@@ -60,11 +61,12 @@ def recompute_duration_curve_and_best_efforts(target_id: str) -> None:
     if not records:
         return
     power_series = [r.power for r in records]
-    hr_series = [r.heartrate for r in records]
+    hr_series = [None if r.hr_excluded else r.heartrate for r in records]
+    hr_excluded = [r.hr_excluded for r in records]
     t_series = [r.t for r in records]
     distance_series = [r.distance_km for r in records]
-    _write_duration_curves(activity, power_series, hr_series)
-    update_best_efforts(activity, athlete, power_series, t_series, distance_series, hr_series)
+    _write_duration_curves(activity, power_series, hr_series, hr_excluded)
+    update_best_efforts(activity, athlete, power_series, t_series, distance_series, hr_series, hr_excluded)
 
 
 def recompute_threshold_for_new_activity(activity: Activity) -> None:
@@ -121,8 +123,22 @@ def recompute_after_merge(target_id: str, threshold_fields: Iterable[str] | None
     # ledger and every activity's TSS/intensity need the same athlete-wide rebuild a duplicate
     # mark/unmark/set_primary already triggers. Issue #545: from this activity's own date - the
     # merge only rewrote its streams, so nothing earlier in the ledger can have changed.
-    recompute_after_duplicate_change(activity.athlete, threshold_fields, from_date=activity.start_date.date())
+    # Issue #652: under a deferred_threshold_rebuild scope (a view or MCP action), queued as one
+    # ThresholdRebuildJob instead of run here - inline it can outlast CloudFront's timeout.
+    from_date = activity.start_date.date()
+    if not deferred_rebuild.defer(activity, threshold_fields, from_date):
+        recompute_after_duplicate_change(activity.athlete, threshold_fields, from_date=from_date)
 
+    attempt_workout_match(activity, activity.athlete)
+
+
+def recompute_after_merge_without_cascade(target_id: str) -> None:
+    """recompute_after_merge without the athlete-wide cascade: the target's own stats and its
+    workout-match attempt only. For a merge that queues the cascade as a ThresholdRebuildJob (or
+    skips it) instead of running it inside its own request. Mirrors backend_java's
+    ActivityPostProcessingService.recomputeAfterMergeWithoutCascade."""
+    recompute_activity_level_only(target_id)
+    activity = Activity.objects.get(pk=target_id)
     attempt_workout_match(activity, activity.athlete)
 
 

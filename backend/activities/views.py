@@ -23,6 +23,7 @@ from gear.models import Bike, Shoe
 from uploads.processing import (
     backfill_extended_stats,
     compute_decoupling_and_durability_for_activity,
+    hr_series_for,
     rate_activity,
     recompute_after_duplicate_change,
     training_effect_label,
@@ -33,8 +34,15 @@ from workouts.inference import infer_workout
 from workouts.match_scan import DURATION_TOLERANCE_SECONDS, rank_workouts_for_activity
 from workouts.models import Workout
 
-from . import activity_source_service, stream_flag_service, stream_patch_service
+from . import (
+    activity_source_service,
+    stream_clean_service,
+    stream_flag_service,
+    stream_patch_service,
+    stream_repair_proposal,
+)
 from .comments import resolve_parent_comment
+from .deferred_rebuild import deferred_threshold_rebuild
 from .elevation import SECTION_SPORTS, ensure_elevation, rebuild_elevation, sections_payload
 from .lap_derivation import replace_laps_with_derived
 from .match_preferences import apply_match_rename, apply_match_side_effects
@@ -50,7 +58,9 @@ from .serializers import (
     DurationCurveSerializer,
     LapSerializer,
     MergeActivitiesSerializer,
+    RepairProposalSerializer,
     SetPrimarySourceSerializer,
+    StreamCleanSerializer,
     StreamPatchSerializer,
     StreamUnpatchSerializer,
     TagAttachSerializer,
@@ -584,7 +594,7 @@ class RecomputeActivityTssView(APIView):
             raise PermissionDenied("You do not have write access to that athlete's data.")
         athlete = activity.athlete
         power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
+        hr_series = hr_series_for(activity)
         if rate_activity(activity, athlete, power_series, hr_series):
             activity.save(update_fields=["intensity", "tss"])
         return Response(ActivitySerializer(activity).data)
@@ -640,6 +650,7 @@ class ActivityMergeView(APIView):
             copy_mode=data["copy_mode"],
             source_kind=data["source_kind"],
             zero_policy=data["zero_policy"],
+            threshold_rebuild=data["threshold_rebuild"],
         )
         return Response(result)
 
@@ -654,9 +665,11 @@ class ActivityUnmergeView(APIView):
         sub, _ = get_effective_athlete_id(request)
         if not user_may_write(sub, activity.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
-        undo_merge(id, merge_id=request.data.get("merge_id"))
+        # Issue #652: the athlete-wide rebuild is queued as a job, not run inside this request.
+        with deferred_threshold_rebuild() as rebuild:
+            undo_merge(id, merge_id=request.data.get("merge_id"))
         activity.refresh_from_db()
-        return Response(ActivitySerializer(activity).data)
+        return Response({**ActivitySerializer(activity).data, **rebuild.response_fields()})
 
 
 class ActivitySourcesView(APIView):
@@ -695,8 +708,9 @@ class StreamComparisonView(APIView):
 
 
 class StreamFlagsView(APIView):
-    """Issue #540 (phase 6): GET .../streams/flags - detects contact-loss or cadence-lock runs,
-    read-only, never persisted. See stream_flag_service.detect_stream_flags for the actual
+    """Issue #540 (phase 6) / #636: GET .../streams/flags - detects contact-loss, cadence-lock,
+    HR-model or spike runs, read-only, never persisted. Optional threshold overrides arrive as
+    query params named after FlagParams' fields. See stream_flag_service.detect_stream_flags for the actual
     dispatch/computation."""
 
     def get(self, request: Request, id: str) -> Response:
@@ -708,8 +722,36 @@ class StreamFlagsView(APIView):
         field = request.query_params.get("field", "")
         kind = request.query_params.get("kind", "")
         reference = request.query_params.get("reference") or None
-        result = stream_flag_service.detect_stream_flags(id, field, kind, reference)
+        params = {name: request.query_params.get(name) for name in stream_flag_service.PARAM_NAMES}
+        result = stream_flag_service.detect_stream_flags(id, field, kind, reference, params)
         return Response(stream_flag_service.stream_flags_response(result))
+
+
+class StreamRepairProposalView(APIView):
+    """Issue #636 (part 2): POST .../streams/repair-proposal - proposes replacement values for
+    flagged stretches. Read-only (a POST only because the body can be large). See
+    stream_repair_proposal.propose_repair."""
+
+    def post(self, request: Request, id: str) -> Response:
+        activity = get_object_or_404(Activity, pk=id)
+        sub, _ = get_effective_athlete_id(request)
+        if not user_may_read(sub, activity.athlete_id):
+            raise PermissionDenied("You do not have read access to that athlete's data.")
+
+        serializer = RepairProposalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        result = stream_repair_proposal.propose_repair(
+            id,
+            data["field"],
+            data["segments"],
+            kind=data["kind"],
+            params=data["params"],
+            method=data["method"],
+            interpolate_max_s=data["interpolate_max_s"],
+        )
+        return Response(stream_repair_proposal.repair_proposal_response(result))
 
 
 class StreamPatchView(APIView):
@@ -726,16 +768,59 @@ class StreamPatchView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        result = stream_patch_service.patch_stream(
-            id,
-            data["field"],
-            data["from_source"],
-            data["segments"],
-            kind=data["kind"],
-            reference=data["reference"],
-            preview=data["preview"],
-        )
-        return Response(stream_patch_service.stream_patch_response(result))
+        with deferred_threshold_rebuild(preview=data["preview"]) as rebuild:
+            result = stream_patch_service.patch_stream(
+                id,
+                data["field"],
+                data["from_source"],
+                data["segments"],
+                kind=data["kind"],
+                reference=data["reference"],
+                preview=data["preview"],
+            )
+        return Response({**stream_patch_service.stream_patch_response(result), **rebuild.response_fields()})
+
+
+class StreamCleanView(APIView):
+    """Issue #636 (part 3): POST .../streams/clean - applies (or previews) a repair of a single-source
+    stream. See stream_clean_service.clean_stream."""
+
+    def post(self, request: Request, id: str) -> Response:
+        activity = get_object_or_404(Activity, pk=id)
+        sub, _ = get_effective_athlete_id(request)
+        if not user_may_write(sub, activity.athlete_id):
+            raise PermissionDenied("You do not have write access to that athlete's data.")
+
+        serializer = StreamCleanSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        with deferred_threshold_rebuild(preview=data["preview"]) as rebuild:
+            result = stream_clean_service.clean_stream(
+                id,
+                data["field"],
+                data["segments"],
+                kind=data["kind"],
+                params=data["params"],
+                method=data["method"],
+                interpolate_max_s=data["interpolate_max_s"],
+                proposal_stats=data["proposal_stats"],
+                preview=data["preview"],
+                exclude_from_hr_metrics=data["exclude_from_hr_metrics"],
+            )
+        return Response({**stream_clean_service.stream_clean_response(result), **rebuild.response_fields()})
+
+
+class StreamPatchListView(APIView):
+    """Issue #636 (part 3): GET .../streams/patches - every patch on the activity, applied or undone."""
+
+    def get(self, request: Request, id: str) -> Response:
+        activity = get_object_or_404(Activity, pk=id)
+        sub, _ = get_effective_athlete_id(request)
+        if not user_may_read(sub, activity.athlete_id):
+            raise PermissionDenied("You do not have read access to that athlete's data.")
+        patches = stream_clean_service.list_patches(id, request.query_params.get("field") or None)
+        return Response({"object": "list", "data": patches})
 
 
 class StreamUnpatchView(APIView):
@@ -752,8 +837,9 @@ class StreamUnpatchView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        patch = stream_patch_service.unpatch_stream(id, data["patch_id"])
-        return Response({"patch_id": patch.id, "undone_at": patch.undone_at})
+        with deferred_threshold_rebuild() as rebuild:
+            patch = stream_patch_service.unpatch_stream(id, data["patch_id"])
+        return Response({"patch_id": patch.id, "undone_at": patch.undone_at, **rebuild.response_fields()})
 
 
 class ActivityPrimarySourceView(APIView):
@@ -771,9 +857,10 @@ class ActivityPrimarySourceView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        activity_source_service.set_primary_source(id, data["field"], data["source_id"])
+        with deferred_threshold_rebuild() as rebuild:
+            activity_source_service.set_primary_source(id, data["field"], data["source_id"])
         activity.refresh_from_db()
-        return Response(ActivitySerializer(activity).data)
+        return Response({**ActivitySerializer(activity).data, **rebuild.response_fields()})
 
 
 class ActivityDetachSourceView(APIView):
@@ -791,10 +878,12 @@ class ActivityDetachSourceView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        needs_restore = activity_source_service.detach_source(id, data["source_id"], data["preview"])
+        with deferred_threshold_rebuild(preview=data["preview"]) as rebuild:
+            needs_restore = activity_source_service.detach_source(id, data["source_id"], data["preview"])
         activity.refresh_from_db()
         response = ActivitySerializer(activity).data
         response["needs_restore"] = needs_restore
+        response.update(rebuild.response_fields())
         return Response(response)
 
 

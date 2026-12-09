@@ -9,9 +9,11 @@ import com.cadence.api.activities.ActivityService;
 import com.cadence.api.activities.ActivityMergeApplyService.Segment;
 import com.cadence.api.activities.ActivitySourceService;
 import com.cadence.api.activities.ActivityStreamFlagService.Kind;
+import com.cadence.api.activities.ActivityStreamCleanService;
 import com.cadence.api.activities.ActivityStreamPatchService;
 import com.cadence.api.activities.ActivityTagRepository;
 import com.cadence.api.activities.ActivityUnmergeService;
+import com.cadence.api.activities.DeferredThresholdRebuild;
 import com.cadence.api.activities.DetachSourcePreviewRollbackSignal;
 import com.cadence.api.activities.StreamPatch;
 import com.cadence.api.activities.StreamPatchPreviewRollbackSignal;
@@ -25,10 +27,12 @@ import com.cadence.api.activities.MergeCopyMode;
 import com.cadence.api.activities.MergeRule;
 import com.cadence.api.activities.MergeRuleService;
 import com.cadence.api.activities.Tag;
+import com.cadence.api.activities.ThresholdRebuildMode;
 import com.cadence.api.activities.TagMapper;
 import com.cadence.api.activities.TagService;
 import com.cadence.api.activities.dto.ActivityResponse;
 import com.cadence.api.activities.dto.DetachSourceResponse;
+import com.cadence.api.activities.dto.WithThresholdRebuild;
 import com.cadence.api.activities.dto.TagAttachResponse;
 import com.cadence.api.activities.dto.TagResponse;
 import com.cadence.api.athletes.OverlapHandling;
@@ -67,6 +71,7 @@ public class ActivityWriteTools {
 	private final MergeRuleService mergeRuleService;
 	private final ActivitySourceService sourceService;
 	private final ActivityStreamPatchService streamPatchService;
+	private final ActivityStreamCleanService streamCleanService;
 	private final TagService tagService;
 	private final TagMapper tagMapper;
 	private final ActivityTagRepository activityTagRepository;
@@ -74,14 +79,17 @@ public class ActivityWriteTools {
 	private final UserService userService;
 	private final AccessGuard accessGuard;
 	private final McpToolAuthorizer authorizer;
+	private final DeferredThresholdRebuild deferredRebuild;
 
 	public ActivityWriteTools(ActivityService activityService,
 			DuplicateResolutionBatchService duplicateResolutionBatchService,
 			ActivityMergeOrchestrator activityMergeOrchestrator, ActivityUnmergeService activityUnmergeService,
 			MergeRuleService mergeRuleService, ActivitySourceService sourceService,
-			ActivityStreamPatchService streamPatchService, TagService tagService, TagMapper tagMapper,
+			ActivityStreamPatchService streamPatchService, ActivityStreamCleanService streamCleanService,
+			TagService tagService, TagMapper tagMapper,
 			ActivityTagRepository activityTagRepository, WorkoutTagRepository workoutTagRepository,
-			UserService userService, AccessGuard accessGuard, McpToolAuthorizer authorizer) {
+			UserService userService, AccessGuard accessGuard, McpToolAuthorizer authorizer,
+			DeferredThresholdRebuild deferredRebuild) {
 		this.activityService = activityService;
 		this.duplicateResolutionBatchService = duplicateResolutionBatchService;
 		this.activityMergeOrchestrator = activityMergeOrchestrator;
@@ -89,6 +97,7 @@ public class ActivityWriteTools {
 		this.mergeRuleService = mergeRuleService;
 		this.sourceService = sourceService;
 		this.streamPatchService = streamPatchService;
+		this.streamCleanService = streamCleanService;
 		this.tagService = tagService;
 		this.tagMapper = tagMapper;
 		this.activityTagRepository = activityTagRepository;
@@ -96,6 +105,7 @@ public class ActivityWriteTools {
 		this.userService = userService;
 		this.accessGuard = accessGuard;
 		this.authorizer = authorizer;
+		this.deferredRebuild = deferredRebuild;
 	}
 
 	@McpTool(name = "update_activity", description = "Rename an activity (from list_activities/"
@@ -199,7 +209,14 @@ public class ActivityWriteTools {
 			+ "it happened mid-effort, not a real stop) the same as a missing source sample, so it's "
 			+ "then subject to nulls like any other gap; 'keep' copies a dropout zero through "
 			+ "unchanged, the pre-#541 behavior. fieldCounts in the result gains a dropoutsNulled "
-			+ "count per field, always 0 outside power.",
+			+ "count per field, always 0 outside power. thresholdRebuild controls the athlete-wide "
+			+ "threshold-history/TSS rebuild a real merge needs (it re-reads every later activity, so "
+			+ "on an old activity it takes minutes): 'queue' (default) runs it in the background "
+			+ "after the merge is saved - the result's thresholdRebuildJobId is then set, and "
+			+ "get_threshold_rebuild_job reports its progress; 'skip' leaves it for the athlete to "
+			+ "run later. The result's thresholdRebuild says which happened: queued, skipped, or "
+			+ "not_needed (nothing merged can define a threshold). thresholdRebuildActivityCount "
+			+ "(also set on a preview) is how many activities the rebuild re-rates.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false))
 	public ActivityMergeService.MergeResult mergeActivities(
@@ -221,7 +238,9 @@ public class ActivityWriteTools {
 			@McpToolParam(description = "Only meaningful with copyMode=attach and fields=[heartrate]/[cadence] - "
 					+ "see the tool description", required = false) String sourceKind,
 			@McpToolParam(description = "'as_null' (default) or 'keep' - see the tool description",
-					required = false) String zeros) {
+					required = false) String zeros,
+			@McpToolParam(description = "'queue' (default) or 'skip' - see the tool description",
+					required = false) String thresholdRebuild) {
 		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
 		Activity target = activityService.getActivity(targetId);
 		accessGuard.requireWrite(target.getAthlete().getId());
@@ -229,7 +248,19 @@ public class ActivityWriteTools {
 		accessGuard.requireWrite(source.getAthlete().getId());
 		return activityMergeOrchestrator.merge(targetId, sourceId, fields, parseNullPolicy(nulls),
 				offsetSeconds, Boolean.TRUE.equals(hideSource), preview == null || preview,
-				parseCopyMode(copyMode), sourceKind, parseZeroPolicy(zeros));
+				parseCopyMode(copyMode), sourceKind, parseZeroPolicy(zeros), parseThresholdRebuild(thresholdRebuild));
+	}
+
+	private static ThresholdRebuildMode parseThresholdRebuild(String value) {
+		if (value == null) {
+			return ThresholdRebuildMode.QUEUE;
+		}
+		try {
+			return ThresholdRebuildMode.fromWireValue(value);
+		}
+		catch (IllegalArgumentException e) {
+			throw new ValidationException("thresholdRebuild must be 'queue' or 'skip'.", "thresholdRebuild");
+		}
 	}
 
 	@McpTool(name = "unmerge_activity", description = "Issue #501: reverses one of activityId's "
@@ -246,15 +277,20 @@ public class ActivityWriteTools {
 			+ "has no stored file.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = false, idempotentHint = false, openWorldHint = false))
-	public ActivityResponse unmergeActivity(
+	public WithThresholdRebuild<ActivityResponse> unmergeActivity(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
 			@McpToolParam(description = "A specific merge id from get_merge/list_merges, needed only when more "
 					+ "than one merge is active", required = false) String mergeId) {
 		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
 		Activity activity = activityService.getActivity(activityId);
 		accessGuard.requireWrite(activity.getAthlete().getId());
-		activityUnmergeService.undoMerge(activityId, mergeId);
-		return activityService.toResponse(activityService.getActivity(activityId));
+		DeferredThresholdRebuild.Outcome rebuild;
+		// Issue #652: the athlete-wide rebuild is queued as a job, as the REST endpoint's is.
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			activityUnmergeService.undoMerge(activityId, mergeId);
+			rebuild = scope.outcome();
+		}
+		return WithThresholdRebuild.of(activityService.toResponse(activityService.getActivity(activityId)), rebuild);
 	}
 
 	@McpTool(name = "set_primary_source", description = "Issue #503 (phases 1-3): swaps activityId's "
@@ -262,11 +298,12 @@ public class ActivityWriteTools {
 			+ "list_activity_sources) - e.g. switching a ride's power back to its Garmin/pedal "
 			+ "reading after a Zwift copy became primary. The stream being replaced is itself kept "
 			+ "as a new source (never lost), so this can always be reversed by calling it again with "
-			+ "the other source's id. Reruns the same recompute cascade a merge triggers, so TSS/"
-			+ "FTP-candidate data reflects the new primary immediately.",
+			+ "the other source's id. The activity's own stats reflect the new primary immediately; "
+			+ "the athlete-wide threshold/TSS rebuild is queued as a background job "
+			+ "(threshold_rebuild_job_id), as a merge's is.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = false, idempotentHint = true, openWorldHint = false))
-	public ActivityResponse setPrimarySource(
+	public WithThresholdRebuild<ActivityResponse> setPrimarySource(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
 			@McpToolParam(description = "'power', 'heartrate', or 'cadence'", required = true) String field,
 			@McpToolParam(description = "The source id to promote, e.g. src_xxxxxxxxxxxx (from "
@@ -274,8 +311,12 @@ public class ActivityWriteTools {
 		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
 		Activity activity = activityService.getActivity(activityId);
 		accessGuard.requireWrite(activity.getAthlete().getId());
-		sourceService.setPrimarySource(activityId, field, sourceId);
-		return activityService.toResponse(activityService.getActivity(activityId));
+		DeferredThresholdRebuild.Outcome rebuild;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			sourceService.setPrimarySource(activityId, field, sourceId);
+			rebuild = scope.outcome();
+		}
+		return WithThresholdRebuild.of(activityService.toResponse(activityService.getActivity(activityId)), rebuild);
 	}
 
 	@McpTool(name = "detach_source", description = "Issue #542: removes an attached source (from "
@@ -288,7 +329,7 @@ public class ActivityWriteTools {
 			+ "reflects what a real call would do. Pass preview=false to actually detach it.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = true, idempotentHint = false, openWorldHint = false))
-	public DetachSourceResponse detachSource(
+	public WithThresholdRebuild<DetachSourceResponse> detachSource(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
 			@McpToolParam(description = "The source id to detach, e.g. src_xxxxxxxxxxxx (from "
 					+ "list_activity_sources)", required = true) String sourceId,
@@ -298,15 +339,19 @@ public class ActivityWriteTools {
 		Activity activity = activityService.getActivity(activityId);
 		accessGuard.requireWrite(activity.getAthlete().getId());
 		boolean effectivePreview = preview == null || preview;
-		try {
-			boolean needsRestore = sourceService.detachSource(activityId, sourceId, effectivePreview);
-			return new DetachSourceResponse(activityService.toResponse(activityService.getActivity(activityId)),
-					needsRestore);
+		DeferredThresholdRebuild.Outcome rebuild;
+		boolean needsRestore;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			needsRestore = sourceService.detachSource(activityId, sourceId, effectivePreview);
+			rebuild = scope.outcome();
 		}
 		catch (DetachSourcePreviewRollbackSignal signal) {
-			return new DetachSourceResponse(activityService.toResponse(activityService.getActivity(activityId)),
-					signal.needsRestore());
+			return WithThresholdRebuild.preview(new DetachSourceResponse(
+					activityService.toResponse(activityService.getActivity(activityId)), signal.needsRestore()));
 		}
+		DetachSourceResponse response = new DetachSourceResponse(
+				activityService.toResponse(activityService.getActivity(activityId)), needsRestore);
+		return effectivePreview ? WithThresholdRebuild.preview(response) : WithThresholdRebuild.of(response, rebuild);
 	}
 
 	@McpTool(name = "patch_stream", description = "Issue #540 (phase 6): rewrites activityId's "
@@ -319,13 +364,15 @@ public class ActivityWriteTools {
 			+ "case) and patches whatever it currently finds - flags are never stored, so the "
 			+ "response always echoes the segments actually applied, not just a count, since a "
 			+ "preview and its later commit could otherwise silently diverge if the underlying "
-			+ "data changes between the two. Rejected if segments overlap another active patch "
+			+ "data changes between the two. Flagged detection uses default thresholds and, with a "
+			+ "reference, patches only reference_confirmed segments. Seconds fromSource lacks keep "
+			+ "their original value. Rejected if segments overlap another active patch "
 			+ "on this activity/field - keeps undo order-independent. preview defaults to true "
 			+ "here (the opposite of the web app's own default) - call again with preview=false "
 			+ "once you're happy with it.",
 			annotations = @McpTool.McpAnnotations(
 					readOnlyHint = false, destructiveHint = true, idempotentHint = false, openWorldHint = false))
-	public ActivityStreamPatchService.StreamPatchResult patchStream(
+	public WithThresholdRebuild<ActivityStreamPatchService.StreamPatchResult> patchStream(
 			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
 			@McpToolParam(description = "'power', 'heartrate', or 'cadence' - must match fromSource's own field.",
 					required = true) String field,
@@ -344,12 +391,103 @@ public class ActivityWriteTools {
 		accessGuard.requireWrite(activity.getAthlete().getId());
 		List<Segment> explicitSegments = ActivityStreamPatchService.parseSegments(segments);
 		boolean effectivePreview = preview == null || preview;
-		try {
-			return streamPatchService.patchStream(activityId, field, fromSource, explicitSegments, kind, reference,
-					effectivePreview);
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			ActivityStreamPatchService.StreamPatchResult result = streamPatchService.patchStream(activityId, field,
+					fromSource, explicitSegments, kind, reference, effectivePreview);
+			return effectivePreview ? WithThresholdRebuild.preview(result)
+					: WithThresholdRebuild.of(result, scope.outcome());
 		}
 		catch (StreamPatchPreviewRollbackSignal signal) {
-			return signal.result();
+			return WithThresholdRebuild.preview(signal.result());
+		}
+	}
+
+	@McpTool(name = "clean_stream", description = "Issue #636 (part 3): repairs bad stretches of "
+			+ "activityId's heartrate or power in a single-source stream - writes the values "
+			+ "propose_stream_repair would propose (same segments/kind/method/interpolateMaxS and "
+			+ "threshold params; see it for what they mean) into the activity's own stream, then "
+			+ "recomputes every stat. Use this when there is no second source to copy from "
+			+ "(otherwise patch_stream). The values are recomputed here, never taken from you. "
+			+ "Returns the segments actually applied, each with the method used and its mean and "
+			+ "largest change; segments=\"flagged\" is detected live, so a preview and a later "
+			+ "commit can differ if the data changed. preview defaults to true - call again with "
+			+ "preview=false to apply. Rejected (409-equivalent) if a segment overlaps another "
+			+ "active patch on this activity/field. Undo with unpatch_stream; list_stream_patches "
+			+ "shows what is applied.",
+			annotations = @McpTool.McpAnnotations(
+					readOnlyHint = false, destructiveHint = true, idempotentHint = false, openWorldHint = false))
+	public WithThresholdRebuild<ActivityStreamCleanService.StreamCleanResult> cleanStream(
+			@McpToolParam(description = "The activity id, e.g. act_xxxxxxxxxxxx", required = true) String activityId,
+			@McpToolParam(description = "'heartrate' or 'power'.", required = true) String field,
+			@McpToolParam(description = "\"flagged\", or a list of [startT, endT] inclusive pairs.",
+					required = true) Object segments,
+			@McpToolParam(description = "Required when segments is \"flagged\": 'contact_loss', "
+					+ "'cadence_lock', 'hr_model', 'spike' or 'all'.", required = false) Kind kind,
+			@McpToolParam(description = "'auto' (default), 'interpolate' or 'model'.",
+					required = false) String method,
+			@McpToolParam(description = "auto: stretches shorter than this many seconds are "
+					+ "interpolated (default 30).", required = false) Integer interpolateMaxS,
+			@McpToolParam(description = "Compute and return the result without writing anything, default true "
+					+ "(opposite of the REST/web default)", required = false) Boolean preview,
+			@McpToolParam(description = "heartrate only, default false: keep the repaired seconds out of every "
+					+ "HR-based stat (avg/max HR, HR zones, TRIMP, HR TSS, HR curves and best efforts, "
+					+ "decoupling) instead of counting the filled-in values. The values stay on the stream; "
+					+ "undo gives the seconds back.", required = false) Boolean excludeFromHrMetrics,
+			@McpToolParam(description = "flagged detection, cadence_lock: max |HR - step rate| in bpm "
+					+ "(default 5).", required = false) Double toleranceBpm,
+			@McpToolParam(description = "flagged detection, cadence_lock: minimum lock length in seconds "
+					+ "(default 60).", required = false) Integer lockMinDurationS,
+			@McpToolParam(description = "flagged detection, hr_model: power smoothing time constant in "
+					+ "seconds (default 45).", required = false) Integer tauS,
+			@McpToolParam(description = "flagged detection, hr_model: bpm from the prediction that "
+					+ "counts as wrong (default 15).", required = false) Double residualBpm,
+			@McpToolParam(description = "flagged detection, hr_model: minimum flagged stretch in "
+					+ "seconds (default 30).", required = false) Integer modelMinDurationS,
+			@McpToolParam(description = "flagged detection, spike: Hampel window in seconds (default "
+					+ "21).", required = false) Integer windowS,
+			@McpToolParam(description = "flagged detection, spike: Hampel threshold in robust sigmas "
+					+ "(default 3).", required = false) Double nSigma,
+			@McpToolParam(description = "flagged detection, spike: max HR rate in bpm/s (default 4.5).",
+					required = false) Double maxRateBpmPerS,
+			@McpToolParam(description = "flagged detection, cadence_lock: off-lock or missing-HR seconds "
+					+ "bridged inside one lock (default 10).", required = false) Integer lockMaxGapS,
+			@McpToolParam(description = "flagged detection, hr_model: in-model or missing-HR seconds "
+					+ "bridged inside one flagged stretch (default 10).", required = false) Integer modelMaxGapS,
+			@McpToolParam(description = "flagged detection, all: a spike within this many seconds of a "
+					+ "lock/model segment widens it (default 10).", required = false) Integer spikeAdjacentS) {
+		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
+		Activity activity = activityService.getActivity(activityId);
+		accessGuard.requireWrite(activity.getAthlete().getId());
+		Map<String, Number> params = new java.util.HashMap<>();
+		putIfPresent(params, "tolerance_bpm", toleranceBpm);
+		putIfPresent(params, "lock_min_duration_s", lockMinDurationS);
+		putIfPresent(params, "tau_s", tauS);
+		putIfPresent(params, "residual_bpm", residualBpm);
+		putIfPresent(params, "model_min_duration_s", modelMinDurationS);
+		putIfPresent(params, "window_s", windowS);
+		putIfPresent(params, "n_sigma", nSigma);
+		putIfPresent(params, "max_rate_bpm_per_s", maxRateBpmPerS);
+		putIfPresent(params, "lock_max_gap_s", lockMaxGapS);
+		putIfPresent(params, "model_max_gap_s", modelMaxGapS);
+		putIfPresent(params, "spike_adjacent_s", spikeAdjacentS);
+		boolean effectivePreview = preview == null || preview;
+		// Validate the shape up front so a garbage value is a clean 400 on every path.
+		ActivityStreamPatchService.parseSegments(segments);
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			ActivityStreamCleanService.StreamCleanResult result = streamCleanService.cleanStream(activityId, field,
+					segments, kind, params, method, interpolateMaxS, null, effectivePreview,
+					excludeFromHrMetrics != null && excludeFromHrMetrics);
+			return effectivePreview ? WithThresholdRebuild.preview(result)
+					: WithThresholdRebuild.of(result, scope.outcome());
+		}
+		catch (StreamPatchPreviewRollbackSignal signal) {
+			return WithThresholdRebuild.preview(signal.result());
+		}
+	}
+
+	private static void putIfPresent(Map<String, Number> params, String key, Number value) {
+		if (value != null) {
+			params.put(key, value);
 		}
 	}
 
@@ -369,8 +507,18 @@ public class ActivityWriteTools {
 		authorizer.requireScope(McpScopes.ACTIVITIES_WRITE);
 		Activity activity = activityService.getActivity(activityId);
 		accessGuard.requireWrite(activity.getAthlete().getId());
-		StreamPatch patch = streamPatchService.unpatchStream(activityId, patchId);
-		return Map.of("patch_id", patch.getId(), "undone_at", patch.getUndoneAt());
+		StreamPatch patch;
+		DeferredThresholdRebuild.Outcome rebuild;
+		try (DeferredThresholdRebuild.Scope scope = deferredRebuild.open()) {
+			patch = streamPatchService.unpatchStream(activityId, patchId);
+			rebuild = scope.outcome();
+		}
+		Map<String, Object> response = new java.util.LinkedHashMap<>();
+		response.put("patch_id", patch.getId());
+		response.put("undone_at", patch.getUndoneAt());
+		response.put("threshold_rebuild", rebuild.status());
+		response.put("threshold_rebuild_job_id", rebuild.jobId());
+		return response;
 	}
 
 	private NullPolicy parseNullPolicy(String nulls) {

@@ -22,6 +22,7 @@ from .views import (
     ThresholdExclusionDetailView,
     ThresholdExclusionListView,
     ThresholdHistoryListView,
+    ThresholdRebuildJobDetailView,
     ThresholdSuggestionAcceptView,
     ThresholdSuggestionDismissView,
     ThresholdSuggestionListView,
@@ -50,6 +51,11 @@ urlpatterns = [
         name="athlete-best-efforts-recompute-detail",
     ),
     path("v1/athletes/<str:id>/best-efforts/trim", BestEffortTrimView.as_view(), name="athlete-best-efforts-trim"),
+    path(
+        "v1/athletes/<str:id>/threshold-rebuild-jobs/<str:job_id>",
+        ThresholdRebuildJobDetailView.as_view(),
+        name="athlete-threshold-rebuild-job-detail",
+    ),
     path(
         "v1/athletes/<str:id>/best-efforts/ranks",
         ActivityBestEffortRanksView.as_view(),

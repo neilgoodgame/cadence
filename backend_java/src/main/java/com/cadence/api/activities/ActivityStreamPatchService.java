@@ -42,10 +42,10 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class ActivityStreamPatchService {
 
-	// A patch always applies what it's given - there's no "keep original where the source has
-	// nothing" choice the way a merge has, since the whole point of calling this is "replace
-	// this implausible stretch", not "fill gaps".
-	private static final NullPolicy NULL_POLICY = NullPolicy.OVERWRITE;
+	// Never write a null over a value: where the source has nothing, the primary keeps its own
+	// reading. A flagged segment only needs half its seconds covered by the reference, so OVERWRITE
+	// would erase real data.
+	private static final NullPolicy NULL_POLICY = NullPolicy.KEEP_ORIGINAL;
 	// Repair targets a glitch run, not a whole-stream rewrite (that's merge/attach territory) -
 	// a bigger request is almost certainly a caller bug. Enforced on segments="flagged" too, not
 	// just explicit input - contact_loss's two detectors each already cap an individual run's
@@ -82,7 +82,7 @@ public class ActivityStreamPatchService {
 		this.postProcessingService = postProcessingService;
 	}
 
-	private static void validateSegments(List<Segment> segments) {
+	static void validateSegments(List<Segment> segments) {
 		for (Segment segment : segments) {
 			if (segment.endT() < segment.startT()) {
 				throw new ValidationException(
@@ -139,6 +139,11 @@ public class ActivityStreamPatchService {
 			StreamFlagsResult flags = streamFlagService.detectStreamFlags(activityId, field, kind, reference);
 			segments = new ArrayList<>();
 			for (FlagSegment flagSegment : flags.segments()) {
+				// With a reference, only segments it actually corroborated are patched. Detection
+				// runs with default thresholds - patch takes no overrides.
+				if (reference != null && !flagSegment.referenceConfirmed()) {
+					continue;
+				}
 				segments.add(new Segment(flagSegment.startT(), flagSegment.endT()));
 			}
 			detectedKind = kind.wireValue();
@@ -163,7 +168,7 @@ public class ActivityStreamPatchService {
 	 * does the overlap check and the write - {@link #patchStream} is {@code @Transactional} for
 	 * its entire body, so this just needs to run before {@link #rejectOverlap}, not in any
 	 * separately-opened transaction. */
-	private void acquirePatchLock(String activityId, String field) {
+	void acquirePatchLock(String activityId, String field) {
 		entityManager.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(?1, 0))")
 				.setParameter(1, activityId + ":" + field)
 				.getSingleResult();
@@ -174,7 +179,7 @@ public class ActivityStreamPatchService {
 	 * would snapshot the first patch's already-patched values and unpatch order would matter
 	 * (LIFO restores correctly; the reverse writes stale values over a still-active patch).
 	 * Rejecting overlaps up front makes unpatch order-independent. */
-	private void rejectOverlap(String activityId, String field, List<Segment> segments) {
+	void rejectOverlap(String activityId, String field, List<Segment> segments) {
 		for (StreamPatch existing : streamPatchRepository.findByActivityIdAndField(activityId, field)) {
 			if (existing.getUndoneAt() != null) {
 				continue;
@@ -216,6 +221,11 @@ public class ActivityStreamPatchService {
 				.orElseThrow(() -> new NotFoundException("No such source stream for this activity/field."));
 
 		ResolvedSegments resolved = resolveSegments(activityId, field, explicitSegments, kind, reference);
+		if (resolved.segments().isEmpty() && !preview) {
+			// Nothing to patch: an empty row would be inert but "active", making a plain undo ambiguous.
+			return new StreamPatchResult(null, field, fromSourceId, resolved.detectedKind(), List.of(),
+					new FieldRewriteCounts(0, 0, 0, 0));
+		}
 		acquirePatchLock(activityId, field);
 		rejectOverlap(activityId, field, resolved.segments());
 
@@ -346,8 +356,17 @@ public class ActivityStreamPatchService {
 				continue;
 			}
 			Integer originalValue = coerceToInteger(entry.getValue());
+			boolean changed = false;
 			if (!Objects.equals(ActivityMergeApplyService.getRecordFieldValue(row, patch.getField()), originalValue)) {
 				ActivityMergeApplyService.setRecordFieldValue(row, patch.getField(), originalValue);
+				changed = true;
+			}
+			if (patch.isExcludeFromHrMetrics() && row.isHrExcluded()) {
+				// Issue #636 part 3b. The overlap rule means no other active patch can hold these seconds.
+				row.setHrExcluded(false);
+				changed = true;
+			}
+			if (changed) {
 				changedRows.add(row);
 			}
 		}

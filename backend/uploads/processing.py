@@ -1,6 +1,6 @@
 import logging
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date, timedelta
 
 from django.core.files.storage import default_storage
@@ -292,10 +292,29 @@ def compute_normalized_power(power_series: Sequence[float | None], window: int =
     return float(mean_fourth**0.25)
 
 
-def _sliding_window_best_avg(values: Sequence[float], window: int) -> float | None:
+def _sliding_window_best_avg(
+    values: Sequence[float], window: int, excluded: Sequence[bool] | None = None
+) -> float | None:
+    """Highest mean over any `window` consecutive values. With `excluded` (issue #636 part 3b), a
+    window that contains any excluded second is skipped outright - those seconds are not
+    zero-filled and no window spanning one counts - and None is returned if no window is left."""
     n = len(values)
     if window > n or window <= 0:
         return None
+    if excluded is not None and any(excluded):
+        value_prefix = [0.0]
+        bad_prefix = [0]
+        for value, is_excluded in zip(values, excluded, strict=True):
+            value_prefix.append(value_prefix[-1] + value)
+            bad_prefix.append(bad_prefix[-1] + (1 if is_excluded else 0))
+        best_masked: float | None = None
+        for start in range(n - window + 1):
+            if bad_prefix[start + window] - bad_prefix[start]:
+                continue
+            avg = (value_prefix[start + window] - value_prefix[start]) / window
+            if best_masked is None or avg > best_masked:
+                best_masked = avg
+        return best_masked
     window_sum = sum(values[:window])
     best = window_sum / window
     for i in range(window, n):
@@ -349,11 +368,16 @@ def _best_pace_seconds_per_km(
     return best
 
 
-def compute_duration_curve(series: Sequence[float | None], durations: Sequence[int]) -> dict[str, float]:
+def compute_duration_curve(
+    series: Sequence[float | None], durations: Sequence[int], excluded: Sequence[bool] | None = None
+) -> dict[str, float]:
+    """`excluded` (issue #636 part 3b) marks seconds kept out of the stat: no window containing one
+    counts. The final whole-activity point is then the mean over the seconds that remain, as the
+    activity's own average is."""
     values = [v if v is not None else 0 for v in series]
     points: dict[str, float] = {}
     for duration in durations:
-        best = _sliding_window_best_avg(values, duration)
+        best = _sliding_window_best_avg(values, duration, excluded)
         if best is not None:
             points[str(duration)] = round(best, 1)
     # The contract documents that a curve extends to the full activity length when it
@@ -362,7 +386,11 @@ def compute_duration_curve(series: Sequence[float | None], durations: Sequence[i
     # whole series" sliding window has exactly one position, so this is just its one value.
     n = len(values)
     if durations and n > max(durations):
-        whole_activity_avg = _sliding_window_best_avg(values, n)
+        if excluded is not None and any(excluded):
+            kept = [v for v, is_excluded in zip(values, excluded, strict=True) if not is_excluded]
+            whole_activity_avg = sum(kept) / len(kept) if kept else None
+        else:
+            whole_activity_avg = _sliding_window_best_avg(values, n)
         if whole_activity_avg is not None:
             points[str(n)] = round(whole_activity_avg, 1)
     return points
@@ -701,12 +729,14 @@ def compute_decoupling_and_durability_for_activity(activity: Activity, athlete: 
     _write_duration_curves' update_or_create for the Activity-level decoupling fields.
     """
     records = list(
-        activity.records.order_by("t").values("t", "power", "heartrate", "air_temp", "core_temp", "skin_temp")
+        activity.records.order_by("t").values(
+            "t", "power", "heartrate", "hr_excluded", "air_temp", "core_temp", "skin_temp"
+        )
     )
     power_series = [r["power"] for r in records]
     if activity.sport == "run" and not activity.matches_running_power_preference(athlete):
         power_series = [None] * len(power_series)
-    hr_series = [r["heartrate"] for r in records]
+    hr_series = [None if r["hr_excluded"] else r["heartrate"] for r in records]
     t_series = [r["t"] for r in records]
     air_temp_series = [r["air_temp"] for r in records]
     core_temp_series = [r["core_temp"] for r in records]
@@ -728,6 +758,14 @@ def compute_decoupling_and_durability_for_activity(activity: Activity, athlete: 
                 for row in durability_rows
             ]
         )
+
+
+def hr_series_for(activity: Activity) -> list[float | None]:
+    """The activity's heart rate per second, with seconds excluded from HR metrics (issue #636
+    part 3b - see Record.hr_excluded) as None, which every HR stat skips. Use this, not a raw
+    Record.heartrate read, anywhere a stat is derived from heart rate."""
+    rows = activity.records.order_by("t").values_list("heartrate", "hr_excluded")
+    return [None if excluded else heartrate for heartrate, excluded in rows]
 
 
 def compute_time_in_zone_seconds(athlete: User, heartrate_series: Sequence[float | None]) -> dict[str, int] | None:
@@ -850,6 +888,21 @@ def rate_activity(
     return changed
 
 
+def rerate_activity(activity: Activity, athlete: User) -> bool:
+    """Re-rates one stored activity's TSS/intensity from its records and saves it if they changed;
+    returns whether they did. The one path every bulk re-rate (recompute_tss_for_athlete,
+    recompute_tss_for_athlete_from, the background rebuild's rerate_tss_batch) goes through, so
+    they can't score the same activity differently - HR via hr_series_for, so seconds excluded
+    from HR metrics (issue #636) stay out of HR-based TSS. As backend_java's
+    TssRecomputeService.rate."""
+    power_series = list(activity.records.order_by("t").values_list("power", flat=True))
+    if not rate_activity(activity, athlete, power_series, hr_series_for(activity)):
+        return False
+    activity.save(update_fields=["intensity", "tss"])
+    return True
+
+
+@transaction.atomic  # holds the athlete's rebuild lock to the end (rebuild_lock.acquire), as Java's @Transactional
 def recompute_tss_for_athlete(athlete: User) -> int:
     """Bulk equivalent of rate_activity - re-rates every one of the athlete's activities (same
     candidate set athletes.views.RecomputeAthleteTssView already uses) and returns how many
@@ -858,46 +911,79 @@ def recompute_tss_for_athlete(athlete: User) -> int:
     from the "Recompute TSS" action it reuses, same reason rate_activity itself is a shared
     helper (issue #481)."""
     from activities.models import Activity
+    from athletes import rebuild_lock
 
+    rebuild_lock.acquire(athlete.id)
     candidates = Activity.objects.filter(athlete=athlete, parent_activity__isnull=True).exclude(
         sport__in=("multisport", "transition")
     )
     updated = 0
     for activity in candidates:
-        power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
-        if rate_activity(activity, athlete, power_series, hr_series):
-            activity.save(update_fields=["intensity", "tss"])
+        if rerate_activity(activity, athlete):
             updated += 1
     return updated
 
 
-def recompute_tss_for_athlete_from(athlete: User, start: date, sport: str | None = None) -> int:
+def _tss_candidates_from(athlete: User, start: date, sport: str | None = None):
+    """The activities a from-date re-rate covers: no multisport legs or containers (a container's
+    TSS is the sum of its legs'), and no duplicates (issue #648 - as backend_java's
+    ActivityRepository.findRecomputeCandidatesAfter; a duplicate is out of the fitness trend
+    anyway). The merge preview's count is this same set, so it matches the job's progress total."""
+    from activities.models import Activity
+
+    candidates = Activity.objects.filter(
+        athlete=athlete, parent_activity__isnull=True, primary_activity__isnull=True, start_date__date__gte=start
+    ).exclude(sport__in=("multisport", "transition"))
+    if sport is not None:
+        candidates = candidates.filter(sport=sport)
+    return candidates
+
+
+def count_tss_candidates_from(athlete: User, start: date, excluding_id: str | None = None) -> int:
+    """The merge preview's "N activities affected" count (issue #648): the activities a rebuild from
+    `start` re-rates - the same set backend_java's ActivityRepository.countRecomputeCandidatesAfter
+    counts. `excluding_id` leaves one activity out, for the count with the merge's source hidden."""
+    candidates = _tss_candidates_from(athlete, start)
+    if excluding_id is not None:
+        candidates = candidates.exclude(pk=excluding_id)
+    return candidates.count()
+
+
+@transaction.atomic  # as recompute_tss_for_athlete
+def recompute_tss_for_athlete_from(
+    athlete: User,
+    start: date,
+    sport: str | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> int:
     """As recompute_tss_for_athlete, but only activities dated on/after `start` (issue #545) - a
     duplicate-status change on an activity dated d can only alter the ledger from d onward, so
     earlier activities' stored references (and thus ratings) are untouched. `sport` (issue #616)
     narrows it further to one sport, for a change to one threshold field's ledger, which only
     that field's sport is rated against. Mirrors backend_java's
     TssRecomputeService.recomputeForAthleteFrom - keep the two in sync when changing either."""
-    from activities.models import Activity
+    from athletes import rebuild_lock
 
-    candidates = Activity.objects.filter(
-        athlete=athlete, parent_activity__isnull=True, start_date__date__gte=start
-    ).exclude(sport__in=("multisport", "transition"))
-    if sport is not None:
-        candidates = candidates.filter(sport=sport)
+    rebuild_lock.acquire(athlete.id)
+    activities = list(_tss_candidates_from(athlete, start, sport))
+    total = len(activities)
+    if on_progress is not None:
+        on_progress(0, total)
     updated = 0
-    for activity in candidates:
-        power_series = list(activity.records.order_by("t").values_list("power", flat=True))
-        hr_series = list(activity.records.order_by("t").values_list("heartrate", flat=True))
-        if rate_activity(activity, athlete, power_series, hr_series):
-            activity.save(update_fields=["intensity", "tss"])
+    for processed, activity in enumerate(activities, start=1):
+        if rerate_activity(activity, athlete):
             updated += 1
+        if on_progress is not None:
+            on_progress(processed, total)
     return updated
 
 
+@transaction.atomic  # one rebuild lock (rebuild_lock.acquire) over the whole cascade, as Java's @Transactional
 def recompute_after_duplicate_change(
-    athlete: User, fields: Iterable[str] | None = None, from_date: date | None = None
+    athlete: User,
+    fields: Iterable[str] | None = None,
+    from_date: date | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> None:
     """Issue #498: shared by mark_duplicate/unmark_duplicate/set_primary (activities/views.py),
     resolve_duplicates_batch/undo_batch (activities/duplicate_batches.py), and the ingest-time and
@@ -919,25 +1005,73 @@ def recompute_after_duplicate_change(
     minimum of their dates and rebuild once. Mirrors backend_java's ActivityService
     .recomputeAfterDuplicateChange - keep the two in sync when changing either.
 
+    ``progress(phase, current, total)``, if given, is called as the rebuild goes: ``phase`` is the
+    threshold field while its ledger rebuilds, then "tss" for the re-rate (with from_date only) -
+    athletes/threshold_rebuild.py's job progress.
+
     Lives here rather than in activities/views.py (where it originated) because this module
     needs it too, and activities/views.py already imports recompute_tss_for_athlete from here -
     the reverse import would be circular."""
     selected = ("ftp", "critical_run_power", "threshold_pace") if fields is None else tuple(fields)
     if not selected:
         return
-    for field in ("ftp", "critical_run_power", "threshold_pace"):
-        if field not in selected:
-            continue
-        if from_date is None:
-            for _ in rebuild_history_stream(athlete, field):
-                pass
-        else:
-            for _ in rebuild_history_stream_from(athlete, field, from_date):
-                pass
+    rebuild_ledgers(athlete, selected, from_date, progress)
     if from_date is None:
         recompute_tss_for_athlete(athlete)
     else:
-        recompute_tss_for_athlete_from(athlete, from_date)
+        on_progress = None if progress is None else (lambda current, total: progress("tss", current, total))
+        recompute_tss_for_athlete_from(athlete, from_date, on_progress=on_progress)
+
+
+@transaction.atomic  # the ledger half of recompute_after_duplicate_change, under the athlete's rebuild lock
+def rebuild_ledgers(
+    athlete: User,
+    fields: Iterable[str],
+    from_date: date | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
+) -> None:
+    """Rebuilds each of ``fields``' ledgers (from ``from_date``, or all of it when None), without
+    the TSS re-rate. athletes/threshold_rebuild.py commits this, then re-rates TSS in short batches
+    of its own (issue #648). Mirrors backend_java's ActivityService.rebuildLedgers."""
+    from athletes import rebuild_lock
+
+    rebuild_lock.acquire(athlete.id)
+    selected = set(fields)
+    for field in ("ftp", "critical_run_power", "threshold_pace"):
+        if field not in selected:
+            continue
+        stream = (
+            rebuild_history_stream(athlete, field)
+            if from_date is None
+            else rebuild_history_stream_from(athlete, field, from_date)
+        )
+        for current, total in stream:
+            if progress is not None:
+                progress(field, current, total)
+
+
+def tss_candidate_ids_from(athlete: User, start: date) -> list[str]:
+    """recompute_tss_for_athlete_from's activities, ids only and in date order - the job re-rates
+    them in batches (issue #648). As backend_java's ActivityRepository.findRecomputeCandidateIdsAfter.
+    ``start`` is never None: the job's from_date column is NOT NULL."""
+    return list(_tss_candidates_from(athlete, start).order_by("start_date").values_list("id", flat=True))
+
+
+@transaction.atomic  # one short transaction per batch, under the athlete's rebuild lock
+def rerate_tss_batch(athlete: User, start: date, activity_ids: list[str]) -> int:
+    """Re-rates the given activities' TSS/intensity against the current ledger, in one
+    transaction; returns how many changed. The background rebuild's TSS half (issue #648). The
+    candidate criteria are applied again, so an activity hidden as a duplicate since
+    tss_candidate_ids_from read the ids is left alone - as backend_java's
+    ActivityRepository.findRecomputeCandidatesAfterIn."""
+    from athletes import rebuild_lock
+
+    rebuild_lock.acquire(athlete.id)
+    updated = 0
+    for activity in _tss_candidates_from(athlete, start).filter(pk__in=activity_ids).order_by("start_date"):
+        if rerate_activity(activity, athlete):
+            updated += 1
+    return updated
 
 
 def threshold_fields_affected_by_demoted_duplicate(demoted_activity_id: str, sport: str) -> list[str]:
@@ -1012,6 +1146,7 @@ def backfill_extended_stats(activity: Activity, athlete: User, avg_left_balance_
             "speed",
             "altitude",
             "heartrate",
+            "hr_excluded",
             "air_temp",
             "humidity",
             "heat_strain",
@@ -1029,7 +1164,7 @@ def backfill_extended_stats(activity: Activity, athlete: User, avg_left_balance_
     cadence_series = [r["cadence"] for r in records]
     speed_series = [r["speed"] for r in records]
     altitude_series = [r["altitude"] for r in records]
-    hr_series = [r["heartrate"] for r in records]
+    hr_series = [None if r["hr_excluded"] else r["heartrate"] for r in records]
 
     update_fields = []
 
@@ -1152,7 +1287,10 @@ def training_effect_label(aerobic_training_effect: float | None) -> str:
 
 
 def _write_duration_curves(
-    activity: Activity, power_series: Sequence[float | None], hr_series: Sequence[float | None]
+    activity: Activity,
+    power_series: Sequence[float | None],
+    hr_series: Sequence[float | None],
+    hr_excluded: Sequence[bool] | None = None,
 ) -> None:
     n = len(power_series)
     if any(p is not None for p in power_series):
@@ -1161,12 +1299,18 @@ def _write_duration_curves(
             DurationCurve.objects.update_or_create(
                 activity=activity, metric="power", defaults={"extends_to": n, "points": points}
             )
-    if any(h is not None for h in hr_series):
-        points = compute_duration_curve(hr_series, HR_CURVE_DURATIONS)
-        if points:
-            DurationCurve.objects.update_or_create(
-                activity=activity, metric="heartrate", defaults={"extends_to": n, "points": points}
-            )
+    points = (
+        compute_duration_curve(hr_series, HR_CURVE_DURATIONS, hr_excluded)
+        if any(h is not None for h in hr_series)
+        else {}
+    )
+    if points:
+        DurationCurve.objects.update_or_create(
+            activity=activity, metric="heartrate", defaults={"extends_to": n, "points": points}
+        )
+    else:
+        # No HR left to rate (e.g. every window touches an excluded second): drop a stale row.
+        DurationCurve.objects.filter(activity=activity, metric="heartrate").delete()
 
 
 def _trim_kind_window(athlete_id: str, kind: str, window: str, lower_is_better: bool, top_n: int) -> None:
@@ -1237,14 +1381,22 @@ def _update_power_best_efforts(
         _trim_kind_window(athlete.id, kind, window_label, False, top_n)
 
 
-def _update_hr_best_efforts(activity: Activity, athlete: User, kind: str, hr_series: Sequence[float | None]) -> None:
+def _update_hr_best_efforts(
+    activity: Activity,
+    athlete: User,
+    kind: str,
+    hr_series: Sequence[float | None],
+    hr_excluded: Sequence[bool] | None = None,
+) -> None:
     values = [h if h is not None else 0 for h in hr_series]
     top_n = athlete.best_effort_top_n_for_kind(kind)
     for window_label, seconds in HR_BEST_EFFORT_WINDOWS:
         if seconds > len(values):
             continue
-        best_avg = _sliding_window_best_avg(values, seconds)
+        best_avg = _sliding_window_best_avg(values, seconds, hr_excluded)
         if best_avg is None:
+            # Every window touches an excluded second: drop a stale effort from before the repair.
+            BestEffort.objects.filter(athlete=athlete, kind=kind, window=window_label, activity=activity).delete()
             continue
         BestEffort.objects.update_or_create(
             athlete=athlete,
@@ -1290,16 +1442,17 @@ def compute_kind_best_efforts(
     t_series: Sequence[int],
     distance_km_series: Sequence[float | None],
     hr_series: Sequence[float | None] | None = None,
+    hr_excluded: Sequence[bool] | None = None,
 ) -> None:
     if hr_series is None:
         hr_series = []
-    has_hr = any(h is not None for h in hr_series)
+    has_hr = any(h is not None for h in hr_series) or bool(hr_excluded and any(hr_excluded))
     if kind == "cycling_power":
         if activity.sport == "bike" and athlete.ftp:
             _update_power_best_efforts(activity, athlete, "cycling_power", power_series)
     elif kind == "cycling_hr":
         if activity.sport == "bike" and has_hr:
-            _update_hr_best_efforts(activity, athlete, "cycling_hr", hr_series)
+            _update_hr_best_efforts(activity, athlete, "cycling_hr", hr_series, hr_excluded)
     elif kind == "running_power":
         if (
             activity.sport == "run"
@@ -1313,7 +1466,7 @@ def compute_kind_best_efforts(
             _update_pace_best_efforts(activity, athlete, t_series, distance_km_series)
     elif kind == "running_hr":
         if activity.sport == "run" and has_hr:
-            _update_hr_best_efforts(activity, athlete, "running_hr", hr_series)
+            _update_hr_best_efforts(activity, athlete, "running_hr", hr_series, hr_excluded)
 
 
 def trim_best_efforts(athlete: User) -> None:
@@ -1346,15 +1499,16 @@ def update_best_efforts(
     t_series: Sequence[int],
     distance_km_series: Sequence[float | None],
     hr_series: Sequence[float | None] | None = None,
+    hr_excluded: Sequence[bool] | None = None,
 ) -> None:
     if hr_series is None:
         hr_series = []
-    has_hr = any(h is not None for h in hr_series)
+    has_hr = any(h is not None for h in hr_series) or bool(hr_excluded and any(hr_excluded))
     if activity.sport == "bike":
         if athlete.ftp:
             _update_power_best_efforts(activity, athlete, "cycling_power", power_series)
         if has_hr:
-            _update_hr_best_efforts(activity, athlete, "cycling_hr", hr_series)
+            _update_hr_best_efforts(activity, athlete, "cycling_hr", hr_series, hr_excluded)
     elif activity.sport == "run":
         if (
             athlete.critical_run_power
@@ -1364,7 +1518,7 @@ def update_best_efforts(
             _update_power_best_efforts(activity, athlete, "running_power", power_series)
         _update_pace_best_efforts(activity, athlete, t_series, distance_km_series)
         if has_hr:
-            _update_hr_best_efforts(activity, athlete, "running_hr", hr_series)
+            _update_hr_best_efforts(activity, athlete, "running_hr", hr_series, hr_excluded)
 
 
 def _resolve_workout_match_candidate(candidates: list[ScheduledWorkout], activity: Activity) -> ScheduledWorkout | None:

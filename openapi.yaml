@@ -654,9 +654,11 @@ paths:
                   description: A .zip archive of activity files (max 50000 files, 200 MB).
                 on_duplicate:
                   type: string
-                  enum: [skip, replace]
+                  enum: [skip]
                   default: skip
-                  description: What to do when a file matches an existing activity.
+                  description: >-
+                    What to do when a file matches an existing activity. Only `skip` is
+                    supported (the file settles as `duplicate`); any other value returns 400.
                 on_overlap:
                   type: string
                   enum: [off, flag, mark, merge]
@@ -679,7 +681,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/UploadBatch"
         "400":
-          description: The archive could not be read or contained no supported files.
+          description: The archive could not be read, contained no supported files,
+            or requested an unsupported `on_duplicate` / `on_overlap` value.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1120,10 +1123,14 @@ paths:
         ever created or deleted. Uses offset_seconds if given, otherwise resolves one by
         cross-correlating cadence (falling back to power) over a search window around the
         two activities' start_date delta. Then runs the same shared post-processing chain an
-        upload does (derived stats, decoupling/durability, duration curve, best efforts, the
-        threshold ledger/TSS cascade, workout matching), and optionally hides source_id as a
-        #498 duplicate. preview=true computes and returns the exact same result without
-        writing anything - it can never disagree with a later real merge of the same request.
+        upload does (derived stats, decoupling/durability, duration curve, best efforts,
+        workout matching), and optionally hides source_id as a #498 duplicate. The
+        athlete-wide threshold ledger/TSS cascade that follows - which re-reads every later
+        activity, so from an old activity takes minutes - is not run inside the request:
+        threshold_rebuild chooses whether it is queued as a background job (see GET
+        /v1/athletes/{id}/threshold-rebuild-jobs/{job_id}) or skipped. preview=true computes
+        and returns the exact same result without writing anything - it can never disagree with
+        a later real merge of the same request.
       requestBody:
         required: true
         content:
@@ -1161,7 +1168,13 @@ paths:
                 hide_source:
                   type: boolean
                   default: false
-                  description: Marks source_id as a hidden #498 duplicate of this (target) activity.
+                  description: >-
+                    Marks source_id as a hidden #498 duplicate of this (target) activity. On a
+                    preview it only leaves the source out of threshold_rebuild_activity_count (a
+                    preview without it reports that count as
+                    threshold_rebuild_activity_count_hiding_source), and one that can't apply (the
+                    source is a duplicate of another activity, or either is multisport-linked) is
+                    ignored there; the merge itself rejects it with a 400.
                 preview:
                   type: boolean
                   default: false
@@ -1203,6 +1216,18 @@ paths:
                     same as a missing source second, so null_policy's own choice then applies;
                     keep preserves the pre-#541 behavior of copying a dropout zero through
                     unchanged.
+                threshold_rebuild:
+                  type: string
+                  enum: [queue, skip]
+                  default: queue
+                  description: >-
+                    When the athlete-wide threshold ledger/TSS rebuild a real merge needs runs,
+                    from the target's date onwards (the target's own stats are always re-derived
+                    in the request). queue (default) records a ThresholdRebuildJob and runs it in
+                    the background once the merge is saved - the response's
+                    threshold_rebuild_job_id is the job to poll. skip runs nothing; the athlete
+                    rebuilds later (POST .../recompute-threshold-history, then .../recompute-tss).
+                    Ignored for a preview.
       responses:
         "200":
           description: The merge's outcome.
@@ -1325,22 +1350,40 @@ paths:
       - $ref: "#/components/parameters/ActivityId"
     get:
       tags: [Activities]
-      summary: Detect contact-loss or cadence-lock runs on one of this activity's streams
+      summary: Detect bad stretches (contact loss, cadence lock, HR-model outliers, spikes) on one of this activity's streams
       operationId: detectActivityStreamFlags
       description: >-
-        Issue #540 (phase 6). Read-only - flags are always recomputed fresh on every call, never
-        persisted, same stance GET .../streams/compare's own dropout detection already takes.
-        kind=contact_loss: field="power" re-runs the same dropout detection
-        GET .../streams/compare's own dropout_seconds/dropout_runs use; field="heartrate" or
-        "cadence" instead detects a physiologically-impossible second-to-second jump (frozen or
-        garbage sensor value), confirmed only when a reference stream stays smooth and plausible
-        throughout the run - with no reference, nothing is confirmed. kind=cadence_lock
-        (field must be "heartrate") detects a wrist HR stream correlating with this activity's
-        own cadence instead of a true pulse signal, over a sliding 60s window; each flagged
-        segment reports reference_confirmed=true only when a reference HR stream was supplied
-        and tracked this activity's HR less well than cadence did - with no reference stream,
-        segments are flagged on the cadence correlation alone (weaker evidence), so callers must
-        not present an unconfirmed segment the same as a confirmed one.
+        Issues #540 (phase 6) and #636 (part 1). Read-only - flags are always recomputed fresh
+        on every call, never persisted.
+        kind=contact_loss (power/heartrate/cadence): field="power" re-runs the same dropout
+        detection GET .../streams/compare's own dropout_seconds/dropout_runs use; "heartrate" or
+        "cadence" instead detects a physiologically-impossible second-to-second jump, confirmed
+        only when a reference stream stays smooth and plausible throughout the run - with no
+        reference, nothing is confirmed.
+        kind=cadence_lock (heartrate): HR within tolerance_bpm of step rate (cadence x 2, or x 1
+        for devices that report steps/min - each segment's multiplier says which) for
+        lock_min_duration_s or longer; gaps of up to lock_max_gap_s off-lock or missing-HR seconds
+        are bridged before the length test. Runs and walks only; for other sports nothing is
+        flagged and cadence_lock is listed in skipped.
+        kind=hr_model (heartrate; needs a power stream, 400 otherwise): HR modelled as
+        a + b x (power exponentially smoothed over tau_s) + c x minutes, fitted on this
+        activity's trusted seconds, or pooled over the athlete's same-sport activities from the
+        previous 30 days when this one is too short; flags HR more than residual_bpm from the
+        prediction for model_min_duration_s or longer (gaps of up to model_max_gap_s bridged
+        before the length test). The first 120 s (HR onset) are neither fitted nor flagged.
+        The fit is returned as model; when no
+        fit is good enough, hr_model is listed in skipped and nothing is flagged.
+        kind=spike (heartrate/power): short glitches - a Hampel filter (window_s, n_sigma) plus,
+        for heartrate, a jump-and-back rate limit (max_rate_bpm_per_s); power spikes must also
+        exceed 3x their 60 s median (and 1.75 x FTP / critical run power when set) for at most
+        5 s.
+        kind=all: every kind that applies to field, merged into one list. A spike within
+        spike_adjacent_s of a cadence_lock or hr_model segment widens that segment instead of
+        being listed on its own.
+        cadence_lock, hr_model and spike need no reference. reference="primary" is rejected (400)
+        for every kind except contact_loss. With a reference, a segment it
+        disagrees with (for heartrate, by a median of more than 15 bpm) is reference_confirmed=true and a segment it agrees with is dropped;
+        callers must not present an unconfirmed segment the same as a confirmed one.
       parameters:
         - name: field
           in: query
@@ -1348,15 +1391,70 @@ paths:
           schema:
             type: string
             description: >-
-              "power", "heartrate", or "cadence" for kind=contact_loss; must be "heartrate" for
-              kind=cadence_lock.
+              "power", "heartrate", or "cadence" for kind=contact_loss/all; "heartrate" for
+              kind=cadence_lock/hr_model; "heartrate" or "power" for kind=spike.
             example: heartrate
         - name: kind
           in: query
           required: true
           schema:
             type: string
-            enum: [contact_loss, cadence_lock]
+            enum: [contact_loss, cadence_lock, hr_model, spike, all]
+        - name: tolerance_bpm
+          in: query
+          required: false
+          schema: { type: number, minimum: 0.5, maximum: 20, default: 5 }
+          description: cadence_lock - max |HR - step rate| in bpm.
+        - name: lock_min_duration_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 10, maximum: 3600, default: 60 }
+          description: cadence_lock - minimum lock length in seconds.
+        - name: tau_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 10, maximum: 180, default: 45 }
+          description: hr_model - power smoothing time constant in seconds.
+        - name: residual_bpm
+          in: query
+          required: false
+          schema: { type: number, minimum: 3, maximum: 60, default: 15 }
+          description: hr_model - distance from the prediction, in bpm, that counts as wrong.
+        - name: model_min_duration_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 5, maximum: 3600, default: 30 }
+          description: hr_model - minimum flagged stretch in seconds.
+        - name: window_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 5, maximum: 61, default: 21 }
+          description: spike - Hampel window in seconds; an even value is rounded up to odd.
+        - name: n_sigma
+          in: query
+          required: false
+          schema: { type: number, minimum: 1, maximum: 10, default: 3 }
+          description: spike - Hampel threshold in robust standard deviations.
+        - name: max_rate_bpm_per_s
+          in: query
+          required: false
+          schema: { type: number, minimum: 1, maximum: 30, default: 4.5 }
+          description: spike (heartrate) - fastest plausible HR change in bpm per second.
+        - name: lock_max_gap_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 300, default: 10 }
+          description: cadence_lock - off-lock or missing-HR seconds bridged inside one lock (0 = strict).
+        - name: model_max_gap_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 300, default: 10 }
+          description: hr_model - in-model or missing-HR seconds bridged inside one flagged stretch (0 = strict).
+        - name: spike_adjacent_s
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, maximum: 300, default: 10 }
+          description: all - a spike within this many seconds of a cadence_lock/hr_model segment widens it.
         - name: reference
           in: query
           required: false
@@ -1379,6 +1477,92 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/activities/{id}/streams/repair-proposal:
+    parameters:
+      - $ref: "#/components/parameters/ActivityId"
+    post:
+      tags: [Activities]
+      summary: Propose replacement values for flagged stretches of a heart rate or power stream
+      operationId: proposeActivityStreamRepair
+      description: >-
+        Issue #636 (part 2). Read-only: nothing is persisted (a POST only because the body can be
+        large). For each stretch it returns the original values and the values that would replace
+        them, so they can be reviewed before anything is applied. "interpolate" draws a straight
+        line between the trusted values just outside each end (the median of the five nearest
+        seconds not inside any requested stretch); a stretch at the very start or end of the
+        stream has one side only and is held flat at the median of the ten nearest trusted
+        seconds. "model" fills heartrate from the power-to-HR model (see GET .../streams/flags),
+        shifted so it meets both anchors without a step. "auto" interpolates stretches shorter than
+        interpolate_max_s and uses the model for longer ones; with no power stream, or no
+        trustworthy fit, it interpolates and says why in fallback. An explicit method=model with no
+        usable model is a 400. power supports interpolation only. Heart rate is clamped to the
+        athlete's resting and max heart rate (40-210 bpm if unset); power to 0-2.5 x FTP (critical
+        run power for runs). segments="flagged" detects live with kind and params, so it can
+        differ between calls. The 3600 s total cap and the active-patch overlap rule (409) are the
+        same as for POST .../streams/patch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [field, segments]
+              properties:
+                field:
+                  type: string
+                  enum: [heartrate, power]
+                segments:
+                  oneOf:
+                    - type: array
+                      items:
+                        type: array
+                        items: { type: integer }
+                        minItems: 2
+                        maxItems: 2
+                      description: "[[start_t, end_t], ...] inclusive, non-overlapping second ranges."
+                    - type: string
+                      enum: [flagged]
+                      description: Detect now, as GET .../streams/flags would, using kind and params.
+                kind:
+                  type: string
+                  enum: [contact_loss, cadence_lock, hr_model, spike, all]
+                  nullable: true
+                  description: Required when segments="flagged"; ignored otherwise.
+                params:
+                  type: object
+                  nullable: true
+                  description: >-
+                    Detector thresholds for segments="flagged", named as on GET .../streams/flags
+                    (tolerance_bpm, residual_bpm, tau_s, ...). Omitted ones use the defaults.
+                  additionalProperties: { type: number }
+                method:
+                  type: string
+                  enum: [auto, interpolate, model]
+                  default: auto
+                interpolate_max_s:
+                  type: integer
+                  minimum: 1
+                  maximum: 600
+                  default: 30
+                  description: Under method=auto, stretches shorter than this are interpolated.
+      responses:
+        "200":
+          description: The proposal.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StreamRepairProposal" }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: A requested stretch overlaps an active StreamPatch on this activity/field.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /v1/activities/{id}/streams/patch:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
@@ -1393,7 +1577,9 @@ paths:
         reference, and patches whatever it currently finds - flags are never stored, so the
         response always echoes the segments actually applied (not just a count), since a preview
         and its later commit could otherwise silently diverge if the underlying data changes
-        between the two. Explicit segments bypass detection entirely and are capped at 3600s
+        between the two. Flagged detection always uses the default thresholds, and when reference
+        is given only reference_confirmed segments are patched. A second where from_source has no
+        reading keeps its original value (never nulled). Explicit segments bypass detection entirely and are capped at 3600s
         total (a bigger request is whole-stream-rewrite territory - use merge/attach instead).
         409 if the segments overlap any other active (un-undone) patch on this activity/field -
         this keeps undo order-independent. preview=true computes and returns the exact result
@@ -1427,7 +1613,7 @@ paths:
                       description: Use GET .../streams/flags' own live result as the segments to apply.
                 kind:
                   type: string
-                  enum: [contact_loss, cadence_lock]
+                  enum: [contact_loss, cadence_lock, hr_model, spike, all]
                   nullable: true
                   description: Required when segments="flagged"; ignored otherwise.
                 reference:
@@ -1444,7 +1630,10 @@ paths:
           description: The patch's outcome.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/StreamPatchResult" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/StreamPatchResult"
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -1457,6 +1646,150 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /v1/activities/{id}/streams/clean:
+    parameters:
+      - $ref: "#/components/parameters/ActivityId"
+    post:
+      tags: [Activities]
+      summary: Repair flagged stretches of a single-source heart rate or power stream
+      operationId: cleanActivityStream
+      description: >-
+        Issue #636 (part 3). Writes the values POST .../streams/repair-proposal would propose
+        (same segments, kind, params, method and interpolate_max_s, with the same meaning) into the
+        activity's own stream, then re-runs the recompute cascade so every stat that depends on it
+        updates. The values are recomputed on the server from the request, never taken from the
+        client. Recorded as a StreamPatch with mode "interpolate" or "model" (the method that
+        filled the most seconds) and no from_source, so it is undone with POST .../streams/unpatch
+        and listed by GET .../streams/patches. Use patch instead when a second source has real
+        readings to copy. With preview=true everything runs and is rolled back. segments="flagged"
+        is detected live, so a preview and its commit can differ if the data changed; pass
+        proposal_stats (the stats of the proposal that was reviewed) to have the request refused
+        with 409 if they no longer match. The 3600 s total cap and the active-patch overlap rule
+        (409, across every mode) are the same as for patch.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [field, segments]
+              properties:
+                field:
+                  type: string
+                  enum: [heartrate, power]
+                segments:
+                  oneOf:
+                    - type: array
+                      items:
+                        type: array
+                        items: { type: integer }
+                        minItems: 2
+                        maxItems: 2
+                      description: "[[start_t, end_t], ...] inclusive, non-overlapping second ranges."
+                    - type: string
+                      enum: [flagged]
+                kind:
+                  type: string
+                  enum: [contact_loss, cadence_lock, hr_model, spike, all]
+                  nullable: true
+                  description: Required when segments="flagged"; ignored otherwise.
+                params:
+                  type: object
+                  nullable: true
+                  additionalProperties: { type: number }
+                  description: Detector thresholds for segments="flagged", as on the repair-proposal endpoint.
+                method:
+                  type: string
+                  enum: [auto, interpolate, model]
+                  default: auto
+                interpolate_max_s:
+                  type: integer
+                  minimum: 1
+                  maximum: 600
+                  default: 30
+                preview:
+                  type: boolean
+                  default: false
+                  description: Compute and return the result, then roll back; nothing is written.
+                exclude_from_hr_metrics:
+                  type: boolean
+                  default: false
+                  description: >-
+                    heartrate only (400 for power). Keeps the repaired seconds out of every
+                    heart-rate-based stat - avg/max HR, time in HR zones, TRIMP, HR-based TSS, HR
+                    duration curves and best efforts, and decoupling - instead of counting the
+                    filled-in values. Those stats skip the seconds (they are not zero-filled), and
+                    a best-effort or curve window containing one does not count; the curve's final
+                    whole-activity point is the mean of the seconds that remain. The values stay on
+                    the stream and power stats are unaffected. Undoing the patch gives the seconds
+                    back.
+                proposal_stats:
+                  type: array
+                  nullable: true
+                  description: >-
+                    The stats of each segment of the proposal the caller reviewed, in order. If
+                    the segments now produced differ, the request is refused with 409.
+                  items:
+                    type: object
+                    properties:
+                      mean_delta: { type: number, nullable: true }
+                      max_abs_delta: { type: integer, nullable: true }
+      responses:
+        "200":
+          description: What was (or, for a preview, would be) applied.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/StreamCleanResult"
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: >-
+            A segment overlaps an active StreamPatch on this activity/field, or proposal_stats no
+            longer match.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/activities/{id}/streams/patches:
+    parameters:
+      - $ref: "#/components/parameters/ActivityId"
+    get:
+      tags: [Activities]
+      summary: List the stream patches on an activity
+      operationId: listActivityStreamPatches
+      description: >-
+        Issue #636 (part 3). Every StreamPatch on the activity, newest first, applied (undone_at
+        null) or already undone, whatever its mode - so undo survives a page reload and a client
+        can check state across sessions.
+      parameters:
+        - name: field
+          in: query
+          required: false
+          schema: { type: string, enum: [heartrate, power, cadence] }
+      responses:
+        "200":
+          description: The patches.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { type: string, enum: [list] }
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/StreamPatchSummary" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /v1/activities/{id}/streams/unpatch:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
@@ -1467,8 +1800,9 @@ paths:
       description: >-
         Issue #540 (phase 6). Restores Record's field values at the patch's segments from the
         patch's own previous_values snapshot, marks it undone, and re-runs the recompute cascade.
-        patch_id is required only if more than one active patch exists on this activity, same
-        rule as POST .../unmerge's merge_id.
+        Works the same for every patch mode (from_source, interpolate, model). patch_id is
+        required only if more than one active patch exists on this activity, same rule as POST
+        .../unmerge's merge_id.
       requestBody:
         required: false
         content:
@@ -1486,10 +1820,12 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  patch_id: { type: string }
-                  undone_at: { type: string, format: date-time }
+                allOf:
+                  - type: object
+                    properties:
+                      patch_id: { type: string }
+                      undone_at: { type: string, format: date-time }
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -1532,7 +1868,10 @@ paths:
           description: The activity with its primary stream swapped.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Activity" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Activity"
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -1585,6 +1924,7 @@ paths:
                       needs_restore:
                         type: boolean
                         description: Whether the primary stream was swapped back to its predecessor.
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -1629,7 +1969,10 @@ paths:
           description: The activity with its merge undone.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Activity" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Activity"
+                  - $ref: "#/components/schemas/QueuedThresholdRebuild"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -2719,6 +3062,37 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           description: A running-power-source recompute is already running for this athlete.
+
+  /v1/athletes/{id}/threshold-rebuild-jobs/{job_id}:
+    parameters:
+      - $ref: "#/components/parameters/AthleteId"
+      - name: job_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Athletes & zones]
+      summary: Poll a threshold rebuild job
+      operationId: getThresholdRebuildJob
+      description: >-
+        Progress of the threshold ledger/TSS rebuild a merge queued (MergeResult
+        threshold_rebuild_job_id). Poll while status is queued or processing, honouring
+        Retry-After. On the Java backend, a job left unfinished by a server restart is restarted automatically; the Django backend
+        relies on its task queue redelivering it instead, so a lost message can leave a job queued.
+      responses:
+        "200":
+          description: The job's current state.
+          headers:
+            Retry-After:
+              description: Present while queued or processing - seconds to wait before polling again.
+              schema: { type: integer, example: 2 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ThresholdRebuildJob" }
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/athletes/{id}/threshold-suggestions:
     parameters:
@@ -6508,6 +6882,68 @@ components:
             Issue #503 (phase 1). Set only when copy_mode=attach actually attached a stream
             (never on a preview, which attaches nothing). Null for every overwrite merge.
           example: src_9f2a7c
+        threshold_rebuild:
+          type: [string, "null"]
+          enum: [queued, skipped, not_needed, null]
+          description: >-
+            What happened to the threshold ledger/TSS rebuild: queued (poll
+            threshold_rebuild_job_id), skipped (threshold_rebuild=skip), or not_needed (nothing
+            merged can define a threshold - neither activity is a bike or run, or an attach
+            didn't change the primary stream). Null for a preview.
+        threshold_rebuild_job_id:
+          type: [string, "null"]
+          description: Set only when threshold_rebuild is queued.
+          example: trb_9f2a7c
+        threshold_rebuild_activity_count:
+          type: [integer, "null"]
+          description: >-
+            How many activities the threshold ledger/TSS rebuild re-rates - the target and every
+            later activity, leaving out duplicates, multisport children and the multisport or
+            transition containers themselves; the same set the rebuild job's TSS phase reports as
+            total_items. Set on a preview too (an attach preview counts only
+            if the attach would make the new stream primary), so a client can show it before the
+            merge runs. Null when nothing merged can define a threshold.
+          example: 312
+        threshold_rebuild_activity_count_hiding_source:
+          type: [integer, "null"]
+          description: >-
+            threshold_rebuild_activity_count as it would be with the source hidden as well, so a
+            client can switch the count with a hide checkbox without running another preview.
+            Equal to threshold_rebuild_activity_count when hide_source is already set. Null when
+            that count is null or the source can't be hidden.
+          example: 311
+
+    ThresholdRebuildJob:
+      type: object
+      properties:
+        id: { type: string, example: trb_9f2a7c }
+        object: { type: string, enum: [threshold_rebuild_job] }
+        status: { type: string, enum: [queued, processing, ready, failed] }
+        phase:
+          type: [string, "null"]
+          enum: [ftp, critical_run_power, threshold_pace, tss, null]
+          description: >-
+            The step running - each of fields' ledgers in turn, then tss (re-rating every
+            activity from from_date). Null until the job starts.
+        processed_items:
+          type: integer
+          description: Activities processed in the current phase - restarts at each phase.
+        total_items:
+          type: [integer, "null"]
+          description: Activities in the current phase. Null until known.
+        error_message:
+          type: string
+          description: Empty unless status is failed.
+        activity_id:
+          type: [string, "null"]
+          description: The merge target the rebuild was queued for. Null if it has since been deleted.
+        fields:
+          type: array
+          items: { type: string, enum: [ftp, critical_run_power, threshold_pace] }
+        from_date: { type: string, format: date }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        completed_at: { type: [string, "null"], format: date-time }
 
     MergeActivitySummary:
       type: object
@@ -6686,14 +7122,14 @@ components:
 
     StreamFlags:
       type: object
-      description: Issue #540 (phase 6). See GET /v1/activities/{id}/streams/flags.
+      description: Issues #540 (phase 6) and #636 (part 1). See GET /v1/activities/{id}/streams/flags.
       properties:
         field:
           type: string
           example: heartrate
         kind:
           type: string
-          enum: [contact_loss, cadence_lock]
+          enum: [contact_loss, cadence_lock, hr_model, spike, all]
         segments:
           type: array
           items:
@@ -6707,19 +7143,142 @@ components:
               reference_confirmed:
                 type: boolean
                 description: >-
-                  Always true for kind=contact_loss (both of its detectors already discard
-                  anything they can't confirm). For kind=cadence_lock, false means this segment
-                  was flagged on the cadence correlation alone, with no reference stream to
-                  confirm it - weaker evidence; callers must not present it the same as a
-                  confirmed segment.
+                  Always true for kind=contact_loss (its detectors discard anything they can't
+                  confirm). For cadence_lock, hr_model and spike, false means no reference
+                  stream (or too little of one) confirmed it - weaker evidence; callers must not
+                  present it the same as a confirmed segment.
+              kinds:
+                type: array
+                items:
+                  type: string
+                  enum: [contact_loss, cadence_lock, hr_model, spike]
+                description: >-
+                  Every detector that flagged (part of) this segment, contact_loss first. Only
+                  kind=all can list more than one.
+              multiplier:
+                type: [integer, "null"]
+                enum: [1, 2, null]
+                description: For a cadence lock, the step-rate multiplier HR was locked to.
+        params:
+          type: object
+          description: The thresholds actually used - defaults merged with any overrides.
+          properties:
+            tolerance_bpm: { type: number }
+            lock_min_duration_s: { type: integer }
+            tau_s: { type: integer }
+            residual_bpm: { type: number }
+            model_min_duration_s: { type: integer }
+            window_s: { type: integer }
+            n_sigma: { type: number }
+            max_rate_bpm_per_s: { type: number }
+            lock_max_gap_s: { type: integer }
+            model_max_gap_s: { type: integer }
+            spike_adjacent_s: { type: integer }
+        model:
+          description: The HR-from-power fit hr_model used (kind=hr_model/all), else null.
+          oneOf:
+            - type: "null"
+            - type: object
+              properties:
+                a: { type: number, description: Intercept, bpm. }
+                b: { type: number, description: bpm per watt of smoothed power. }
+                c: { type: number, description: Drift, bpm per minute. }
+                tau_s: { type: integer }
+                r2: { type: number }
+                rmse_bpm: { type: number, description: How closely the fit predicts the trusted seconds. }
+                n_samples: { type: integer }
+                fit_source:
+                  type: string
+                  enum: [activity, recent]
+                  description: >-
+                    "activity" = fitted on this activity; "recent" = pooled over the athlete's
+                    same-sport activities from the previous 30 days.
+        skipped:
+          type: array
+          items: { type: string }
+          description: Kinds that couldn't run (hr_model with no power, no good-enough fit, or on a multisport session; cadence_lock outside runs and walks).
 
+    StreamRepairProposal:
+      type: object
+      description: Issue #636 (part 2). See POST /v1/activities/{id}/streams/repair-proposal.
+      properties:
+        field:
+          type: string
+          enum: [heartrate, power]
+        method:
+          type: string
+          enum: [auto, interpolate, model]
+          description: The method that was asked for.
+        model:
+          nullable: true
+          description: The HR-from-power fit a model fill used (or would have); null when none applied.
+          allOf:
+            - $ref: "#/components/schemas/StreamFlags/properties/model"
+        segments:
+          type: array
+          items:
+            type: object
+            properties:
+              start_t: { type: integer }
+              end_t: { type: integer }
+              method_used:
+                type: string
+                enum: [interpolate, model]
+              fallback:
+                type: string
+                enum: [no_power, no_model]
+                nullable: true
+                description: Why method_used isn't what auto asked for. Null when it is.
+              anchors:
+                type: object
+                description: The trusted values the fill was matched to; null on a side with none (start or end of the stream).
+                properties:
+                  left: { type: number, nullable: true }
+                  right: { type: number, nullable: true }
+              t:
+                type: array
+                items: { type: integer }
+                description: Seconds covered, start_t to end_t. The MCP tool thins this to every 15th second for a stretch over 120 s; REST never does.
+              original:
+                type: array
+                items: { type: integer, nullable: true }
+                description: The stream's current value per second; null where it has no reading.
+              proposed:
+                type: array
+                items: { type: integer }
+                description: The replacement per second, rounded and clamped.
+              stats:
+                type: object
+                description: Over every second that has an original value, even where the MCP tool thins the arrays.
+                properties:
+                  mean_delta: { type: number, nullable: true, description: Mean of proposed minus original. }
+                  max_abs_delta: { type: integer, nullable: true }
+
+    QueuedThresholdRebuild:
+      type: object
+      description: >-
+        Issue #652: the athlete-wide threshold ledger/TSS rebuild that unmerge, primary-source,
+        detach-source and stream patch/unpatch/clean trigger runs as a background
+        ThresholdRebuildJob, as a merge's does (issue #648), not inside the request. Poll GET
+        /v1/athletes/{id}/threshold-rebuild-jobs/{job_id} with threshold_rebuild_job_id.
+      properties:
+        threshold_rebuild:
+          type: [string, "null"]
+          enum: [queued, not_needed, null]
+          description: >-
+            queued (poll threshold_rebuild_job_id), or not_needed (the action changed nothing that
+            feeds a threshold). Null for a preview.
+        threshold_rebuild_job_id:
+          type: [string, "null"]
+          description: Set only when threshold_rebuild is queued.
+          example: trb_9f2a7c
     StreamPatchResult:
       type: object
       description: Issue #540 (phase 6). See POST /v1/activities/{id}/streams/patch.
       properties:
         patch_id:
           type: [string, "null"]
-          description: Null when the request was a preview - nothing was created.
+          description: Null when nothing was created - a preview, or no segments to patch.
         field:
           type: string
         from_source:
@@ -6746,12 +7305,79 @@ components:
               type: integer
             kept_original:
               type: integer
-              description: Always 0 here - a patch always applies; there's no "keep original" case.
+              description: >-
+                Seconds inside the requested segments where the source had no reading, so the
+                activity kept its own value. Compare copied against the requested seconds to see
+                where the rest went.
             nulled:
               type: integer
+              description: Always 0 here - a patch never writes a null (the null policy is keep_original).
             dropouts_nulled:
               type: integer
               description: Always 0 here - dropout masking is a merge/attach concept, not a patch one.
+
+    StreamCleanResult:
+      type: object
+      description: Issue #636 (part 3). See POST /v1/activities/{id}/streams/clean.
+      properties:
+        patch_id:
+          type: [string, "null"]
+          description: Null when nothing was created - a preview, or no segments to repair.
+        field:
+          type: string
+          enum: [heartrate, power]
+        mode:
+          type: [string, "null"]
+          enum: [interpolate, model, null]
+          description: The method that filled the most seconds; null when no segment was repaired.
+        detected_kind:
+          type: [string, "null"]
+          description: The request's kind when segments="flagged" was used; null otherwise.
+        exclude_from_hr_metrics:
+          type: boolean
+          description: Echoes the request's exclude_from_hr_metrics.
+        segments:
+          type: array
+          description: The segments actually applied, in time order.
+          items:
+            type: object
+            properties:
+              start_t: { type: integer }
+              end_t: { type: integer }
+              method_used: { type: string, enum: [interpolate, model] }
+              fallback:
+                type: [string, "null"]
+                enum: [no_power, no_model, null]
+              stats:
+                type: object
+                properties:
+                  mean_delta: { type: [number, "null"] }
+                  max_abs_delta: { type: [integer, "null"] }
+    StreamPatchSummary:
+      type: object
+      description: Issue #636 (part 3). One StreamPatch, as listed by GET .../streams/patches.
+      properties:
+        id: { type: string }
+        field: { type: string, enum: [heartrate, power, cadence] }
+        mode:
+          type: string
+          enum: [from_source, interpolate, model]
+        detected_kind: { type: [string, "null"] }
+        exclude_from_hr_metrics:
+          type: boolean
+          description: True if the repaired seconds are kept out of heart-rate-based stats.
+        segments:
+          type: array
+          items:
+            type: array
+            items: { type: integer }
+            minItems: 2
+            maxItems: 2
+        created_at: { type: string, format: date-time }
+        undone_at:
+          type: [string, "null"]
+          format: date-time
+          description: Null while the patch is applied.
 
     DeviceAgreementTrend:
       type: object

@@ -45,12 +45,15 @@ public class PostProcessNewActivityTasklet implements Tasklet {
 	private final UploadJobContextRegistry contextRegistry;
 	private final ActivityRepository activityRepository;
 	private final ActivityPostProcessingService postProcessingService;
+	private final com.cadence.api.common.AthleteRebuildLock rebuildLock;
 
 	public PostProcessNewActivityTasklet(UploadJobContextRegistry contextRegistry,
-			ActivityRepository activityRepository, ActivityPostProcessingService postProcessingService) {
+			ActivityRepository activityRepository, ActivityPostProcessingService postProcessingService,
+			com.cadence.api.common.AthleteRebuildLock rebuildLock) {
 		this.contextRegistry = contextRegistry;
 		this.activityRepository = activityRepository;
 		this.postProcessingService = postProcessingService;
+		this.rebuildLock = rebuildLock;
 	}
 
 	@Override
@@ -58,6 +61,13 @@ public class PostProcessNewActivityTasklet implements Tasklet {
 	public RepeatStatus execute(StepContribution contribution, ChunkContext chunkContext) {
 		String uploadId = chunkContext.getStepContext().getStepExecution().getJobParameters().getString("uploadId");
 		UploadJobContext context = contextRegistry.forUpload(uploadId);
+		// Issue #648: the athlete's rebuild lock before anything is written here, so a background
+		// rebuild running meanwhile is waited out up front. Taken later - by
+		// ThresholdHistoryService.recomputeForActivity - it would be waited for while this
+		// transaction already held row locks that rebuild may need, and neither would give way.
+		context.getSegments().stream().findFirst()
+				.flatMap(segment -> activityRepository.findById(segment.activityId()))
+				.ifPresent(first -> rebuildLock.acquire(first.getAthlete().getId()));
 
 		Activity parent = null;
 		int childTssSum = 0;
