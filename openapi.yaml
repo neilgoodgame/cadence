@@ -654,9 +654,14 @@ paths:
                   description: A .zip archive of activity files (max 50000 files, 200 MB).
                 on_duplicate:
                   type: string
-                  enum: [skip, replace]
+                  enum: [skip]
                   default: skip
-                  description: What to do when a file matches an existing activity.
+                  description: >-
+                    What to do when a file matches an existing activity. Only `skip` is
+                    supported (the file settles as `duplicate`). `replace` is no longer
+                    accepted: it was never defined beyond this field, was never implemented
+                    by the deployed backend, and its Django implementation destroyed the
+                    matched activity mid-staging. Requests for it now get 400.
                 on_overlap:
                   type: string
                   enum: [off, flag, mark, merge]
@@ -679,7 +684,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/UploadBatch"
         "400":
-          description: The archive could not be read or contained no supported files.
+          description: The archive could not be read, contained no supported files,
+            or requested an unsupported `on_duplicate` / `on_overlap` value.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

@@ -38,7 +38,8 @@ export function getUpload(id: string): Promise<{ data: Upload; retryAfterSeconds
 
 export async function uploadActivityBatch(
   file: File,
-  onDuplicate: "skip" | "replace" = "skip",
+  // Issue #665: the API now only accepts "skip"; "replace" would 400.
+  onDuplicate: "skip" = "skip",
   onOverlap?: OverlapHandling,
 ): Promise<{ data: UploadBatch; retryAfterSeconds: number | null }> {
   const form = new FormData();

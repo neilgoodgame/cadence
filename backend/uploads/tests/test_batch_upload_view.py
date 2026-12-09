@@ -71,35 +71,22 @@ class ActivityBatchUploadViewTests(TestCase):
         self.assertEqual(statuses["a.tcx"], "ready")
         self.assertEqual(statuses["b.tcx"], "duplicate")
 
-    def test_on_duplicate_replace_recreates_activity(self):
+    def test_on_duplicate_replace_is_rejected(self):
+        # Issue #665: replace mode was deleted (it removed the matched activity during
+        # staging, skipped the gear-mileage backout, and no backend ever fully implemented
+        # it). The request now 400s at validation - before any batch or upload row exists.
         start = datetime(2026, 6, 6, 7, 0, tzinfo=UTC)
         content = build_tcx(start, duration_s=20, power=160)
         client = _bearer_client(self.athlete)
 
-        first = client.post(
+        response = client.post(
             "/v1/activities/batch",
-            {"file": SimpleUploadedFile("first.zip", build_zip({"ride.tcx": content}))},
+            {"file": SimpleUploadedFile("r.zip", build_zip({"ride.tcx": content})), "on_duplicate": "replace"},
             format="multipart",
         )
-        first_batch = client.get(f"/v1/uploads/batches/{first.json()['id']}").json()
-        original_activity_id = first_batch["uploads"][0]["activity_id"]
-        self.assertIsNotNone(original_activity_id)
-
-        second = client.post(
-            "/v1/activities/batch",
-            {
-                "file": SimpleUploadedFile("second.zip", build_zip({"ride.tcx": content})),
-                "on_duplicate": "replace",
-            },
-            format="multipart",
-        )
-        second_batch = client.get(f"/v1/uploads/batches/{second.json()['id']}").json()
-        new_activity_id = second_batch["uploads"][0]["activity_id"]
-
-        self.assertNotEqual(new_activity_id, original_activity_id)
-        self.assertFalse(Activity.objects.filter(pk=original_activity_id).exists())
-        self.assertTrue(Activity.objects.filter(pk=new_activity_id).exists())
-        self.assertEqual(Activity.objects.filter(athlete=self.athlete).count(), 1)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(UploadBatch.objects.count(), 0)
+        self.assertEqual(Upload.objects.count(), 0)
 
     def test_no_activity_data_file_is_skipped_in_batch(self):
         zip_bytes = build_zip({"stub.tcx": build_tcx(datetime(2026, 6, 5, 10, 0, tzinfo=UTC), duration_s=20)})

@@ -102,9 +102,15 @@ def create_activity_batch_upload(request: Request, athlete_id: str) -> tuple[Upl
     if not archive:
         raise ValidationError({"file": "This field is required."})
 
+    # Issue #665: 'replace' used to pass here. It deleted the matched activity during staging
+    # (before its replacement had even been stored, and without the gear-mileage backout the
+    # DELETE endpoint does), was never defined in openapi.yaml, was never implemented in
+    # backend_java, and has no client - the frontend only ever sends 'skip'. Now rejected;
+    # the UploadBatch.on_duplicate choices keep 'replace' so pre-existing batch rows still
+    # read, but nothing new can be created with it.
     on_duplicate = request.data.get("on_duplicate", "skip")
-    if on_duplicate not in ("skip", "replace"):
-        raise ValidationError({"on_duplicate": "Must be 'skip' or 'replace'."})
+    if on_duplicate != "skip":
+        raise ValidationError({"on_duplicate": "Only 'skip' is supported."})
 
     on_overlap = request.data.get("on_overlap")
     if on_overlap is not None and on_overlap not in ("off", "flag", "mark", "merge"):
@@ -198,15 +204,16 @@ def create_batch_from_files(
                 shoe_id=session.get("shoe_id"),
             )
 
-            if existing and on_duplicate == "skip":
+            # Issue #665: the duplicate check used to be gated on mode, with a second branch
+            # that deleted the matched activity outright for 'replace'. Mode is fixed at skip
+            # now (the request boundary rejects anything else), so every repeat of a known
+            # file settles as duplicate.
+            if existing:
                 upload.status = "duplicate"
                 upload.activity_id = existing.activity_id
                 upload.completed_at = timezone.now()
                 upload.save(update_fields=["status", "activity", "completed_at"])
                 continue
-
-            if existing and on_duplicate == "replace" and existing.activity is not None:
-                existing.activity.delete()
 
             upload.stored_path = default_storage.save(
                 f"uploads/{athlete_id}/{upload.id}_{short_name}", io.BytesIO(content)
