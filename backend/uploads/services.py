@@ -220,19 +220,16 @@ def create_batch_from_files(
         # nobody left to dispatch them (the request is failing, so the normal dispatch below
         # never runs) and the batch would stay processing forever. Fail the staged children no
         # task will ever pick up - they have no usable stored file - then dispatch the healthy
-        # ones and finalize. The cleanup is guarded (round-3 review): a cleanup failure - a
-        # dead broker or database, most likely, since staging just failed - is logged on its
-        # own, never allowed to replace the staging error as the reported cause. A batch whose
-        # cleanup dies mid-way can indeed stall; that is accepted, the alternative is a wrong
-        # reported cause. backend_java's UploadService.createBatchUpload does the same.
-        # Issue #661: the guard now covers BOTH cleanup steps, each with its own try. When the
-        # database is what broke staging, the mark-failed update is as likely to raise as the
-        # dispatch was, and its unguarded throw - running before the try - still replaced the
-        # staging error as the cause the caller sees. The dispatch is not skipped when the
-        # update fails: when storage died mid-staging the database is fine, and the healthy
-        # children must still reach the workers even though their stale queued siblings are
-        # left behind - the stall this comment already accepts. If the database really is
-        # down, dispatch and sweep fail there too and get logged by their own guard.
+        # ones and finalize. Each cleanup step has its own guard (round-3 review, issue #661):
+        # a cleanup failure - a dead broker or database, most likely, since staging just
+        # failed - is logged on its own, never allowed to replace the staging error as the
+        # reported cause. The guards are separate so a failed mark-failed update does not skip
+        # the dispatch: when storage broke staging the database is usually fine, and the
+        # healthy children must still reach the workers even though their stale queued
+        # siblings are left behind. A batch whose cleanup fails can stall; that is accepted,
+        # the alternative is a wrong reported cause. backend_java's
+        # UploadService.createBatchUpload guards its dispatch-and-settle the same way; it has
+        # no mark-failed step.
         try:
             Upload.objects.filter(batch=batch, status="queued").exclude(id__in=to_process).update(
                 status="failed",
