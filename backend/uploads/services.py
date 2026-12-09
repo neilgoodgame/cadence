@@ -225,11 +225,14 @@ def create_batch_from_files(
         # own, never allowed to replace the staging error as the reported cause. A batch whose
         # cleanup dies mid-way can indeed stall; that is accepted, the alternative is a wrong
         # reported cause. backend_java's UploadService.createBatchUpload does the same.
-        # Issue #661: the mark-failed update is inside the guard too. When the database is what
-        # broke staging, it is as likely to raise as the dispatch was, and an unguarded throw
-        # there - running before the try - would still replace the staging error as the cause
-        # the caller sees. If it raises, the dispatch and sweep are skipped with it: cleanup is
-        # all-or-nothing here, and a DB that just failed staging is unlikely to serve them.
+        # Issue #661: the guard now covers BOTH cleanup steps, each with its own try. When the
+        # database is what broke staging, the mark-failed update is as likely to raise as the
+        # dispatch was, and its unguarded throw - running before the try - still replaced the
+        # staging error as the cause the caller sees. The dispatch is not skipped when the
+        # update fails: when storage died mid-staging the database is fine, and the healthy
+        # children must still reach the workers even though their stale queued siblings are
+        # left behind - the stall this comment already accepts. If the database really is
+        # down, dispatch and sweep fail there too and get logged by their own guard.
         try:
             Upload.objects.filter(batch=batch, status="queued").exclude(id__in=to_process).update(
                 status="failed",
@@ -237,6 +240,9 @@ def create_batch_from_files(
                 error_message="The batch failed to stage completely.",
                 completed_at=timezone.now(),
             )
+        except Exception:
+            logger.exception("Could not mark staged children failed for batch %s", batch.id)
+        try:
             _dispatch_and_sweep(batch, to_process)
         except Exception:
             logger.exception("Staging cleanup failed for batch %s (the staging error follows)", batch.id)

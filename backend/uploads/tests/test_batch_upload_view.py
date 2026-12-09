@@ -1,9 +1,10 @@
 import zipfile
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import DatabaseError
+from django.db.models import QuerySet
 from django.test import TestCase
 
 from accounts.models import User
@@ -280,44 +281,35 @@ class PartialStagingFailureTests(TestCase):
     def test_a_failing_mark_failed_update_does_not_hide_the_staging_failure(self):
         # Issue #661: the cleanup's mark-failed update ran unguarded, before the guarded
         # dispatch - a database dead enough to fail staging can fail this too, and its
-        # RuntimeError would be what the caller sees instead of the BadZipFile. Here the
-        # update query raises; the caller must still get the BadZipFile, the update error
-        # must be logged on its own, and the dispatch must be skipped (cleanup is
-        # all-or-nothing, leaving the staged child queued - same documented trade-off).
+        # DatabaseError would be what the caller sees instead of the BadZipFile. The new
+        # guard is also separate from the dispatch's, not shared: the plausible-real case
+        # for this test is staging having died in storage with a healthy database behind
+        # it, so after logging the update failure the cleanup must still dispatch the
+        # healthy child (eager Celery runs it here) and sweep the batch to completion.
         def files_with_corrupt_tail():
             yield "a.tcx", build_tcx(self.start, duration_s=20, power=150)
             raise zipfile.BadZipFile("Corrupt zip file: bad CRC")
 
-        dispatched = []
-        real_manager = Upload.objects
+        real_update = QuerySet.update
 
-        class DeadDbForCleanupQuery:
-            """Stands in for uploads.services.Upload's manager: staging's own queries
-            (create, the duplicate-lookup filter) go through to the real database; the
-            cleanup's mark-failed filter (the only one filtered on ``batch``) raises."""
-
-            def create(self, **kwargs):
-                return real_manager.create(**kwargs)
-
-            def filter(self, **kwargs):
-                if "batch" in kwargs:
-                    raise RuntimeError("database down")
-                return real_manager.filter(**kwargs)
-
-        class WatchBroker:
-            def delay(self, upload_id):
-                dispatched.append(upload_id)
+        def dying_update(qs, **kwargs):
+            # Scoped to the cleanup's mark-failed update: the finalizer claims its batch
+            # with its own QuerySet.update (tasks._maybe_finalize_batch), so an
+            # unscoped patch would fail the sweep's finalize too and hide the fact that
+            # the healthy child settled.
+            if kwargs.get("error_code") == "staging_failed":
+                raise DatabaseError("db down")
+            return real_update(qs, **kwargs)
 
         with (
-            patch("uploads.services.Upload", SimpleNamespace(objects=DeadDbForCleanupQuery())),
-            patch("uploads.services.process_upload_task", WatchBroker()),
+            patch.object(QuerySet, "update", autospec=True, side_effect=dying_update),
             self.assertLogs("uploads.services", level="ERROR"),
         ):
             with self.assertRaises(zipfile.BadZipFile):
                 create_batch_from_files(self.athlete.pk, "half3.zip", "skip", files_with_corrupt_tail())
 
-        self.assertEqual(dispatched, [])  # the update died first; dispatch was skipped with it
         batch = UploadBatch.objects.get(filename="half3.zip")
-        self.assertEqual(batch.status, "processing")  # abandoned cleanup, by design
+        self.assertEqual(batch.status, "completed")  # dispatch + sweep still ran
         upload = Upload.objects.get(batch=batch, filename="a.tcx")
-        self.assertEqual(upload.status, "queued")  # never marked failed, never dispatched
+        self.assertEqual(upload.status, "ready")  # dispatched despite the failed update
+        self.assertEqual(Activity.objects.filter(athlete=self.athlete).count(), 1)
