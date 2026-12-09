@@ -1,6 +1,7 @@
 package com.cadence.api.uploads;
 
 import com.cadence.api.athletes.OverlapHandling;
+import com.cadence.api.common.error.ValidationException;
 import com.cadence.api.security.AccessGuard;
 import com.cadence.api.uploads.dto.UploadBatchResponse;
 import com.cadence.api.uploads.dto.UploadHistoryPurgeResponse;
@@ -67,6 +68,13 @@ public class UploadController {
 		String athleteId = accessGuard.effectiveAthleteId();
 		accessGuard.requireWrite(athleteId);
 		User athlete = userService.getById(athleteId);
+
+		// Issue #665: only 'skip' exists. Checked before the archive is read, so a bad
+		// archive sent with replace reports the parameter rather than the archive - the
+		// same order backend's batch view validates in.
+		if (onDuplicate == OnDuplicate.REPLACE) {
+			throw new ValidationException("Only 'skip' is supported.", "on_duplicate");
+		}
 
 		UploadBatch batch = uploadService.createBatchUpload(athlete, file, onDuplicate, onOverlap);
 		var children = uploadService.getBatchChildren(batch.getId());

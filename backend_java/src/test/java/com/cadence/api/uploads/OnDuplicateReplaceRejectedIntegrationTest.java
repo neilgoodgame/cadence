@@ -22,12 +22,11 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 
 /**
- * Issue #665: {@code on_duplicate=replace} is no longer accepted. It was never defined in
- * openapi.yaml or implemented here (replace-mode children just ingested a second activity
- * beside the old one, double-counting gear mileage), Django's mid-staging delete of the
- * matched activity is gone with it, and no client sends replace. Both backends now reject it
- * with 400 before any batch row exists; this pins the HTTP-level behavior through the real
- * param binding, same as {@link OnOverlapRequestParamIntegrationTest} does for on_overlap.
+ * Issue #665: {@code on_duplicate=replace} is rejected with 400 on both backends. This pins
+ * the HTTP-level behavior through the real param binding, same as
+ * {@link OnOverlapRequestParamIntegrationTest} does for on_overlap, including a case where
+ * the parameter error wins over an unreadable-archive error (the backends' validation order
+ * matches, so a client sees the same field either way).
  */
 @AutoConfigureMockMvc
 class OnDuplicateReplaceRejectedIntegrationTest extends IntegrationTest {
@@ -61,6 +60,31 @@ class OnDuplicateReplaceRejectedIntegrationTest extends IntegrationTest {
 		MockMultipartFile file = new MockMultipartFile("file", "a.zip", "application/zip", zipBytes.toByteArray());
 
 		mockMvc.perform(multipart("/v1/activities/batch").file(file).param("on_duplicate", "replace")
+						.header("Authorization", bearer))
+				.andExpect(status().isBadRequest())
+				.andExpect(content().string(containsString("Only 'skip' is supported.")));
+	}
+
+	@Test
+	void replaceIsReportedEvenWhenTheArchiveIsAlsoBad() throws Exception {
+		// The parameter check runs before the archive is opened, so the client learns about
+		// the unsupported mode regardless of what else is wrong with the request - the same
+		// precedence backend's batch view uses.
+		User athlete = new User();
+		athlete.setEmail("on-dup-replace-corrupt@example.cc");
+		athlete.setName("Test User");
+		athlete.setPassword("irrelevant-for-this-test");
+		athlete = userRepository.save(athlete);
+		String bearer = "Bearer " + accessTokenService
+				.create(athlete,
+						new CreateAccessTokenRequest("on-dup-replace-test", List.of("activities:write"), null, null),
+						Set.of())
+				.secret();
+
+		MockMultipartFile notAZip = new MockMultipartFile("file", "junk.zip", "application/zip",
+				"not a zip".getBytes());
+
+		mockMvc.perform(multipart("/v1/activities/batch").file(notAZip).param("on_duplicate", "replace")
 						.header("Authorization", bearer))
 				.andExpect(status().isBadRequest())
 				.andExpect(content().string(containsString("Only 'skip' is supported.")));

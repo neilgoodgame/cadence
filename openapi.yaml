@@ -658,10 +658,7 @@ paths:
                   default: skip
                   description: >-
                     What to do when a file matches an existing activity. Only `skip` is
-                    supported (the file settles as `duplicate`). `replace` is no longer
-                    accepted: it was never defined beyond this field, was never implemented
-                    by the deployed backend, and its Django implementation destroyed the
-                    matched activity mid-staging. Requests for it now get 400.
+                    supported (the file settles as `duplicate`); any other value returns 400.
                 on_overlap:
                   type: string
                   enum: [off, flag, mark, merge]

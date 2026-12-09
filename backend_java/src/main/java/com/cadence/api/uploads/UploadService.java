@@ -94,16 +94,8 @@ public class UploadService {
 			throw new ValidationException("The archive contained no supported files.", "file");
 		}
 
-		// Issue #665: REPLACE decodes here but was never acted on - a replace-mode child just
-		// ingested as a second activity beside the old one (double gear mileage, two entries
-		// for one ride), while Django's equivalent deleted the old one mid-staging. Neither
-		// is a defined behavior: openapi.yaml only ever said "what to do when a file matches
-		// an existing activity" and no client can request it (the frontend always sends
-		// skip). Rejected outright, matching backend's batch-endpoint 400; single uploads
-		// always resolve duplicates.
-		if (onDuplicate == OnDuplicate.REPLACE) {
-			throw new ValidationException("Only 'skip' is supported.", "on_duplicate");
-		}
+		// Only OnDuplicate.SKIP reaches here: the batch endpoint rejects replace (issue #665),
+		// and the Garmin sync hardcodes SKIP, as it does in backend.
 
 		UploadBatch batch = createBatch(athlete, filename, onDuplicate, onOverlap);
 		List<Upload> children = new ArrayList<>();

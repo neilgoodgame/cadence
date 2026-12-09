@@ -102,12 +102,9 @@ def create_activity_batch_upload(request: Request, athlete_id: str) -> tuple[Upl
     if not archive:
         raise ValidationError({"file": "This field is required."})
 
-    # Issue #665: 'replace' used to pass here. It deleted the matched activity during staging
-    # (before its replacement had even been stored, and without the gear-mileage backout the
-    # DELETE endpoint does), was never defined in openapi.yaml, was never implemented in
-    # backend_java, and has no client - the frontend only ever sends 'skip'. Now rejected;
-    # the UploadBatch.on_duplicate choices keep 'replace' so pre-existing batch rows still
-    # read, but nothing new can be created with it.
+    # Issue #665: only 'skip' exists - replace was undefined in openapi.yaml, unimplemented
+    # in backend_java, and destructive in this one, so the param is pinned to skip. The
+    # UploadBatch.on_duplicate choices keep 'replace' so pre-existing batch rows still read.
     on_duplicate = request.data.get("on_duplicate", "skip")
     if on_duplicate != "skip":
         raise ValidationError({"on_duplicate": "Only 'skip' is supported."})
@@ -204,10 +201,8 @@ def create_batch_from_files(
                 shoe_id=session.get("shoe_id"),
             )
 
-            # Issue #665: the duplicate check used to be gated on mode, with a second branch
-            # that deleted the matched activity outright for 'replace'. Mode is fixed at skip
-            # now (the request boundary rejects anything else), so every repeat of a known
-            # file settles as duplicate.
+            # Every repeat of a known file settles as duplicate: the only other mode was
+            # rejected at the request boundary (issue #665).
             if existing:
                 upload.status = "duplicate"
                 upload.activity_id = existing.activity_id
