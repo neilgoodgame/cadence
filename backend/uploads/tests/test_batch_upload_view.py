@@ -6,6 +6,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError
 from django.db.models import QuerySet
 from django.test import TestCase
+from rest_framework.exceptions import ValidationError
 
 from accounts.models import User
 from activities.models import Activity
@@ -300,3 +301,19 @@ class PartialStagingFailureTests(TestCase):
         upload = Upload.objects.get(batch=batch, filename="a.tcx")
         self.assertEqual(upload.status, "ready")  # dispatched despite the failed update
         self.assertEqual(Activity.objects.filter(athlete=self.athlete).count(), 1)
+
+
+class ReplaceRejectedAtServiceTests(TestCase):
+    """Issue #665: the request path is covered by the HTTP tests above; this pins the
+    service-level guard, which is what a direct caller of create_batch_from_files - the
+    Garmin sync, or code not written yet - would hit. Same rule at both layers: replace
+    raises before any batch row exists."""
+
+    def setUp(self):
+        self.athlete = User.objects.create_user(email="replace-reject@example.cc", password="x", name="R Reject")
+
+    def test_service_guard_rejects_replace_before_creating_a_batch(self):
+        with self.assertRaises(ValidationError):
+            create_batch_from_files(self.athlete.pk, "repl.zip", "replace", [("a.tcx", b"x")])
+        self.assertEqual(UploadBatch.objects.count(), 0)
+        self.assertEqual(Upload.objects.count(), 0)

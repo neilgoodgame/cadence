@@ -94,8 +94,13 @@ public class UploadService {
 			throw new ValidationException("The archive contained no supported files.", "file");
 		}
 
-		// Only OnDuplicate.SKIP reaches here: the batch endpoint rejects replace (issue #665),
-		// and the Garmin sync hardcodes SKIP, as it does in backend.
+		// Defense in depth for issue #665: the batch endpoint already rejects replace before
+		// this runs; this keeps direct callers (Garmin sync today, future code tomorrow) on
+		// the same rule instead of quietly ingesting a second copy beside the old activity.
+		// Matches the identical check in backend's create_batch_from_files.
+		if (onDuplicate == OnDuplicate.REPLACE) {
+			throw new ValidationException("Only 'skip' is supported.", "on_duplicate");
+		}
 
 		UploadBatch batch = createBatch(athlete, filename, onDuplicate, onOverlap);
 		List<Upload> children = new ArrayList<>();

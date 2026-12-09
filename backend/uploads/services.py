@@ -161,6 +161,11 @@ def create_batch_from_files(
     batch only - None (no per-request value at all; Garmin sync's scheduled calls have no request
     to carry one) falls back to that default, resolved once here so it's never None past this
     point - see activities.overlap_detection."""
+    # Issue #665: defense in depth - the batch view rejects non-skip before this is ever
+    # called with it; this keeps direct callers on the same rule. See UploadService's
+    # createBatchUpload for the identical guard in backend_java.
+    if on_duplicate != "skip":
+        raise ValidationError({"on_duplicate": "Only 'skip' is supported."})
     if on_overlap is None:
         from accounts.models import User
 

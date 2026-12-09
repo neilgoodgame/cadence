@@ -1,10 +1,14 @@
 package com.cadence.api.uploads;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.cadence.api.athletes.OverlapHandling;
+import com.cadence.api.common.error.ValidationException;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.tokens.AccessTokenService;
 import com.cadence.api.tokens.dto.CreateAccessTokenRequest;
@@ -37,6 +41,8 @@ class OnDuplicateReplaceRejectedIntegrationTest extends IntegrationTest {
 	private UserRepository userRepository;
 	@Autowired
 	private AccessTokenService accessTokenService;
+	@Autowired
+	private UploadService uploadService;
 
 	@Test
 	void replaceIsRejectedOnTheBatchEndpoint() throws Exception {
@@ -88,5 +94,23 @@ class OnDuplicateReplaceRejectedIntegrationTest extends IntegrationTest {
 						.header("Authorization", bearer))
 				.andExpect(status().isBadRequest())
 				.andExpect(content().string(containsString("Only 'skip' is supported.")));
+	}
+
+	@Test
+	void replaceIsRejectedOnDirectServiceCallsToo() {
+		// The Garmin sync and any future programmatic caller enter through the service,
+		// bypassing the controller check - the service-level guard covers them.
+		User user = new User();
+		user.setEmail("on-dup-replace-direct@example.cc");
+		user.setName("Test User");
+		user.setPassword("irrelevant-for-this-test");
+		User athlete = userRepository.save(user);
+
+		var entries = List.of(new UploadIngestService.StagedFile("a.fit", new byte[] { 1, 2, 3 }));
+		ValidationException thrown = assertThrows(ValidationException.class, () -> uploadService.createBatchUpload(
+				athlete, entries, "direct.zip", OnDuplicate.REPLACE, OverlapHandling.OFF, null));
+
+		assertEquals("Only 'skip' is supported.", thrown.getMessage());
+		assertEquals("on_duplicate", thrown.getParam());
 	}
 }
