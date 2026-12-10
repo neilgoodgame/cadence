@@ -1,13 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { Activity, StreamsResponse } from "../../../api/types";
-import { EDITOR_FIELDS, EDITOR_STREAM_FIELDS, editorBlocker, parseEditorField, summarizeStream } from "./editorModel";
+import type { Activity } from "../../../api/types";
+import { EDITOR_FIELDS, EDITOR_PANEL_FIELDS, EDITOR_STREAM_FIELDS, editorBlocker, parseEditorField } from "./editorModel";
 
 function activity(sport: Activity["sport"]): Activity {
   return { sport } as unknown as Activity;
-}
-
-function streams(fields: Record<string, (number | null)[]>): StreamsResponse {
-  return { object: "streams", resolution: "high", fields };
 }
 
 describe("parseEditorField", () => {
@@ -24,8 +20,10 @@ describe("parseEditorField", () => {
     expect(parseEditorField(undefined)).toBeNull();
   });
 
-  it("loads time first, as the shared x axis", () => {
+  it("loads every panel's stream, with time first as the shared axis", () => {
     expect(EDITOR_STREAM_FIELDS[0]).toBe("time");
+    expect([...EDITOR_PANEL_FIELDS]).toEqual(["heartrate", "power", "cadence"]);
+    expect(EDITOR_PANEL_FIELDS.every((panel) => EDITOR_STREAM_FIELDS.includes(panel))).toBe(true);
   });
 });
 
@@ -38,27 +36,5 @@ describe("editorBlocker", () => {
     expect(editorBlocker(activity("bike"))).toBeNull();
     expect(editorBlocker(activity("run"))).toBeNull();
     expect(editorBlocker(activity("transition"))).toBeNull();
-  });
-});
-
-describe("summarizeStream", () => {
-  it("counts the readings that exist and spans them", () => {
-    expect(summarizeStream(streams({ power: [250, 3, 180, null] }), "power")).toEqual({
-      points: 3,
-      range: [3, 250],
-    });
-  });
-
-  it("treats a missing or all-null stream as no data", () => {
-    expect(summarizeStream(undefined, "power")).toEqual({ points: 0, range: null });
-    expect(summarizeStream(streams({}), "power")).toEqual({ points: 0, range: null });
-    expect(summarizeStream(streams({ heartrate: [null, null, null] }), "heartrate")).toEqual({
-      points: 0,
-      range: null,
-    });
-  });
-
-  it("reports a constant stream as a range of one value", () => {
-    expect(summarizeStream(streams({ cadence: [90, 90] }), "cadence")).toEqual({ points: 2, range: [90, 90] });
   });
 });
