@@ -13,6 +13,8 @@ import { buildSeries, valueRange } from "./seriesMath";
 import { formatWindow, isFullWindow } from "./timeWindow";
 import { useTimeWindow } from "./useTimeWindow";
 
+/** Written as an athlete would say it - "Edit heart rate", the same words the chart's own tabs use -
+ * rather than lowercasing the panel label, which reads as "Edit heartrate". */
 const FIELD_LABELS: Record<EditorField, string> = { heartrate: "heart rate", power: "power" };
 
 const BACK_LINK_STYLE: React.CSSProperties = { fontSize: 13, color: "var(--ink3)" };
@@ -285,7 +287,8 @@ function LegEditorLinks({ activity, field }: { activity: Activity; field: Editor
   return (
     <div style={{ display: "flex", flexDirection: "column", marginTop: 14 }}>
       {activity.child_activity_ids.map((legId, i) => {
-        const leg = legs[i]?.data;
+        const query = legs[i];
+        const leg = query?.data;
         const style: React.CSSProperties = {
           display: "flex",
           alignItems: "baseline",
@@ -294,9 +297,21 @@ function LegEditorLinks({ activity, field }: { activity: Activity; field: Editor
           borderTop: i > 0 ? "1px solid var(--line)" : "none",
         };
         if (!leg) {
+          // A failed fetch is not a slow one. Leaving this on "Loading…" would drop the leg out of
+          // the one list that points at it, so the error keeps a way through: the leg's own editor
+          // refetches it and reports what it finds there.
           return (
             <div key={legId} style={{ ...style, fontSize: 13, color: "var(--ink3)" }}>
-              Loading…
+              {query?.isPending ? (
+                "Loading…"
+              ) : (
+                <>
+                  Couldn't load this leg.{" "}
+                  <Link to={`/activities/${legId}/edit/${field}`} style={{ color: "var(--ember)" }}>
+                    Open it anyway &rarr;
+                  </Link>
+                </>
+              )}
             </div>
           );
         }

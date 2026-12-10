@@ -23,12 +23,18 @@ const PROPOSAL: RepairProposalSegment = {
   stats: { mean_delta: -48, max_abs_delta: 48 },
 };
 
-function mockStreams() {
+function mockStreams(fields?: Partial<Record<string, (number | null)[]>>) {
   const time = Array.from({ length: 60 }, (_, i) => i);
   vi.mocked(getStreams).mockResolvedValue({
     object: "streams",
     resolution: "medium",
-    fields: { time, heartrate: time.map(() => 130), power: time.map(() => null), cadence: time.map(() => 80) },
+    fields: {
+      time,
+      heartrate: time.map(() => 130),
+      power: time.map(() => 210),
+      cadence: time.map(() => 80),
+      ...fields,
+    },
   });
 }
 
@@ -67,6 +73,23 @@ describe("StreamChart", () => {
 
     // Cadence has no repair path, so its editor is the heart-rate one the guide draws on.
     await user.click(screen.getByRole("button", { name: "Cadence" }));
+    expect(screen.getByRole("link", { name: "Edit data" })).toHaveAttribute(
+      "href",
+      "/activities/act_1/edit/heartrate",
+    );
+  });
+
+  it("offers no edit for a metric with nothing recorded", async () => {
+    const user = userEvent.setup();
+    // A pool swim, or any activity whose power was never recorded, viewed on the Power tab.
+    mockStreams({ power: Array.from({ length: 60 }, () => null) });
+    renderWithProviders(<StreamChart activity={{ ...ACTIVITY, avg_power: 250 }} />);
+
+    await screen.findByRole("img", { name: "Activity stream chart" });
+    expect(screen.queryByRole("link", { name: "Edit data" })).not.toBeInTheDocument();
+
+    // Heart rate was recorded, so the same chart does have an editor worth opening.
+    await user.click(screen.getByRole("button", { name: "Heart Rate" }));
     expect(screen.getByRole("link", { name: "Edit data" })).toHaveAttribute(
       "href",
       "/activities/act_1/edit/heartrate",

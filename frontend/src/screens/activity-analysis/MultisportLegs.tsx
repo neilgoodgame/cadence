@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
 import { getActivity } from "../../api/activities";
 import type { Activity } from "../../api/types";
@@ -27,7 +27,18 @@ export function MultisportLegs({ activity }: { activity: Activity }) {
           if (!child) {
             return (
               <div key={activity.child_activity_ids[i]} style={{ padding: "10px 0", fontSize: 13, color: "var(--ink3)" }}>
-                Loading…
+                {/* A failed fetch is not a slow one: the card's job is reaching the legs, so it keeps
+                    a way through even when a leg's details never arrived. */}
+                {leg.isPending ? (
+                  "Loading…"
+                ) : (
+                  <>
+                    Couldn't load this leg.{" "}
+                    <Link to={`/activities/${activity.child_activity_ids[i]}`} style={{ color: "var(--ember)" }}>
+                      Open it anyway
+                    </Link>
+                  </>
+                )}
               </div>
             );
           }
