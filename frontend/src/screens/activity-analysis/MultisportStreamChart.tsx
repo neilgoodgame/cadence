@@ -7,8 +7,10 @@ import { getActivity, getStreams } from "../../api/activities";
 import type { Activity } from "../../api/types";
 import { formatDuration } from "../../lib/format";
 import { sportColor, sportLabel } from "../../lib/sportColors";
+import { editorFieldFor, type ChartMetric } from "./chartMetric";
+import { EditDataLink } from "./EditDataLink";
 
-type Metric = "power" | "heartrate" | "cadence";
+type Metric = ChartMetric;
 
 const METRICS: { key: Metric; label: string; unit: string }[] = [
   { key: "power", label: "Power", unit: "w" },
@@ -122,6 +124,17 @@ export function MultisportStreamChart({ activity }: { activity: Activity }) {
     return { y, innerHeight, rows, ticks: y.ticks(2) };
   }, [legs, metric]);
 
+  // One leg's fetch failing is not a loading state. The shared y-scale and the row widths are built
+  // from every leg at once, so the stack is either all here or not drawn at all - and a perpetual
+  // "Loading streams…" reads as a slow chart rather than one that has given up.
+  if (childQueries.some((query) => query.isError) || streamQueries.some((query) => query.isError)) {
+    return (
+      <div style={{ color: "var(--ink3)", fontSize: 13 }}>
+        Couldn't load every leg's stream - reload the page to try again.
+      </div>
+    );
+  }
+
   if (!legs || !layout) {
     return <div style={{ color: "var(--ink3)", fontSize: 13 }}>Loading streams…</div>;
   }
@@ -145,6 +158,10 @@ export function MultisportStreamChart({ activity }: { activity: Activity }) {
   }
 
   const activeMetric = METRICS.find((m) => m.key === metric)!;
+  // The editor writes the field this metric maps to, so an edit is on offer only while some leg has
+  // readings of it.
+  const editorField = editorFieldFor(metric);
+  const editable = legs.some((leg) => leg.samples.some((sample) => sample[editorField] != null));
   const hoveredLeg = hover ? legs[hover.leg] : null;
   const hoveredSample = hover ? hoveredLeg?.samples[hover.index] : null;
 
@@ -168,6 +185,10 @@ export function MultisportStreamChart({ activity }: { activity: Activity }) {
             {m.label}
           </button>
         ))}
+        {/* Issue #671. A session is fitted as one piece, so this opens the session's editor, which
+            refuses and hands over to the legs - the legs card above points at each leg's own page,
+            and without this there is no way in to the editor from a multisport screen at all. */}
+        <EditDataLink activityId={activity.id} metric={metric} editable={editable} />
       </div>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
