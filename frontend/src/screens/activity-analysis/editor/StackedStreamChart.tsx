@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card } from "../../../components/Card";
 import { CADENCE_COLOR, HEART_RATE_COLOR, MONO, POWER_COLOR } from "./chartTheme";
-import { centerWindow, formatClock, panWindow, zoomWindow, type TimeWindow } from "./timeWindow";
+import { centerWindow, formatClock, panWindow, secondsPerUnit, wheelZoomFactor, zoomWindow, type TimeWindow } from "./timeWindow";
 import { nearestIndex, sampleColumns, sampleOverview } from "./sampleColumns";
-import { cadenceGuideFactor, cadenceUnit, valueRange, type EditorSeries } from "./seriesMath";
+import { cadenceGuideFactor, cadenceUnit, panelRange, valueRange, type EditorSeries } from "./seriesMath";
 
 /**
  * The editor's chart: heart rate, power and cadence stacked on one time axis, showing whatever
@@ -59,8 +59,12 @@ const SELECT_MIN_S = 10;
 type Gesture =
   /** Mouse drag across the panels: a span to zoom to. */
   | { kind: "select"; anchorT: number; anchorX: number }
-  /** A drag that translates the window - a finger on the panels, either pointer on the strip. */
+  /** A drag that slides the window, measured against the window it started on: a finger on the
+   * panels. */
   | { kind: "pan"; anchorX: number; startWindow: TimeWindow }
+  /** A drag that began on the overview strip, where the window's middle follows the pointer. The
+   * strip is drawn to the whole recording, so it keeps that scale wherever the pointer goes next. */
+  | { kind: "scrub"; startWindow: TimeWindow }
   /** Two fingers: zoom around the middle of the pinch. */
   | { kind: "pinch"; startDistance: number; startWindow: TimeWindow };
 
@@ -109,25 +113,10 @@ function buildPanel(
 ): PanelModel {
   const values = series[spec.key];
   const drawn = sampleColumns(series.times, values, window, columns);
-  const range = valueRange(values);
-  let low = range?.[0] ?? 0;
-  let high = range?.[1] ?? 1;
-
-  if (spec.key === "heartrate") {
-    // The guide line has to be inside the panel or it is drawn off the top of it - and off the
-    // top is exactly where a cadence lock is.
-    const guides = series.cadence.filter((value): value is number => typeof value === "number");
-    if (guides.length > 0) {
-      high = Math.max(high, ...guides) * guideFactor;
-      low = Math.min(low, ...guides) * guideFactor;
-    }
-  }
-  if (spec.key === "power") {
-    low = Math.min(0, low);
-  }
-  if (high <= low) {
-    high = low + 1;
-  }
+  // The domain is the whole stream's, not the window's: a panel that rescaled as you zoomed would
+  // turn a 200 W effort into a spike everywhere except where you happened to be looking. Empty
+  // gives 0-1, which keeps the axis honest while the "no readings" label says the rest.
+  const [low, high] = panelRange(spec.key, series, guideFactor) ?? [0, 1];
   const span = high - low;
   const top = high + span * 0.08;
   const bottom = low - span * 0.08;
@@ -201,6 +190,15 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
     return { time: inStrip ? stripTimeOf(x) : windowTimeOf(x), x, inStrip };
   }
 
+  /** Hand a new window to the page, unless it is the one already showing. A gesture that changes
+   * nothing should not re-render three panels, and the wheel needs the same answer in order to let
+   * the page scroll instead of swallowing the scroll. */
+  function apply(next: TimeWindow) {
+    if (next.from !== window.from || next.to !== window.to) {
+      onWindowChange(next);
+    }
+  }
+
   function handlePointerDown(event: React.PointerEvent<SVGSVGElement>) {
     const spot = locate(event);
     if (!spot) {
@@ -220,6 +218,12 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
       return;
     }
 
+    if (pointers.current.size > 2) {
+      // A third finger is not a new gesture. Left to fall through it replaced the pinch in progress
+      // with a pan, so adding a finger to a pinch slid the chart sideways instead.
+      return;
+    }
+
     try {
       svgRef.current?.setPointerCapture(event.pointerId);
     } catch {
@@ -227,8 +231,8 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
     }
 
     if (spot.inStrip) {
-      gesture.current = { kind: "pan", anchorX: spot.x, startWindow: window };
-      onWindowChange(centerWindow(window, spot.time, duration));
+      gesture.current = { kind: "scrub", startWindow: window };
+      apply(centerWindow(window, spot.time, duration));
       return;
     }
 
@@ -264,20 +268,24 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
       const start = active.startWindow;
       const middle = ((a ?? 0) + (b ?? 0)) / 2;
       const focus = start.from + ((middle - GUTTER) / PLOT_WIDTH) * (start.to - start.from);
-      onWindowChange(zoomWindow(start, focus, active.startDistance / distance, duration));
+      apply(zoomWindow(start, focus, active.startDistance / distance, duration));
+      return;
+    }
+
+    if (active.kind === "scrub") {
+      // The strip is always the whole recording, wherever the pointer has wandered, so this never
+      // changes scale mid-drag - which is what made a drag that strayed up into the panels snap the
+      // view back to where it was before the strip was touched.
+      apply(centerWindow(active.startWindow, stripTimeOf(spot.x), duration));
       return;
     }
 
     if (active.kind === "pan") {
       // The recording follows the pointer: dragging left shows what came later. Measured against
-      // the window the drag started on, so a pan keeps its meaning as the window moves under it.
+      // the window the drag started on, so a pan keeps its meaning as the window moves under it -
+      // and measured the same way whether the pointer is over a panel or the strip.
       const start = active.startWindow;
-      const secondsPerUnit = (start.to - start.from) / PLOT_WIDTH;
-      if (spot.inStrip) {
-        onWindowChange(centerWindow(start, spot.time, duration));
-        return;
-      }
-      onWindowChange(panWindow(start, -(spot.x - active.anchorX) * secondsPerUnit, duration));
+      apply(panWindow(start, -(spot.x - active.anchorX) * secondsPerUnit(start, PLOT_WIDTH), duration));
       return;
     }
 
@@ -305,7 +313,7 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
     }
     const from = Math.min(active.anchorT, spot.time);
     const to = Math.max(active.anchorT, spot.time);
-    onWindowChange(centerWindow({ from: 0, to: Math.max(SELECT_MIN_S, to - from) }, (from + to) / 2, duration));
+    apply(centerWindow({ from: 0, to: Math.max(SELECT_MIN_S, to - from) }, (from + to) / 2, duration));
   }
 
   // A React onWheel prop cannot preventDefault - React attaches it passively - and a zoom that
@@ -322,20 +330,30 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
       if (!box || box.width === 0 || box.height === 0) {
         return;
       }
+      // Asked first, because a sideways swipe and a one-pixel twitch are not zooms and the page
+      // needs them left alone.
+      const factor = wheelZoomFactor(event.deltaY, event.deltaMode);
+      if (factor === null) {
+        return;
+      }
       const { x, y } = positionOf(box, event.clientX, event.clientY);
       const inStrip = y >= OVERVIEW_TOP && y <= OVERVIEW_TOP + OVERVIEW_HEIGHT;
-      const time = inStrip
-        ? ((x - GUTTER) / PLOT_WIDTH) * duration
-        : window.from + ((x - GUTTER) / PLOT_WIDTH) * (window.to - window.from);
+      const time = inStrip ? stripTimeOf(x) : windowTimeOf(x);
       if (!Number.isFinite(time)) {
         return;
       }
+      const next = zoomWindow(window, time, factor, duration);
+      // Nothing for it to do - already the whole recording, or already at the smallest window - so
+      // let the wheel scroll the page instead of holding it under a chart that is not moving.
+      if (next.from === window.from && next.to === window.to) {
+        return;
+      }
       event.preventDefault();
-      onWindowChange(zoomWindow(window, time, event.deltaY < 0 ? 0.8 : 1.25, duration));
+      onWindowChange(next);
     }
     svg.addEventListener("wheel", onWheel, { passive: false });
     return () => svg.removeEventListener("wheel", onWheel);
-  }, [window, duration, onWindowChange]);
+  }, [window, duration, onWindowChange, stripTimeOf, windowTimeOf]);
 
   const hoveredIndex = hoverT === null ? -1 : nearestIndex(series.times, window, hoverT);
   const readout =
@@ -409,6 +427,11 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
           pointers.current.clear();
         }}
       >
+        <defs>
+          <clipPath id="stack-plot">
+            <rect x={GUTTER} y={STACK_TOP} width={PLOT_WIDTH} height={STACK_BOTTOM - STACK_TOP} />
+          </clipPath>
+        </defs>
         {panels.map((panel) => (
           <g key={panel.spec.key}>
             <text x={GUTTER} y={panel.spec.top + 4} fontSize={10} fontWeight={700} letterSpacing={0.8} fill={panel.spec.color}>
@@ -444,24 +467,32 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
               );
             })}
 
-            {panel.spec.key === "heartrate" && series.cadence.length > 0 && (
-              <path
-                d={linePath(
-                  sampleColumns(series.times, series.cadence, window, columns).map(
-                    (point) =>
-                      [point[0], point[1] === null ? null : (point[1] as number) * guideFactor] as [number, number | null],
-                  ),
-                  windowXOf,
-                  panel.yOf,
-                )}
-                fill="none"
-                stroke={CADENCE_COLOR}
-                strokeWidth={1.2}
-                strokeDasharray="3,3"
-                opacity={0.8}
-              />
-            )}
-            <path d={panel.path} fill="none" stroke={panel.spec.color} strokeWidth={1.6} />
+            {/* Clipped to the plot column: a zoomed window is sampled one point either side so the
+                trace runs in from the edge instead of starting mid-air, and without this those
+                samples - and any trace that overruns the right edge - draw over the axis labels. */}
+            <g clipPath="url(#stack-plot)">
+              {panel.spec.key === "heartrate" && series.cadence.length > 0 && (
+                <path
+                  d={linePath(
+                    sampleColumns(series.times, series.cadence, window, columns).map(
+                      (point) =>
+                        [
+                          point[0],
+                          point[1] === null ? null : (point[1] as number) * guideFactor,
+                        ] as [number, number | null],
+                    ),
+                    windowXOf,
+                    panel.yOf,
+                  )}
+                  fill="none"
+                  stroke={CADENCE_COLOR}
+                  strokeWidth={1.2}
+                  strokeDasharray="3,3"
+                  opacity={0.8}
+                />
+              )}
+              <path d={panel.path} fill="none" stroke={panel.spec.color} strokeWidth={1.6} />
+            </g>
           </g>
         ))}
 
@@ -478,18 +509,21 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
         </text>
         <rect x={GUTTER} y={OVERVIEW_TOP} width={PLOT_WIDTH} height={OVERVIEW_HEIGHT} fill="var(--elev)" opacity={0.5} />
         <path d={stripPath} fill="none" stroke={HEART_RATE_COLOR} strokeWidth={1.2} opacity={0.9} />
+        {/* The window's place in the whole recording, so drawn against the strip's scale: the
+            panels' scale would always put `from` at the left edge and `to` at the right, and the
+            strip would say nothing about where you have zoomed to. */}
         <rect
           data-testid="window-handle"
-          x={windowXOf(window.from)}
+          x={stripXOf(window.from)}
           y={OVERVIEW_TOP}
-          width={Math.max(3, Math.min(PLOT_WIDTH, windowXOf(window.to) - windowXOf(window.from)))}
+          width={Math.max(3, Math.min(PLOT_WIDTH, stripXOf(window.to) - stripXOf(window.from)))}
           height={OVERVIEW_HEIGHT}
           fill="none"
           stroke="var(--ember)"
           strokeWidth={1.6}
         />
         {/* The strip's own clock, spread over the whole recording: labelled from the zoomed window
-            instead, these six would pile up on top of each other as soon as you zoom in. */}
+            instead, these five would pile up on top of each other as soon as you zoom in. */}
         {STRIP_FRACTIONS.map((fraction) => {
           const time = duration * fraction;
           return (

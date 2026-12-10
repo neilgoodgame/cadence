@@ -77,3 +77,37 @@ export function valueRange(values: (number | null)[]): [number, number] | null {
   // type checker's benefit as much as for correctness.
   return low === null || high === null ? null : [low, high];
 }
+
+/** What a panel has to show, which is not only its own series: the heart-rate panel also carries
+ * the cadence guide line, and power is read from zero so a flat line at 0 does not look like a
+ * clipped axis.
+ *
+ * Only the cadence figures get multiplied. A panel's own readings are already in the panel's unit,
+ * so taking the maximum of heart rate and cadence together and doubling that runs the axis to 340
+ * over a 130-170 trace and pushes most of the trace below its own panel.
+ *
+ * `valueRange` twice rather than Math.max over a filtered copy, because Safari runs out of stack
+ * past roughly 65,000 spread arguments and a long recording has more samples than that. */
+export function panelRange(
+  key: "heartrate" | "power" | "cadence",
+  series: EditorSeries,
+  guideFactor: number,
+): [number, number] | null {
+  const own = valueRange(series[key]);
+  if (own === null) {
+    return null;
+  }
+  let [low, high] = own;
+  const guide = key === "heartrate" ? valueRange(series.cadence) : null;
+  if (guide !== null) {
+    high = Math.max(high, guide[1] * guideFactor);
+    low = Math.min(low, guide[0] * guideFactor);
+  }
+  if (key === "power") {
+    low = Math.min(0, low);
+  }
+  if (high <= low) {
+    high = low + 1;
+  }
+  return [low, high];
+}

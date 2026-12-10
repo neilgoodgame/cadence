@@ -92,10 +92,12 @@ export function formatWindow(window: TimeWindow): string {
 }
 
 /**
- * Read `?from=&to=` into a window. Anything that does not describe a usable window - missing,
- * not a number, backwards, past the end of the activity, narrower than the zoom limit - yields
- * null and the page shows the whole recording instead, so a stale or hand-typed link cannot park
- * the editor in a view it cannot draw.
+ * Read `?from=&to=` into a window. Anything nowhere near a usable window - missing, not a number,
+ * backwards, or a span that lies outside the recording altogether - yields null and the page shows
+ * the whole recording, so a stale or hand-typed link cannot park the editor in a view it cannot
+ * draw. A span that is merely *nearly* usable is clamped instead: the URL keeps a window to tenths
+ * of a second, so a 10 s zoom can come back as 9.9 s or with its end a tenth past the last sample,
+ * and rejecting that would snap the view back to the whole recording for no reason.
  */
 export function parseWindowParams(params: URLSearchParams, duration: number): TimeWindow | null {
   const rawFrom = params.get("from");
@@ -105,13 +107,33 @@ export function parseWindowParams(params: URLSearchParams, duration: number): Ti
   }
   const from = Number(rawFrom);
   const to = Number(rawTo);
-  if (!Number.isFinite(from) || !Number.isFinite(to)) {
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
     return null;
   }
-  if (from < 0 || to > duration || to - from < MIN_WINDOW_S) {
+  if (to <= 0 || from >= duration) {
     return null;
   }
-  return { from, to };
+  return clampWindow({ from, to }, duration);
+}
+
+/** How far one wheel event zooms, as a factor: below 1 is closer in. Null means the event is not a
+ * zoom at all - a sideways swipe has no `deltaY`, and one pixel of scroll is slop.
+ *
+ * Scaled by the size of the event because the two devices that get here are not alike: a wheel
+ * sends one chunky ~100 px notch (three lines in Firefox) every few hundred milliseconds, while a
+ * trackpad sends a stream of two-finger scrolls at a few pixels each, many times a second. One
+ * fixed factor per event therefore jumps to the minimum zoom on a trackpad and crawls on a wheel.
+ * A notch is worth about a half to a half-and-a-half of zoom in either direction; a nudge is worth
+ * a nudge. Capped at one notch so a flung scroll does not skip the whole range in one event.
+ */
+export function wheelZoomFactor(deltaY: number, deltaMode: number): number | null {
+  // deltaMode: 0 pixels, 1 lines (~16 px each), 2 pages.
+  const pixels = deltaMode === 1 ? deltaY * 16 : deltaMode === 2 ? deltaY * 100 : deltaY;
+  if (!Number.isFinite(pixels) || Math.abs(pixels) < 1) {
+    return null;
+  }
+  const notches = Math.min(Math.abs(pixels) / 100, 1);
+  return Math.exp(Math.sign(pixels) * 0.45 * notches);
 }
 
 /** The query for a window, or null when that window is the whole recording. A tenth of a second

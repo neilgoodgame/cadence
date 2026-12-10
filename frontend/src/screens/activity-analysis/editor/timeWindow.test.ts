@@ -11,6 +11,7 @@ import {
   parseWindowParams,
   secondsPerUnit,
   windowParams,
+  wheelZoomFactor,
   zoomWindow,
 } from "./timeWindow";
 
@@ -116,15 +117,34 @@ describe("parseWindowParams", () => {
     });
   });
 
+  it("keeps a window that rounding made slightly too short or too long", () => {
+    // The URL only carries tenths of a second, so a 10 s zoom written as ?from=100.1&to=110 reads
+    // back 0.1 s short and a window ending on the last sample can read back a tenth past it. Both
+    // are still the view someone meant, so they are pulled back inside rather than thrown away.
+    const tooShort = parseWindowParams(new URLSearchParams("from=100.1&to=110"), 1000);
+    expect(tooShort?.from).toBeCloseTo(100.1, 4);
+    expect(tooShort?.to).toBeCloseTo(110.1, 4);
+
+    const pastTheEnd = parseWindowParams(new URLSearchParams("from=990&to=1000.1"), 1000);
+    expect(pastTheEnd?.to).toBeCloseTo(1000, 4);
+    expect(pastTheEnd!.to - pastTheEnd!.from).toBeCloseTo(10.1, 4);
+  });
+
+  it("slides a window that lies past the end back onto the recording", () => {
+    expect(parseWindowParams(new URLSearchParams("from=950&to=1000"), 1000)).toEqual({ from: 950, to: 1000 });
+    expect(parseWindowParams(new URLSearchParams("from=900&to=1100"), 1000)).toEqual({ from: 800, to: 1000 });
+    expect(parseWindowParams(new URLSearchParams("from=-10&to=100"), 1000)).toEqual({ from: 0, to: 110 });
+  });
+
   it("refuses anything it cannot draw, so the page falls back to the whole recording", () => {
     const unusable = [
       "",
       "to=200",
       "from=100",
       "from=200&to=100",
-      "from=100&to=105",
-      "from=900&to=1100",
-      "from=-10&to=100",
+      "from=100&to=100",
+      "from=1100&to=1200",
+      "from=-200&to=-100",
       "from=abc&to=xyz",
       "from=&to=",
       "from=NaN&to=500",
@@ -132,6 +152,44 @@ describe("parseWindowParams", () => {
     for (const query of unusable) {
       expect(parseWindowParams(new URLSearchParams(query), 1000), query).toBeNull();
     }
+  });
+});
+
+describe("wheelZoomFactor", () => {
+  const factor = (deltaY: number, deltaMode = 0) => wheelZoomFactor(deltaY, deltaMode) ?? 1;
+
+  it("is 1 for anything that is not a zoom", () => {
+    // A horizontal swipe has no vertical motion, and one pixel is a shaky hand.
+    expect(wheelZoomFactor(0, 0)).toBeNull();
+    expect(wheelZoomFactor(-0.5, 0)).toBeNull();
+    expect(wheelZoomFactor(0, 1)).toBeNull();
+  });
+
+  it("takes a gentle trackpad scroll as a nudge, not a jump to the smallest window", () => {
+    // The bug this guards: a fixed 0.8x per event, several times a second, reached the 10 s
+    // minimum from a full 69-minute recording in one scroll.
+    expect(factor(-4)).toBeGreaterThan(0.97);
+    expect(factor(-4)).toBeLessThan(0.99);
+  });
+
+  it("takes a whole wheel notch as a whole step, and caps there", () => {
+    expect(factor(-100)).toBeCloseTo(0.64, 2);
+    // A flung scroll of ten notches is worth one, so it cannot skip the whole range at once.
+    expect(factor(-1000)).toBeCloseTo(factor(-100), 4);
+  });
+
+  it("reads Firefox's line units and a page scroll at the same size", () => {
+    expect(factor(-3, 1)).toBeCloseTo(0.81, 2);
+    expect(factor(-100, 1)).toBeCloseTo(factor(-100), 4);
+    expect(factor(1, 2)).toBeCloseTo(factor(100), 4);
+  });
+
+  it("zooms in downwards and out upwards, and undoes itself", () => {
+    const in1 = factor(-100);
+    const out1 = factor(100);
+    expect(in1).toBeLessThan(1);
+    expect(out1).toBeGreaterThan(1);
+    expect(in1 * out1).toBeCloseTo(1, 3);
   });
 });
 
