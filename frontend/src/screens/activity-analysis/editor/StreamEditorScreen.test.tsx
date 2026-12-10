@@ -79,6 +79,39 @@ describe("StreamEditorScreen", () => {
     expect(getStreams).not.toHaveBeenCalled();
   });
 
+  it("names the editor in the athlete's words, not the panel's", async () => {
+    vi.mocked(getActivity).mockResolvedValue(activity());
+    vi.mocked(getStreams).mockResolvedValue(streams({ heartrate: [160, 60, 100] }));
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    // Not "Edit heartrate", which is what lowercasing the panel label gave - and this is the first
+    // title a cadence tab's Edit data link lands on, since cadence has no editor of its own.
+    expect(await screen.findByRole("heading", { name: "Edit heart rate" })).toBeInTheDocument();
+  });
+
+  it("keeps a way through when a leg's details never arrive", async () => {
+    vi.mocked(getActivity).mockImplementation(async (id: string) => {
+      if (id === "act_1") {
+        return activity({ sport: "multisport", child_activity_ids: ["act_bike", "act_run"] });
+      }
+      if (id === "act_bike") {
+        return activity({ id: "act_bike", name: "Bike leg", sport: "bike", moving_time: 3000 });
+      }
+      throw new Error("boom");
+    });
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    expect(await screen.findByText(/Couldn't load this leg/i)).toBeInTheDocument();
+    // The leg that failed stays reachable: its own editor refetches it and reports what it finds.
+    expect(screen.getByRole("link", { name: /Open it anyway/ })).toHaveAttribute(
+      "href",
+      "/activities/act_run/edit/heartrate",
+    );
+    expect(screen.getByRole("link", { name: /Ride/ })).toHaveAttribute("href", "/activities/act_bike/edit/heartrate");
+  });
+
   it("refuses a field with no repair path without fetching anything", async () => {
     renderEditor("/activities/act_1/edit/cadence");
 

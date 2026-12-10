@@ -24,7 +24,8 @@ const PANEL_LABELS: Record<EditorPanelField, string> = {
 
 const PANEL_UNITS: Record<EditorPanelField, string> = { heartrate: "bpm", power: "W", cadence: "rpm" };
 
-/** Lowercase, for use mid-sentence ("Open the leg whose power looks wrong"). */
+/** Written as an athlete would say it - "Edit heart rate", the same words the chart's own tabs use -
+ * rather than lowercasing the panel label, which reads as "Edit heartrate". */
 const FIELD_LABELS: Record<EditorField, string> = { heartrate: "heart rate", power: "power" };
 
 const BACK_LINK_STYLE: CSSProperties = { fontSize: 13, color: "var(--ink3)" };
@@ -135,7 +136,7 @@ export function StreamEditorScreen() {
       <div>
         <BackToActivity activity={activity} />
         <h1 style={{ fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em", margin: "8px 0 0" }}>
-          Edit {PANEL_LABELS[field].toLowerCase()}
+          Edit {FIELD_LABELS[field]}
         </h1>
         <p style={{ fontSize: 13, color: "var(--ink2)", marginTop: 6, maxWidth: 720, lineHeight: 1.5 }}>
           One reading per second of the recording, on one time axis shared by all three panels. The
@@ -248,11 +249,24 @@ function LegEditorLinks({ activity, field }: { activity: Activity; field: Editor
   return (
     <div style={{ display: "flex", flexDirection: "column", marginTop: 14 }}>
       {activity.child_activity_ids.map((legId, i) => {
-        const leg = legs[i]?.data;
+        const query = legs[i];
+        const leg = query?.data;
         if (!leg) {
+          // A failed fetch is not a slow one. Leaving this on "Loading…" would drop the leg out of
+          // the one list that points at it, so the error keeps a way through: the leg's own editor
+          // refetches it and reports what it finds there.
           return (
             <div key={legId} style={{ ...ROW_STYLE, borderTop: i > 0 ? "1px solid var(--line)" : "none", fontSize: 13, color: "var(--ink3)" }}>
-              Loading…
+              {query?.isPending ? (
+                "Loading…"
+              ) : (
+                <>
+                  Couldn't load this leg.{" "}
+                  <Link to={`/activities/${legId}/edit/${field}`} style={{ color: "var(--ember)" }}>
+                    Open it anyway &rarr;
+                  </Link>
+                </>
+              )}
             </div>
           );
         }

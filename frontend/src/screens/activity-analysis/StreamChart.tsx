@@ -1,14 +1,15 @@
 import { useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { extent, max } from "d3-array";
 import { scaleLinear } from "d3-scale";
 import { area, line } from "d3-shape";
 import { getStreams } from "../../api/activities";
 import type { Activity } from "../../api/types";
+import { editorFieldFor, type ChartMetric } from "./chartMetric";
+import { EditDataLink } from "./EditDataLink";
 import { segmentToX, timeToX, type FlaggedSegments, type ProposedSegments } from "./flaggedRanges";
 
-type Metric = "power" | "heartrate" | "cadence";
+type Metric = ChartMetric;
 
 const METRICS: { key: Metric; label: string; color: string; unit: string }[] = [
   { key: "power", label: "Power", color: "#2dd4bf", unit: "w" },
@@ -119,6 +120,10 @@ export function StreamChart({
   }
 
   const activeMetric = METRICS.find((m) => m.key === metric)!;
+  // A repair writes the field the metric on screen maps to, so that field's readings are what
+  // decide whether an edit is on offer at all.
+  const editorField = editorFieldFor(metric);
+  const editable = samples.some((sample) => sample[editorField] != null);
   const segments = (metric !== "cadence" && flagged?.[metric]) || [];
   const times = samples.map((s) => s.t);
   const xs = samples.map((s) => s.x);
@@ -145,29 +150,9 @@ export function StreamChart({
             {m.label}
           </button>
         ))}
-        {/* Issue #671. The editor's way in, and the only thing this chart says about data
-            quality: the read-only chart never runs detection, so it has no "N issues found" to
-            advertise. Cadence has no repair path of its own, so the Cadence tab opens the
-            heart-rate editor, where the 2 x cadence guide is drawn and where a cadence lock gets
-            repaired. */}
-        <Link
-          to={`/activities/${activity.id}/edit/${metric === "power" ? "power" : "heartrate"}`}
-          title="Open the stream editor"
-          style={{
-            marginLeft: "auto",
-            alignSelf: "flex-start",
-            border: "1px solid var(--line)",
-            borderRadius: 8,
-            padding: "6px 12px",
-            fontSize: 13,
-            fontWeight: 600,
-            textDecoration: "none",
-            background: "transparent",
-            color: "var(--ink)",
-          }}
-        >
-          Edit data
-        </Link>
+        {/* Issue #671. The editor's way in, and the only thing this chart says about data quality:
+            the read-only chart never runs detection, so it has no "N issues found" to advertise. */}
+        <EditDataLink activityId={activity.id} metric={metric} editable={editable} />
       </div>
 
       <svg
