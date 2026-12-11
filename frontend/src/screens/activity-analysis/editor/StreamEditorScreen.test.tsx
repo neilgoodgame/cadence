@@ -221,6 +221,34 @@ describe("StreamEditorScreen", () => {
     expect(screen.queryByText("19 s")).not.toBeInTheDocument();
   });
 
+  it("keeps focus in the End box when a valid Start value commits on blur", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    await screen.findByTestId("region-row");
+    const start = screen.getByLabelText("Start for region 15:31");
+    const end = screen.getByLabelText("End for region 15:49");
+    // Tab means Start blurs *as* End takes focus. Committing Start then rebuilt every box in
+    // the row (a revision bump plus a row key that counted the seconds), which threw away the
+    // End box mid-Tab and dropped focus to the page - so typing a start and an end in one go
+    // took two clicks. A valid commit must leave a box it did not change alone.
+    end.focus();
+    fireEvent.change(start, { target: { value: "900" } });
+    fireEvent.blur(start);
+
+    expect(screen.getByLabelText("End for region 15:49")).toBe(end); // same box, not a rebuild
+    expect(document.activeElement).toBe(end);
+    // And the edit landed: 900-949.
+    expect(await screen.findByText("50 s")).toBeInTheDocument();
+  });
+
   it("refuses a multisport session and points at each leg instead", async () => {
     vi.mocked(getActivity).mockImplementation(async (id: string) => {
       if (id === "act_1") {

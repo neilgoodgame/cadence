@@ -22,8 +22,9 @@ import type { StreamFlagDetector, StreamFlagSegment, StreamPatchSummary, StreamC
  * - a resize yields a manual region: an edge a person moved is a hand decision, so re-detecting
  *   cannot silently pull a stretched region back to the detector's shape;
  * - `origin` is otherwise where the region came from, and it is *sticky*: a merge involving a
- *   hand-drawn region yields a manual region, so re-detecting cannot wipe out an edit a person
- *   made around a detected stretch. */
+ *   hand-drawn region yields a manual region, and a fresh detection landing on a manual region
+ *   is dropped rather than merged - re-detecting can neither erase an edit a person made around
+ *   a detected stretch nor re-expand one they trimmed. */
 
 export interface EditorRegion {
   id: string;
@@ -49,7 +50,7 @@ export type RegionAction =
   | { type: "resize"; id: string; edge: "start" | "end"; time: number; duration: number }
   | { type: "remove"; id: string }
   /** Seeds or re-seeds after Detect: every detected region is replaced by this set, manual
-   * regions stay, and a seeded region that lands on a manual one merges into it. */
+   * regions stay, and a seeded stretch that overlaps a manual one is dropped. */
   | { type: "replaceDetected"; segments: StreamFlagSegment[]; duration: number }
   | { type: "clear" };
 
@@ -139,7 +140,16 @@ export function regionsReducer(state: RegionState, action: RegionAction): Region
       return stateOf([], state.nextId);
     case "replaceDetected": {
       const manual = state.regions.filter((r) => r.origin === "manual");
-      const detected = action.segments.map((segment, index) => ({
+      // Manual wins over overlap: a fresh run that lands on a stretch the person shaped by hand
+      // is dropped rather than merged back into it. Resizing a detected region makes it manual
+      // precisely so a re-detect cannot undo the edit, and a merge would undo it anyway - the
+      // trim of 25-913 down to 25-900, because 900-913 is real data, sticks here. A stretch
+      // that merely abuts a manual region still reaches normalize, where it merges into one
+      // repair run: that is the touching-segment rule, not an erasure.
+      const fresh = action.segments.filter(
+        (segment) => !manual.some((m) => segment.start_t <= m.endT && segment.end_t >= m.startT),
+      );
+      const detected = fresh.map((segment, index) => ({
         id: `d${index}-${segment.start_t}-${segment.end_t}`,
         startT: segment.start_t,
         endT: segment.end_t,

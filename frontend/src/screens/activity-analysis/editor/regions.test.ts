@@ -93,14 +93,51 @@ describe("regionsReducer", () => {
     expect(after.regions.map(region)).toEqual([[25, 960, "manual"]]);
   });
 
-  it("lets a hand-drawn region win a merge, so re-detect cannot erase an edit", () => {
+  it("drops a new detection that lands on a hand-drawn region instead of merging into it", () => {
+    // Manual wins over overlap: a detection re-run must be able to neither erase an edit (the
+    // detected 100-200 is gone) nor expand around one (90-190 would have swallowed the hand
+    // stretch's uncovered 90-149 back into a repair the person took out).
     const start = state(["a", 100, 200, "detected"], ["b", 150, 260, "manual"]);
     const next = regionsReducer(start, {
       type: "replaceDetected",
       segments: [{ start_t: 90, end_t: 190, reference_confirmed: false, kinds: ["spike"], multiplier: null }],
       duration: DAY,
     });
-    expect(next.regions.map(region)).toEqual([[90, 260, "manual"]]);
+    expect(next.regions.map(region)).toEqual([[150, 260, "manual"]]);
+  });
+
+  it("keeps a trimmed detected region trimmed through re-detect", () => {
+    // The decision case from the review: 25-913 shrunk to 25-900 because 900-913 is real data.
+    // The trim made the region manual, and a re-run of the check that still finds 25-913 must
+    // not silently restore it.
+    const seeded = regionsReducer(emptyRegionState(), {
+      type: "replaceDetected",
+      segments: [{ start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 }],
+      duration: DAY,
+    });
+    const trimmed = regionsReducer(seeded, { type: "resize", id: seeded.regions[0].id, edge: "end", time: 900, duration: DAY });
+    expect(trimmed.regions.map(region)).toEqual([[25, 900, "manual"]]);
+    const again = regionsReducer(trimmed, {
+      type: "replaceDetected",
+      segments: [{ start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 }],
+      duration: DAY,
+    });
+    expect(again.regions.map(region)).toEqual([[25, 900, "manual"]]);
+  });
+
+  it("still unions the kinds when fresh detections merge with each other", () => {
+    // The drop rule is only about manual regions; two detections that abut each other stay one
+    // repair run (a touching pair is not an applyable set).
+    const next = regionsReducer(emptyRegionState(), {
+      type: "replaceDetected",
+      segments: [
+        { start_t: 100, end_t: 200, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+        { start_t: 201, end_t: 260, reference_confirmed: true, kinds: ["spike"], multiplier: null },
+      ],
+      duration: DAY,
+    });
+    expect(next.regions).toHaveLength(1);
+    expect(next.regions[0].kinds).toEqual(["cadence_lock", "spike"]);
   });
 
   it("unions the kinds of merged detections", () => {

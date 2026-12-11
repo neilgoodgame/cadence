@@ -81,9 +81,10 @@ function secondsValue(value: number): string {
  * The boxes deliberately do not act per keystroke. Someone typing 960 into 950 passes through
  * "9", and a box that committed that put the End before the Start and deleted the region
  * mid-typing; a cleared box read as 0 and merged everything to its left. They commit on blur
- * or Enter, and each box is keyed on the seconds it shows plus a revision stamp, so after any
- * commit - one that went through or one the box only meant - the box is rebuilt showing the
- * region's real seconds rather than whatever was left in it. */
+ * or Enter instead, and only a refused commit rebuilds the boxes: a commit that took effect
+ * changes the seconds written into its box's key, which rebuilds that box - and only that box -
+ * on its own. The first cut rebuilt on every blur, which threw away the End box while a Tab
+ * was moving focus into it, so editing a region's two edges in one go cost two clicks. */
 function RegionRow({
   region,
   conflict,
@@ -99,14 +100,18 @@ function RegionRow({
 
   const commit = (edge: "start" | "end", current: number, raw: string) => {
     const value = Number(raw);
-    // An empty or unparseable box is "I typed nothing", not "the edge is zero"; and a box nobody
-    // edited commits nothing either - tabbing through must not churn the region list.
-    if (raw.trim() !== "" && Number.isFinite(value) && value !== current) {
+    if (raw.trim() === "" || !Number.isFinite(value)) {
+      // A cleared or junk box is "I typed nothing", not "the edge is zero" - but its text is
+      // wrong now, and only a rebuild puts the region's own seconds back.
+      bumpRevision((r) => r + 1);
+      return;
+    }
+    // A real number needs no rebuild of anything, and bumping the revision here would rebuild
+    // the *other* box too - the one a Tab has just landed in. An unchanged number (tabbing
+    // through) commits nothing either.
+    if (value !== current) {
       onRegionChange({ type: "resize", id: region.id, edge, time: value, duration });
     }
-    // Through or refused, the box stops showing what was being typed: a fresh key rebuilds it
-    // from the region's own seconds, which is what the user is entitled to see next.
-    bumpRevision((r) => r + 1);
   };
 
   const edgeBox = (edge: "start" | "end", value: number) => (
@@ -211,10 +216,11 @@ export function RegionPanel({ detection, regions, conflicts, onRegionChange, dur
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {regions.map((region) => (
-              /* Keyed on geometry, not just id: a resize (chart drag or box) replaces the row, so
-                 the boxes can never keep showing a value the region no longer has. */
+              /* Keyed on id alone: a row is where a Tab lands, and the boxes already rebuild
+                 through their own keys when their seconds change, so the row does not need to
+                 be torn down and rebuilt for that - it was, and focus landed on the page. */
               <RegionRow
-                key={`${region.id}:${region.startT}:${region.endT}:${region.origin}`}
+                key={region.id}
                 region={region}
                 conflict={conflicts[region.id]}
                 onRegionChange={onRegionChange}
