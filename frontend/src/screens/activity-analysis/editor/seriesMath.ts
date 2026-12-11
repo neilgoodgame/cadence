@@ -101,16 +101,21 @@ export function valueRange(values: (number | null)[]): [number, number] | null {
  * axis was right for a glance at the activity page and made a 10 s zoom unreadable. Where the
  * window holds no readings, null, and the panel says so instead of drawing a 0-0 axis.
  *
- * The heart-rate panel's range also covers the cadence guide, scaled - and the cadence panel's
- * own trace is drawn in the same scaled unit, so a trace and its guide line sit at the same
- * height. Power is read from zero, and the zero floor is what the caller's padding stays above.
- * `cadenceScale` is the cadenceStyle factor: 1 when readings are already steps, 2 for per-leg
- * readings. */
+ * The heart-rate panel's range also covers the cadence guide, scaled, so the guide stays inside
+ * the panel it is drawn on. Power is read from zero, and the zero floor is what the caller's
+ * padding stays above.
+ *
+ * Two multipliers, because the two uses ask different questions: `ownScale` is the cadence
+ * panel's unit conversion (double per-leg strides into steps; rpm panels draw raw crank rates,
+ * or the axis lies about its own label), while `guideScale` is the guide line's multiplier, a
+ * 2 x device on the HR panel even for bikes. The readout and the cadence panel use the first,
+ * the guide line the second; they only coincide for a run whose watch counts per leg. */
 export function windowDomain(
   key: "heartrate" | "power" | "cadence",
   series: EditorSeries,
   window: TimeWindow,
-  cadenceScale: number,
+  ownScale: number,
+  guideScale: number,
   columns: number,
 ): [number, number] | null {
   let low = Number.POSITIVE_INFINITY;
@@ -122,13 +127,13 @@ export function windowDomain(
     if (value < low) low = value;
     if (value > high) high = value;
   };
-  const ownScale = key === "cadence" ? cadenceScale : 1;
+  const own = key === "cadence" ? ownScale : 1;
   for (const point of sampleColumns(series.times, series[key], window, columns)) {
-    watch(point[1] === null ? null : (point[1] as number) * ownScale);
+    watch(point[1] === null ? null : (point[1] as number) * own);
   }
   if (key === "heartrate") {
     for (const point of sampleColumns(series.times, series.cadence, window, columns)) {
-      if (point[1] !== null) watch((point[1] as number) * cadenceScale);
+      if (point[1] !== null) watch((point[1] as number) * guideScale);
     }
   }
   if (!Number.isFinite(low) || !Number.isFinite(high)) {

@@ -125,6 +125,29 @@ describe("StackedStreamChart", () => {
     expect(screen.getByText("···· 2 × cadence")).toBeInTheDocument();
   });
 
+  it("draws a bike's cadence panel at the rpm it reads, not doubled", () => {
+    chartBox();
+    const biking = series(600);
+    biking.cadence = biking.times.map(() => 90);
+
+    const { container } = renderWithProviders(
+      <StackedStreamChart series={biking} window={{ from: 0, to: 599 }} onWindowChange={vi.fn()} sport="bike" />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerMove(chart, { clientX: 480, clientY: 250, pointerId: 1, pointerType: "mouse" });
+    expect(screen.getByTestId("crosshair-readout").textContent).toContain("Cadence 90 rpm");
+
+    // The cadence panel's three y-axis labels, read off the drawing: a flat 90 rpm ride sits at
+    // 90-91. Scaling the panel by the guide factor put them at 180-181, so the panel and its
+    // own "rpm" label named different quantities - and doubling had to be checked at the panel,
+    // not just the readout, because the readout was already raw and the drawing was not.
+    const labels = [...container.querySelectorAll('text[text-anchor="end"][font-size="9"]')].slice(-3);
+    const values = labels.map((label) => Number(label.textContent));
+    expect(values).toHaveLength(3);
+    expect(values.every((value) => value >= 89 && value <= 92)).toBe(true);
+  });
+
   it("keeps the crosshair off the overview strip, whose clock is a different one", () => {
     chartBox();
 

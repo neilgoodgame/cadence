@@ -52,6 +52,14 @@ const OVERVIEW_TOP = 344;
 const OVERVIEW_HEIGHT = 34;
 const HEIGHT = 400;
 
+/** Caps the drawing's width so a short viewport still shows the overview strip: the viewBox's own
+ * width:height ratio turns a height budget into a width budget (derived here rather than the
+ * hardcoded 2.45 of the first cut, which quietly contradicted the geometry above). `100dvh -
+ * 250px` is what is left for the readout row, the page header and breathing room; the 320 px
+ * floor matters because a bare calc went *negative* under a 250 px window, and a negative max
+ * width does not shrink the chart, it hides it. */
+const CHART_MAX_WIDTH = `calc(max(320px, 100dvh - 250px) * ${(WIDTH / HEIGHT).toFixed(2)})`;
+
 /** Where the strip's clock labels go: fifths of the whole recording. */
 const STRIP_FRACTIONS = [0, 0.25, 0.5, 0.75, 1];
 
@@ -116,20 +124,24 @@ function buildPanel(
   window: TimeWindow,
   columns: number,
   cadenceScale: number,
+  guideScale: number,
 ): PanelModel {
   const drawnRaw = sampleColumns(series.times, series[spec.key], window, columns);
-  // The cadence panel draws the same scaled unit as its guide line on the HR panel: a 2 x guide
-  // over a 1 x panel trace is two charts pretending to be comparable. Only that panel scales;
-  // the others' readings are already in their own unit.
+  // The cadence panel draws in the unit its axis label names: rpm stays raw crank revolutions -
+  // a bike at 90 rpm drawn at 180 under an "rpm" axis is the bug that scaling by the guide
+  // factor caused - and a per-leg run trace doubles to steps, which is what that panel now
+  // labels "spm". Only that panel scales; the others' readings are already in their own unit.
   const drawn =
     spec.key === "cadence" && cadenceScale !== 1
       ? drawnRaw.map(([time, value]) => [time, value === null ? null : value * cadenceScale] as [number, number | null])
       : drawnRaw;
   // The domain is the window's own, from the same points the polyline draws, so a short spike
-  // fills the panel at any zoom. The 8% padding goes above only where the data can sit anywhere:
-  // power is read from zero, and padding below a 0 floor ran the axis to -25 W. An empty window
-  // gives 0-1, which keeps the axis honest while the "no readings" label says the rest.
-  const [low, high] = windowDomain(spec.key, series, window, cadenceScale, columns) ?? [0, 1];
+  // fills the panel at any zoom. The HR panel's domain also has to reach the guide line, which
+  // rides at guideScale x cadence. The 8% padding goes above only where the data can sit
+  // anywhere: power is read from zero, and padding below a 0 floor ran the axis to -25 W. An
+  // empty window gives 0-1, which keeps the axis honest while the "no readings" label says the
+  // rest.
+  const [low, high] = windowDomain(spec.key, series, window, cadenceScale, guideScale, columns) ?? [0, 1];
   const span = high - low;
   const top = high + span * 0.08;
   const bottom = spec.key === "power" ? low : low - span * 0.08;
@@ -162,15 +174,17 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
   const [selection, setSelection] = useState<{ from: number; to: number } | null>(null);
 
   const cadenceDisplay = useMemo(() => cadenceStyle(sport, series.cadence), [sport, series.cadence]);
-  // rpm numbers are raw crank revolutions; spm numbers are the doubled figure the guide line
-  // draws, so the readout, the panel trace and the guide all name the same quantity.
-  const readoutScale = cadenceDisplay.unit === "rpm" ? 1 : cadenceDisplay.factor;
+  // What the readout and the cadence panel name: a unit conversion only. rpm readings are
+  // already what the axis says they are, so nothing scales; a per-leg run trace doubles to
+  // steps, the unit that panel labels. The HR guide line rides at the factor instead - 2 x
+  // cadence even on a bike - because it is a comparison device, not a reading.
+  const cadenceScale = cadenceDisplay.unit === "rpm" ? 1 : cadenceDisplay.factor;
   const columns = Math.max(40, Math.round(PLOT_WIDTH));
   const duration = Math.max(series.duration, 1);
 
   const panels = useMemo(
-    () => PANELS.map((spec) => buildPanel(spec, series, window, columns, cadenceDisplay.factor)),
-    [series, window, columns, cadenceDisplay],
+    () => PANELS.map((spec) => buildPanel(spec, series, window, columns, cadenceScale, cadenceDisplay.factor)),
+    [series, window, columns, cadenceScale, cadenceDisplay],
   );
 
   const windowXOf = useCallback(
@@ -421,7 +435,7 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
             {readout.power !== null && <span style={{ color: POWER_COLOR }}>Power {readout.power} W</span>}
             {readout.cadence !== null && (
               <span style={{ color: CADENCE_COLOR }}>
-                Cadence {Math.round(readout.cadence * readoutScale)} {cadenceDisplay.unit}
+                Cadence {Math.round(readout.cadence * cadenceScale)} {cadenceDisplay.unit}
               </span>
             )}
           </>
@@ -436,9 +450,8 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
         aria-label="Heart rate, power and cadence, stacked on one time axis"
         /* The cap keeps the whole drawing - strip included - inside a short viewport: at full
          * width on a 1440x900 screen the strip fell below the fold, and the wheel over the chart
-         * zooms instead of scrolling the page. Roughly 250 px are left for the readout row, the
-         * page header and breathing room; the 2.45 is this viewBox's width:height ratio. */
-        style={{ touchAction: "none", display: "block", cursor: "crosshair", maxWidth: "calc((100dvh - 250px) * 2.45)" }}
+         * zooms instead of scrolling the page. CHART_MAX_WIDTH explains the ratio and the floor. */
+        style={{ touchAction: "none", display: "block", cursor: "crosshair", maxWidth: CHART_MAX_WIDTH }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
