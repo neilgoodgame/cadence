@@ -20,9 +20,9 @@ function series(length = 600): EditorSeries {
 let rect: { mockRestore: () => void } | undefined;
 
 /** jsdom gives every element a zero-sized box, which the chart reads as "nowhere to draw". The
- * viewBox is 960x486, so a box of the same size means a client coordinate is a viewBox one. */
+ * viewBox is 960x400, so a box of the same size means a client coordinate is a viewBox one. */
 function chartBox() {
-  const box = { left: 0, top: 0, width: 960, height: 486, bottom: 0, right: 960, x: 0, y: 0, toJSON: () => ({}) };
+  const box = { left: 0, top: 0, width: 960, height: 400, bottom: 0, right: 960, x: 0, y: 0, toJSON: () => ({}) };
   rect = vi.spyOn(SVGElement.prototype, "getBoundingClientRect").mockReturnValue(box as unknown as DOMRect);
 }
 
@@ -70,13 +70,52 @@ describe("StackedStreamChart", () => {
     expect(screen.getByText("CADENCE").nextElementSibling?.textContent).toBe("spm");
   });
 
+  it("reads a run's cadence as strides because it is a run, at any number", () => {
+    chartBox();
+    // The browser check's bug: this watch records runs at 80-85 strides/min, and the old
+    // reading-size heuristic filed every one of them as a bike.
+    const running = series(600);
+
+    renderWithProviders(
+      <StackedStreamChart series={running} window={{ from: 0, to: 599 }} onWindowChange={vi.fn()} sport="run" />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerMove(chart, { clientX: 480, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(screen.getByTestId("crosshair-readout").textContent).toContain("Cadence 84 spm");
+    expect(screen.getByText("CADENCE").nextElementSibling?.textContent).toBe("spm");
+    // The guide sits at stride rate, not twice it, because the trace already is stride rate.
+    expect(screen.getByText("···· cadence")).toBeInTheDocument();
+  });
+
+  it("reads a bike's cadence as rpm even when the numbers say otherwise", () => {
+    chartBox();
+    const biking = series(600);
+    biking.cadence = biking.times.map(() => 162);
+
+    renderWithProviders(
+      <StackedStreamChart series={biking} window={{ from: 0, to: 599 }} onWindowChange={vi.fn()} sport="bike" />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerMove(chart, { clientX: 480, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    // A sport beats the heuristic: 162 is above the steps threshold, but no one turns a crank at
+    // 162, and it is a bike.
+    expect(screen.getByTestId("crosshair-readout").textContent).toContain("Cadence 162 rpm");
+    expect(screen.getByText("···· 2 × cadence")).toBeInTheDocument();
+  });
+
   it("keeps the crosshair off the overview strip, whose clock is a different one", () => {
     chartBox();
 
     renderWithProviders(<StackedStreamChart series={series()} window={{ from: 0, to: 599 }} onWindowChange={vi.fn()} />);
 
     const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
-    fireEvent.pointerMove(chart, { clientX: 480, clientY: 440, pointerId: 1, pointerType: "mouse" });
+    // y 355 is inside the overview strip (344-378), where a crosshair named against the panels'
+    // scale would lie.
+    fireEvent.pointerMove(chart, { clientX: 480, clientY: 355, pointerId: 1, pointerType: "mouse" });
 
     expect(screen.queryByTestId("crosshair")).not.toBeInTheDocument();
     expect(screen.getByText(/Move the pointer over the panels/)).toBeInTheDocument();
@@ -140,7 +179,7 @@ describe("StackedStreamChart", () => {
     );
 
     const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
-    fireEvent.pointerDown(chart, { clientX: 646, clientY: 440, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerDown(chart, { clientX: 646, clientY: 355, pointerId: 1, pointerType: "mouse" });
     // Pressed at about 400 s on the strip, so the 100 s window centres there.
     expect(onWindowChange).toHaveBeenNthCalledWith(1, {
       from: expect.closeTo(349.3, 0),

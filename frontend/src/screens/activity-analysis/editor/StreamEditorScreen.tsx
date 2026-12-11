@@ -161,7 +161,7 @@ export function StreamEditorScreen() {
           </div>
         </Card>
       ) : (
-        <StackedStreamChart series={series} window={windows.window} onWindowChange={windows.set} />
+        <StackedStreamChart series={series} window={windows.window} onWindowChange={windows.set} sport={activity.sport} />
       )}
     </div>
   );

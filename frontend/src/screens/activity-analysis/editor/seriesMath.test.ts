@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamsResponse } from "../../../api/types";
-import { buildSeries, cadenceGuideFactor, cadenceUnit, panelRange, valueRange } from "./seriesMath";
+import { buildSeries, cadenceStyle, valueRange, windowDomain } from "./seriesMath";
 import type { EditorSeries } from "./seriesMath";
 
 function streams(fields: Record<string, (number | null)[]>): StreamsResponse {
@@ -40,26 +40,33 @@ describe("buildSeries", () => {
 });
 
 describe("cadence units", () => {
-  it("doubles a crank or stride rate so it sits where heart rate does", () => {
-    expect(cadenceGuideFactor([80, 81, 79])).toBe(2);
-    expect(cadenceUnit([80, 81, 79])).toBe("rpm");
+  it("doubles a crank or stride rate so it sits where heart rate does, when the sport is unknown", () => {
+    expect(cadenceStyle(undefined, [80, 81, 79])).toEqual({ unit: "rpm", factor: 2 });
   });
 
-  it("leaves a steps-per-minute reading alone", () => {
-    expect(cadenceGuideFactor([160, 162, 158])).toBe(1);
-    expect(cadenceUnit([160, 162, 158])).toBe("spm");
+  it("leaves a steps-per-minute reading alone when the sport is unknown", () => {
+    expect(cadenceStyle(undefined, [160, 162, 158])).toEqual({ unit: "spm", factor: 1 });
   });
 
-  it("decides on the middle of the distribution, not on one wild reading", () => {
-    const mostlyCadence = [80, 82, 79, 81, 200];
+  it("decides on the middle of the distribution, not on one wild reading, when the sport is unknown", () => {
+    // The median, not the maximum: one wild reading should not decide which unit the whole
+    // activity is in.
+    expect(cadenceStyle(undefined, [80, 82, 79, 81, 200])).toEqual({ unit: "rpm", factor: 2 });
+    expect(cadenceStyle(undefined, [null, null])).toEqual({ unit: "rpm", factor: 2 });
+    expect(cadenceStyle(undefined, [])).toEqual({ unit: "rpm", factor: 2 });
+  });
 
-    expect(cadenceGuideFactor(mostlyCadence)).toBe(2);
-    expect(cadenceGuideFactor([null, null])).toBe(2);
-    expect(cadenceGuideFactor([])).toBe(2);
+  it("takes the unit from the sport when the sport says", () => {
+    // A run's strides are strides at any number: 80-85 strides/min off this watch, 160-ish off
+    // that one. The median heuristic called both a bike half the time; the sport says run.
+    expect(cadenceStyle("run", [84])).toEqual({ unit: "spm", factor: 1 });
+    expect(cadenceStyle("walk", [95])).toEqual({ unit: "spm", factor: 1 });
+    // And 162 on a bike is a device mislabelling, not evidence: no one turns a crank at 162.
+    expect(cadenceStyle("bike", [162])).toEqual({ unit: "rpm", factor: 2 });
   });
 });
 
-describe("panelRange", () => {
+describe("windowDomain", () => {
   const ride: EditorSeries = {
     times: [0, 1],
     heartrate: [130, 170],
@@ -68,35 +75,57 @@ describe("panelRange", () => {
     duration: 1,
   };
 
+  it("measures only the zoomed window, so a spike inside it fills the panel", () => {
+    const times = Array.from({ length: 600 }, (_, i) => i);
+    const heartrate = times.map(() => 130);
+    heartrate[300] = 170;
+    const series: EditorSeries = { times, heartrate, power: [], cadence: [], duration: 599 };
+
+    // The spike is inside 290-310, so that window's axis is 130-170 no matter how flat the rest
+    // of the hour is - and a window without the spike keeps its own flat scale rather than the
+    // spike's, which is the point of zooming.
+    expect(windowDomain("heartrate", series, { from: 290, to: 310 }, 1, 900)).toEqual([130, 170]);
+    expect(windowDomain("heartrate", series, { from: 100, to: 280 }, 1, 900)).toEqual([130, 131]);
+  });
+
   it("makes room for the guide line without doubling the trace it is compared with", () => {
     // The axis has to reach 190 (2 x the 95 stride rate) to show the guide, and it used to reach
     // 340: doubling the maximum of heart rate *and* cadence together put most of a 130-170 trace
     // below its own panel, over the power panel.
-    expect(panelRange("heartrate", ride, 2)).toEqual([130, 190]);
+    expect(windowDomain("heartrate", ride, { from: 0, to: 1 }, 2, 900)).toEqual([130, 190]);
   });
 
   it("leaves a steps-a-minute guide alone", () => {
-    expect(panelRange("heartrate", { ...ride, cadence: [158, 164] }, 1)).toEqual([130, 170]);
+    expect(windowDomain("heartrate", { ...ride, cadence: [158, 164] }, { from: 0, to: 1 }, 1, 900)).toEqual([130, 170]);
   });
 
   it("reads power from zero and cadence off its own readings", () => {
-    expect(panelRange("power", ride, 2)).toEqual([0, 380]);
-    expect(panelRange("cadence", ride, 2)).toEqual([80, 95]);
+    expect(windowDomain("power", ride, { from: 0, to: 1 }, 2, 900)).toEqual([0, 380]);
+    expect(windowDomain("cadence", ride, { from: 0, to: 1 }, 2, 900)).toEqual([80, 95]);
   });
 
   it("says there is nothing to draw for a panel with no readings", () => {
-    expect(panelRange("power", { ...ride, power: [null, null] }, 2)).toBeNull();
+    expect(windowDomain("power", { ...ride, power: [null, null] }, { from: 0, to: 1 }, 2, 900)).toBeNull();
+    // A window with nothing in it, even when the series around it has plenty.
+    const times = Array.from({ length: 600 }, (_, i) => i);
+    const heartrate = times.map(() => 130);
+    const series: EditorSeries = { times, heartrate, power: [], cadence: [], duration: 599 };
+    expect(windowDomain("power", series, { from: 100, to: 130 }, 2, 900)).toBeNull();
   });
 
   it("reads a stream longer than Safari's spread limit", () => {
     // Math.max(...cadence) throws past roughly 65,000 arguments, which is about an 18-hour
-    // recording at 1 Hz. A real ride, not a hypothetical one.
+    // recording at 1 Hz. A real ride, not a hypothetical one. The window path samples per column
+    // instead, so the limit is gone - kept as a test because 200k points is still the size of a
+    // real recording that has to survive it.
+    const times = Array.from({ length: 200_000 }, (_, i) => i);
     const cadence = new Array(200_000).fill(84);
     cadence[cadence.length - 1] = 94;
     const heartrate = new Array(200_000).fill(150);
     heartrate[0] = 130;
+    const series: EditorSeries = { times, heartrate, power: [], cadence, duration: 199_999 };
 
-    expect(panelRange("heartrate", { ...ride, heartrate, cadence }, 2)).toEqual([130, 188]);
+    expect(windowDomain("heartrate", series, { from: 0, to: 199_999 }, 2, 900)).toEqual([130, 188]);
   });
 });
 

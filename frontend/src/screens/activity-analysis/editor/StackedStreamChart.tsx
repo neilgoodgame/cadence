@@ -3,7 +3,9 @@ import { Card } from "../../../components/Card";
 import { CADENCE_COLOR, HEART_RATE_COLOR, MONO, POWER_COLOR } from "./chartTheme";
 import { centerWindow, formatClock, panWindow, secondsPerUnit, wheelZoomFactor, zoomWindow, type TimeWindow } from "./timeWindow";
 import { nearestIndex, sampleColumns, sampleOverview } from "./sampleColumns";
-import { cadenceGuideFactor, cadenceUnit, panelRange, valueRange, type EditorSeries } from "./seriesMath";
+import type { Sport } from "../../../api/types";
+import { cadenceStyle, valueRange, windowDomain } from "./seriesMath";
+import type { EditorSeries } from "./seriesMath";
 
 /**
  * The editor's chart: heart rate, power and cadence stacked on one time axis, showing whatever
@@ -34,17 +36,21 @@ interface PanelSpec {
   color: string;
 }
 
+/** Heights as of the browser check on #675: at 1440x900 the whole stack plus the strip ran past
+ * the viewport, so the strip - the one control that reaches anywhere in a 69-minute activity -
+ * needed a scroll to see, and the wheel over the chart zoomed instead of scrolling. Shorter
+ * panels plus the maxWidth cap below keep the strip on screen. */
 const PANELS: PanelSpec[] = [
-  { key: "heartrate", label: "HEART RATE", top: 6, height: 150, color: HEART_RATE_COLOR },
-  { key: "power", label: "POWER", top: 174, height: 112, color: POWER_COLOR },
-  { key: "cadence", label: "CADENCE", top: 300, height: 86, color: CADENCE_COLOR },
+  { key: "heartrate", label: "HEART RATE", top: 6, height: 112, color: HEART_RATE_COLOR },
+  { key: "power", label: "POWER", top: 130, height: 84, color: POWER_COLOR },
+  { key: "cadence", label: "CADENCE", top: 226, height: 66, color: CADENCE_COLOR },
 ];
 
 const STACK_TOP = PANELS[0].top;
-const STACK_BOTTOM = 386;
-const OVERVIEW_TOP = 424;
-const OVERVIEW_HEIGHT = 40;
-const HEIGHT = 486;
+const STACK_BOTTOM = 292;
+const OVERVIEW_TOP = 344;
+const OVERVIEW_HEIGHT = 34;
+const HEIGHT = 400;
 
 /** Where the strip's clock labels go: fifths of the whole recording. */
 const STRIP_FRACTIONS = [0, 0.25, 0.5, 0.75, 1];
@@ -111,15 +117,15 @@ function buildPanel(
   columns: number,
   guideFactor: number,
 ): PanelModel {
-  const values = series[spec.key];
-  const drawn = sampleColumns(series.times, values, window, columns);
-  // The domain is the whole stream's, not the window's: a panel that rescaled as you zoomed would
-  // turn a 200 W effort into a spike everywhere except where you happened to be looking. Empty
+  const drawn = sampleColumns(series.times, series[spec.key], window, columns);
+  // The domain is the window's own, from the same points the polyline draws, so a short spike
+  // fills the panel at any zoom. The 8% padding goes above only where the data can sit anywhere:
+  // power is read from zero, and padding below a 0 floor ran the axis to -25 W. An empty window
   // gives 0-1, which keeps the axis honest while the "no readings" label says the rest.
-  const [low, high] = panelRange(spec.key, series, guideFactor) ?? [0, 1];
+  const [low, high] = windowDomain(spec.key, series, window, guideFactor, columns) ?? [0, 1];
   const span = high - low;
   const top = high + span * 0.08;
-  const bottom = low - span * 0.08;
+  const bottom = spec.key === "power" ? low : low - span * 0.08;
   const width = window.to - window.from || 1;
 
   return {
@@ -136,22 +142,25 @@ interface Props {
   series: EditorSeries;
   window: TimeWindow;
   onWindowChange: (next: TimeWindow) => void;
+  /** Decides how cadence is unit'd and drawn (see cadenceStyle); undefined falls back to the
+   * reading-size heuristic. */
+  sport?: Sport;
 }
 
-export function StackedStreamChart({ series, window, onWindowChange }: Props) {
+export function StackedStreamChart({ series, window, onWindowChange, sport }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const pointers = useRef(new Map<number, number>());
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [selection, setSelection] = useState<{ from: number; to: number } | null>(null);
 
-  const guideFactor = useMemo(() => cadenceGuideFactor(series.cadence), [series.cadence]);
+  const cadenceDisplay = useMemo(() => cadenceStyle(sport, series.cadence), [sport, series.cadence]);
   const columns = Math.max(40, Math.round(PLOT_WIDTH));
   const duration = Math.max(series.duration, 1);
 
   const panels = useMemo(
-    () => PANELS.map((spec) => buildPanel(spec, series, window, columns, guideFactor)),
-    [series, window, columns, guideFactor],
+    () => PANELS.map((spec) => buildPanel(spec, series, window, columns, cadenceDisplay.factor)),
+    [series, window, columns, cadenceDisplay],
   );
 
   const windowXOf = useCallback(
@@ -402,7 +411,7 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
             {readout.power !== null && <span style={{ color: POWER_COLOR }}>Power {readout.power} W</span>}
             {readout.cadence !== null && (
               <span style={{ color: CADENCE_COLOR }}>
-                Cadence {Math.round(readout.cadence)} {cadenceUnit(series.cadence)}
+                Cadence {Math.round(readout.cadence)} {cadenceDisplay.unit}
               </span>
             )}
           </>
@@ -415,7 +424,11 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
         width="100%"
         role="img"
         aria-label="Heart rate, power and cadence, stacked on one time axis"
-        style={{ touchAction: "none", display: "block", cursor: "crosshair" }}
+        /* The cap keeps the whole drawing - strip included - inside a short viewport: at full
+         * width on a 1440x900 screen the strip fell below the fold, and the wheel over the chart
+         * zooms instead of scrolling the page. Roughly 250 px are left for the readout row, the
+         * page header and breathing room; the 2.45 is this viewBox's width:height ratio. */
+        style={{ touchAction: "none", display: "block", cursor: "crosshair", maxWidth: "calc((100dvh - 250px) * 2.45)" }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -439,7 +452,7 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
             </text>
             <text x={GUTTER + panel.spec.label.length * 7 + 10} y={panel.spec.top + 4} fontSize={10} fill="var(--ink3)">
               {panel.spec.key === "cadence"
-                ? cadenceUnit(series.cadence)
+                ? cadenceDisplay.unit
                 : panel.spec.key === "power"
                   ? "W"
                   : "bpm"}
@@ -451,7 +464,7 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
             )}
             {panel.spec.key === "heartrate" && (
               <text x={WIDTH - RIGHT} y={panel.spec.top + 4} fontSize={10} textAnchor="end" fill={CADENCE_COLOR}>
-                {guideFactor === 2 ? "···· 2 × cadence" : "···· cadence"}
+                {cadenceDisplay.factor === 2 ? "···· 2 × cadence" : "···· cadence"}
               </text>
             )}
 
@@ -478,7 +491,7 @@ export function StackedStreamChart({ series, window, onWindowChange }: Props) {
                       (point) =>
                         [
                           point[0],
-                          point[1] === null ? null : (point[1] as number) * guideFactor,
+                          point[1] === null ? null : (point[1] as number) * cadenceDisplay.factor,
                         ] as [number, number | null],
                     ),
                     windowXOf,

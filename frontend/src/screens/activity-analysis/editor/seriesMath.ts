@@ -1,4 +1,6 @@
-import type { StreamsResponse } from "../../../api/types";
+import type { Sport, StreamsResponse } from "../../../api/types";
+import { sampleColumns } from "./sampleColumns";
+import type { TimeWindow } from "./timeWindow";
 
 /** The three streams the editor stacks, aligned by index: entry i of each belongs to the same
  * recorded instant, which is what lets one crosshair name all of them at once. `time` is the
@@ -36,31 +38,35 @@ export function buildSeries(data: StreamsResponse | undefined): EditorSeries {
   return { times, heartrate, power, cadence, duration: length > 0 ? (times[length - 1] ?? 0) : 0 };
 }
 
-/** Above this a cadence number is steps or strides a minute rather than crank revolutions: nobody
- * turns 130 rpm, while a watch reports a run at about 160 steps a minute. */
+/** Above this a cadence number is steps or strides a minute rather than crank revolutions, for a
+ * device whose unit we don't know: nobody turns 130 rpm, while a watch reports a run at about 160
+ * steps a minute. Only a fallback - see cadenceStyle. */
 const SPM_FLOOR = 120;
 
-/** The multiple that turns a cadence reading into the figure heart rate tracks, for the guide line
- * drawn on the HR panel. A bike's 80 rpm becomes 160 strides a minute; a watch already reporting
- * 160 steps a minute needs nothing done to it. Without this, the guide sits at half the height of
- * the trace it is meant to be compared with on half of all activities. */
-export function cadenceGuideFactor(cadence: (number | null)[]): 1 | 2 {
-  const values = cadence.filter((value): value is number => typeof value === "number").sort((a, b) => a - b);
-  if (values.length === 0) {
-    return 2;
+/** How the cadence series should be read, printed and drawn against heart rate.
+ *
+ * The unit and the ×2 guide factor come from the activity's sport first. Deciding them from the
+ * numbers alone got this wrong on watches that record a run at 80-85 strides/min: below the
+ * threshold, "not a crank rate" and treated as a bike, so every run on such a watch was labelled
+ * rpm. A run's strides sit at 80 or at 160 depending only on who made the watch - the sport says
+ * which, the numbers cannot.
+ *
+ * Where the sport says nothing (a hand-typed activity, row, or anything else without a stated
+ * cadence convention), the median of the readings decides, as it used to. The guide factor is the
+ * multiple that turns a cadence reading into the figure heart rate tracks: a bike's 80 rpm becomes
+ * 160 strides a minute; a watch already reporting strides needs nothing done to it. */
+export function cadenceStyle(sport: Sport | undefined, cadence: (number | null)[]): { unit: "rpm" | "spm"; factor: 1 | 2 } {
+  if (sport === "bike") {
+    return { unit: "rpm", factor: 2 };
   }
+  if (sport === "run" || sport === "walk") {
+    return { unit: "spm", factor: 1 };
+  }
+  const values = cadence.filter((value): value is number => typeof value === "number").sort((a, b) => a - b);
   // The median, not the maximum: one wild reading should not decide which unit the whole activity
   // is in.
-  const middle = values[Math.floor(values.length / 2)] ?? 0;
-  return middle > SPM_FLOOR ? 1 : 2;
-}
-
-/** What unit an athlete would recognise their own cadence in: crank revolutions a minute on a bike,
- * steps a minute from a watch. Used for every cadence number the editor prints - the panel's axis
- * label and the crosshair's readout both - so a number and its unit cannot come apart. The guide
- * line on the HR panel is the only place a cadence figure is ever doubled, and it says so. */
-export function cadenceUnit(cadence: (number | null)[]): "rpm" | "spm" {
-  return cadenceGuideFactor(cadence) === 2 ? "rpm" : "spm";
+  const factor: 1 | 2 = values.length > 0 && (values[Math.floor(values.length / 2)] ?? 0) > SPM_FLOOR ? 1 : 2;
+  return { unit: factor === 2 ? "rpm" : "spm", factor };
 }
 
 /** Lowest and highest reading in a stream, gaps ignored; null when there are none, which is how a
@@ -78,30 +84,43 @@ export function valueRange(values: (number | null)[]): [number, number] | null {
   return low === null || high === null ? null : [low, high];
 }
 
-/** What a panel has to show, which is not only its own series: the heart-rate panel also carries
- * the cadence guide line, and power is read from zero so a flat line at 0 does not look like a
- * clipped axis.
+/** The value range a panel shows for one zoom window.
  *
- * Only the cadence figures get multiplied. A panel's own readings are already in the panel's unit,
- * so taking the maximum of heart rate and cadence together and doubling that runs the axis to 340
- * over a 130-170 trace and pushes most of the trace below its own panel.
+ * The domain is the *window's*, taken from the same sampled points the polyline will draw, so a
+ * short spike fills the panel at any zoom instead of flattening into the whole recording's scale.
+ * Judging short spikes is what the editor is for; the whole-recording scale that used to fix the
+ * axis was right for a glance at the activity page and made a 10 s zoom unreadable. Where the
+ * window holds no readings, null, and the panel says so instead of drawing a 0-0 axis.
  *
- * `valueRange` twice rather than Math.max over a filtered copy, because Safari runs out of stack
- * past roughly 65,000 spread arguments and a long recording has more samples than that. */
-export function panelRange(
+ * The heart-rate panel's range also covers the cadence guide, scaled - the guide's own readings
+ * are already in the panel's unit and must not be doubled. Power is read from zero, and the zero
+ * floor is what the caller's padding stays above. */
+export function windowDomain(
   key: "heartrate" | "power" | "cadence",
   series: EditorSeries,
+  window: TimeWindow,
   guideFactor: number,
+  columns: number,
 ): [number, number] | null {
-  const own = valueRange(series[key]);
-  if (own === null) {
-    return null;
+  let low = Number.POSITIVE_INFINITY;
+  let high = Number.NEGATIVE_INFINITY;
+  const watch = (value: number | null) => {
+    if (typeof value !== "number") {
+      return;
+    }
+    if (value < low) low = value;
+    if (value > high) high = value;
+  };
+  for (const point of sampleColumns(series.times, series[key], window, columns)) {
+    watch(point[1]);
   }
-  let [low, high] = own;
-  const guide = key === "heartrate" ? valueRange(series.cadence) : null;
-  if (guide !== null) {
-    high = Math.max(high, guide[1] * guideFactor);
-    low = Math.min(low, guide[0] * guideFactor);
+  if (key === "heartrate") {
+    for (const point of sampleColumns(series.times, series.cadence, window, columns)) {
+      if (point[1] !== null) watch((point[1] as number) * guideFactor);
+    }
+  }
+  if (!Number.isFinite(low) || !Number.isFinite(high)) {
+    return null;
   }
   if (key === "power") {
     low = Math.min(0, low);
