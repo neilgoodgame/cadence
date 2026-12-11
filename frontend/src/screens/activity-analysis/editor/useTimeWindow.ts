@@ -31,10 +31,10 @@ export interface TimeWindowControls {
 /**
  * The editor's zoom window, kept in step with `?from=&to=`.
  *
- * The query string is the source of truth rather than a mirror of a `useState`, so Back and
- * Forward walk through the zooms you made, a zoomed-in view can be pasted into a bug report, and
- * a reload finds you where you left off. Zoom changes *replace* the history entry - one per wheel
- * notch would mean twenty presses of Back to leave an activity.
+ * The query string is the source of truth rather than a mirror of a `useState`, so a zoomed-in
+ * view can be pasted into a bug report and a reload finds you where you left off. Zoom changes
+ * *replace* the history entry on purpose: Back then leaves the editor in one press rather than
+ * walking back through twenty wheel notches to reach the same exit.
  */
 export function useTimeWindow(duration: number): TimeWindowControls {
   const [searchParams, setSearchParams] = useSearchParams();
