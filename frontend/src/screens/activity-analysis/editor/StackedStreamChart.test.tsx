@@ -4,6 +4,11 @@ import { fireEvent, screen } from "@testing-library/react";
 import { renderWithProviders } from "../../../test/renderWithProviders";
 import { StackedStreamChart } from "./StackedStreamChart";
 import type { EditorSeries } from "./seriesMath";
+import type { EditorRegion } from "./regions";
+
+function region(id: string, startT: number, endT: number, origin: "detected" | "manual" = "manual"): EditorRegion {
+  return { id, startT, endT, kinds: [], origin };
+}
 
 /** One sample a second, flat, so a readout has exactly one right answer per series. */
 function series(length = 600): EditorSeries {
@@ -309,6 +314,123 @@ describe("StackedStreamChart", () => {
     expect(onWindowChange).toHaveBeenCalledTimes(1);
     const [next] = onWindowChange.mock.calls[0] ?? [];
     expect(next?.to - next?.from).toBeGreaterThan(30);
+  });
+
+  it("adds a region from a drag in Add-region mode, zooming nothing", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+    const onAddRegion = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart
+        series={series()}
+        window={{ from: 0, to: 599 }}
+        onWindowChange={onWindowChange}
+        mode="region"
+        onAddRegion={onAddRegion}
+      />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // The same 346-796 drag that zooms in the other mode (see the zoom test above).
+    fireEvent.pointerDown(chart, { clientX: 346, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 796, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 796, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(onWindowChange).not.toHaveBeenCalled();
+    expect(onAddRegion).toHaveBeenCalledTimes(1);
+    expect(onAddRegion).toHaveBeenCalledWith(expect.closeTo(199.7, 0), expect.closeTo(499.2, 0));
+  });
+
+  it("lets a finger add a region too, which is the whole point of the mode switch", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+    const onAddRegion = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart
+        series={series()}
+        window={{ from: 0, to: 599 }}
+        onWindowChange={onWindowChange}
+        mode="region"
+        onAddRegion={onAddRegion}
+      />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // Touch in the default mode pans; in Add-region mode it marks, because a phone has no
+    // other way to say "this span" and panning has a home in the strip.
+    fireEvent.pointerDown(chart, { clientX: 346, clientY: 100, pointerId: 1, pointerType: "touch" });
+    fireEvent.pointerMove(chart, { clientX: 796, clientY: 100, pointerId: 1, pointerType: "touch" });
+    fireEvent.pointerUp(chart, { clientX: 796, clientY: 100, pointerId: 1, pointerType: "touch" });
+
+    expect(onWindowChange).not.toHaveBeenCalled();
+    expect(onAddRegion).toHaveBeenCalledTimes(1);
+  });
+
+  it("resizes a region by its edge instead of zooming or marking", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+    const onAddRegion = vi.fn();
+    const onResizeRegion = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart
+        series={series()}
+        window={{ from: 0, to: 599 }}
+        onWindowChange={onWindowChange}
+        regions={[region("r1", 200, 400)]}
+        onAddRegion={onAddRegion}
+        onResizeRegion={onResizeRegion}
+      />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // x 649 is 2 units from the 400 s edge (46 + 400/599*900 = 647), inside the handle band.
+    // Default zoom mode: the handle still wins over zoom-to-span.
+    fireEvent.pointerDown(chart, { clientX: 649, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 700, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 700, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(onWindowChange).not.toHaveBeenCalled();
+    expect(onAddRegion).not.toHaveBeenCalled();
+    expect(onResizeRegion).toHaveBeenCalledWith("r1", "end", expect.closeTo(435.3, 0));
+  });
+
+  it("shades regions across the stack and skips the ones off the visible window", () => {
+    chartBox();
+
+    const { container } = renderWithProviders(
+      <StackedStreamChart
+        series={series()}
+        window={{ from: 300, to: 400 }}
+        onWindowChange={vi.fn()}
+        regions={[region("gone", 100, 200), region("here", 340, 360), region("away", 500, 600)]}
+      />,
+    );
+
+    // Only the middle one crosses the zoomed 300-400 window; drawing the other two would pay
+    // for off-screen paint on every zoom gesture.
+    const bands = container.querySelectorAll('[data-testid="region-band"]');
+    expect(bands).toHaveLength(1);
+    expect(bands[0].querySelector("rect")).toHaveAttribute("fill", "#8b7fd6");
+  });
+
+  it("draws a conflicted region in the warning colour", () => {
+    chartBox();
+
+    const { container } = renderWithProviders(
+      <StackedStreamChart
+        series={series()}
+        window={{ from: 0, to: 599 }}
+        onWindowChange={vi.fn()}
+        regions={[region("hit", 100, 200)]}
+        conflictedRegionIds={new Set(["hit"])}
+      />,
+    );
+
+    const band = container.querySelector('[data-testid="region-band"]');
+    expect(band?.querySelector("rect")).toHaveAttribute("fill", "var(--danger, #c0392b)");
   });
 
   it("treats a tap and a short drag as neither a zoom nor a pan", () => {

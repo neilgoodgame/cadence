@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card } from "../../../components/Card";
-import { CADENCE_COLOR, HEART_RATE_COLOR, MONO, POWER_COLOR } from "./chartTheme";
+import { CADENCE_COLOR, HEART_RATE_COLOR, MONO, POWER_COLOR, REGION_DETECTED_COLOR, REGION_MANUAL_COLOR } from "./chartTheme";
 import { centerWindow, formatClock, panWindow, secondsPerUnit, wheelZoomFactor, zoomWindow, type TimeWindow } from "./timeWindow";
 import { nearestIndex, sampleColumns, sampleOverview } from "./sampleColumns";
 import type { Sport } from "../../../api/types";
 import { cadenceStyle, valueRange, windowDomain } from "./seriesMath";
 import type { EditorSeries } from "./seriesMath";
+import type { EditorRegion } from "./regions";
 
 /**
  * The editor's chart: heart rate, power and cadence stacked on one time axis, showing whatever
@@ -66,6 +67,12 @@ const STRIP_FRACTIONS = [0, 0.25, 0.5, 0.75, 1];
 /** How far a pointer has to travel before a drag is a gesture rather than a stray touch. */
 const DRAG_THRESHOLD = 6;
 
+/** How close to a region's edge (viewBox units, either side) a press counts as grabbing that
+ * edge. The pill drawn there is 5 wide; the band around it is deliberately wider than the art,
+ * because the art is what people aim at by proxy and 16 units is still under half a second when
+ * fully zoomed out on a 6 h recording. */
+const HANDLE_HIT = 8;
+
 /** The shortest span a drag-select may zoom to, so a short flick does not land you on four
  * samples of noise. */
 const SELECT_MIN_S = 10;
@@ -73,9 +80,13 @@ const SELECT_MIN_S = 10;
 type Gesture =
   /** Mouse drag across the panels: a span to zoom to. */
   | { kind: "select"; anchorT: number; anchorX: number }
+  /** Drag in Add-region mode: the span a region will take, for mouse and finger alike. */
+  | { kind: "region"; anchorT: number; anchorX: number }
   /** A drag that slides the window, measured against the window it started on: a finger on the
    * panels. */
   | { kind: "pan"; anchorX: number; startWindow: TimeWindow }
+  /** A drag that began on a region's edge: that edge follows the pointer, live. */
+  | { kind: "resize"; id: string; edge: "start" | "end" }
   /** A drag that began on the overview strip, where the window's middle follows the pointer. The
    * strip is drawn to the whole recording, so it keeps that scale wherever the pointer goes next. */
   | { kind: "scrub"; startWindow: TimeWindow }
@@ -164,9 +175,29 @@ interface Props {
   /** Decides how cadence is unit'd and drawn (see cadenceStyle); undefined falls back to the
    * reading-size heuristic. */
   sport?: Sport;
+  /** What a drag across the panels means: zoom to the span, or mark it as a region. Wheel,
+   * pinch and the strip zoom in either mode. Defaults to "zoom", the PR 2 behaviour. */
+  mode?: "zoom" | "region";
+  /** The repair regions, shaded across the stack and editable by their edges. */
+  regions?: EditorRegion[];
+  /** Region ids whose stretch overlaps an applied patch, drawn in the danger red: the editor
+   * says "can't repair here" on the chart, not after the write. */
+  conflictedRegionIds?: ReadonlySet<string>;
+  onAddRegion?: (fromT: number, toT: number) => void;
+  onResizeRegion?: (id: string, edge: "start" | "end", time: number) => void;
 }
 
-export function StackedStreamChart({ series, window, onWindowChange, sport }: Props) {
+export function StackedStreamChart({
+  series,
+  window,
+  onWindowChange,
+  sport,
+  mode = "zoom",
+  regions = [],
+  conflictedRegionIds,
+  onAddRegion,
+  onResizeRegion,
+}: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const pointers = useRef(new Map<number, number>());
@@ -213,14 +244,14 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
     );
   }, [series, columns, stripXOf]);
 
-  function locate(event: { clientX: number; clientY: number }): { time: number; x: number; inStrip: boolean } | null {
+  function locate(event: { clientX: number; clientY: number }): { time: number; x: number; y: number; inStrip: boolean } | null {
     const box = svgRef.current?.getBoundingClientRect();
     if (!box || box.width === 0 || box.height === 0) {
       return null;
     }
     const { x, y } = positionOf(box, event.clientX, event.clientY);
     const inStrip = y >= OVERVIEW_TOP && y <= OVERVIEW_TOP + OVERVIEW_HEIGHT;
-    return { time: inStrip ? stripTimeOf(x) : windowTimeOf(x), x, inStrip };
+    return { time: inStrip ? stripTimeOf(x) : windowTimeOf(x), x, y, inStrip };
   }
 
   /** Hand a new window to the page, unless it is the one already showing. A gesture that changes
@@ -230,6 +261,25 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
     if (next.from !== window.from || next.to !== window.to) {
       onWindowChange(next);
     }
+  }
+
+  /** Which region edge (if any) this press is grabbing. Measured against the drawn edge line,
+   * inside the stack column only; closest wins when two regions' edges crowd together, so the
+   * one a person is aiming at - which is by definition the nearer one - moves. */
+  function hitRegionEdge(x: number, y: number): { id: string; edge: "start" | "end" } | null {
+    if (y < STACK_TOP || y > STACK_BOTTOM || regions.length === 0) {
+      return null;
+    }
+    let best: { id: string; edge: "start" | "end"; distance: number } | null = null;
+    for (const region of regions) {
+      for (const edge of ["start", "end"] as const) {
+        const distance = Math.abs(windowXOf(edge === "start" ? region.startT : region.endT) - x);
+        if (distance <= HANDLE_HIT && (!best || distance < best.distance)) {
+          best = { id: region.id, edge, distance };
+        }
+      }
+    }
+    return best;
   }
 
   function handlePointerDown(event: React.PointerEvent<SVGSVGElement>) {
@@ -266,6 +316,23 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
     if (spot.inStrip) {
       gesture.current = { kind: "scrub", startWindow: window };
       apply(centerWindow(window, spot.time, duration));
+      return;
+    }
+
+    // Resize first, in either mode and for either pointer type: pressing near a region's edge
+    // means "move this edge", and a 16-unit-wide band around the edge is generous enough to hit
+    // on a phone while still leaving the middle of a narrow region grabbable for a new drag.
+    const edge = hitRegionEdge(spot.x, spot.y);
+    if (edge) {
+      gesture.current = { kind: "resize", id: edge.id, edge: edge.edge };
+      return;
+    }
+
+    if (mode === "region") {
+      // A finger has no modifier keys, which is what the toolbar's mode switch is for: in
+      // Add-region mode a drag means a region for touch too, and panning lives on the strip.
+      gesture.current = { kind: "region", anchorT: spot.time, anchorX: spot.x };
+      setSelection({ from: spot.time, to: spot.time });
       return;
     }
 
@@ -322,6 +389,13 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
       return;
     }
 
+    if (active.kind === "resize") {
+      if (!spot.inStrip) {
+        onResizeRegion?.(active.id, active.edge, spot.time);
+      }
+      return;
+    }
+
     if (spot.inStrip) {
       return;
     }
@@ -334,8 +408,8 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
     const active = gesture.current;
     gesture.current = null;
     setSelection(null);
-    if (!active || active.kind !== "select") {
-      return;
+    if (active === null || active.kind === "resize" || active.kind === "pinch" || active.kind === "scrub" || active.kind === "pan") {
+      return; // resize committed live; the others ended their own way
     }
     const spot = locate(event);
     if (!spot || spot.inStrip) {
@@ -346,6 +420,10 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
     }
     const from = Math.min(active.anchorT, spot.time);
     const to = Math.max(active.anchorT, spot.time);
+    if (active.kind === "region") {
+      onAddRegion?.(from, to);
+      return;
+    }
     apply(centerWindow({ from: 0, to: Math.max(SELECT_MIN_S, to - from) }, (from + to) / 2, duration));
   }
 
@@ -468,6 +546,38 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
             <rect x={GUTTER} y={STACK_TOP} width={PLOT_WIDTH} height={STACK_BOTTOM - STACK_TOP} />
           </clipPath>
         </defs>
+
+        {/* Regions first, under the traces: a repair area is context for reading the lines, not
+            a thing to read instead of them. The clip keeps a region's overhang (half a window
+            off each edge when zoomed in) out of the label gutter. */}
+        {regions.length > 0 && (
+          <g clipPath="url(#stack-plot)">
+            {regions.map((region) => {
+              const x1 = windowXOf(region.startT);
+              const x2 = windowXOf(region.endT);
+              if (x2 < GUTTER || x1 > WIDTH - RIGHT) {
+                return null;
+              }
+              const conflicted = conflictedRegionIds?.has(region.id) ?? false;
+              const color = conflicted
+                ? "var(--danger, #c0392b)"
+                : region.origin === "manual"
+                  ? REGION_MANUAL_COLOR
+                  : REGION_DETECTED_COLOR;
+              const handleY = PANELS[0].top + PANELS[0].height / 2;
+              return (
+                <g key={region.id} data-testid="region-band">
+                  <rect x={x1} y={STACK_TOP} width={Math.max(1, x2 - x1)} height={STACK_BOTTOM - STACK_TOP} fill={color} opacity={conflicted ? 0.25 : 0.16} />
+                  <line x1={x1} x2={x1} y1={STACK_TOP} y2={STACK_BOTTOM} stroke={color} strokeWidth={1} opacity={0.9} />
+                  <line x1={x2} x2={x2} y1={STACK_TOP} y2={STACK_BOTTOM} stroke={color} strokeWidth={1} opacity={0.9} />
+                  <rect x={x1 - 2.5} y={handleY - 7} width={5} height={14} rx={2.5} fill={color} />
+                  <rect x={x2 - 2.5} y={handleY - 7} width={5} height={14} rx={2.5} fill={color} />
+                </g>
+              );
+            })}
+          </g>
+        )}
+
         {panels.map((panel) => (
           <g key={panel.spec.key}>
             <text x={GUTTER} y={panel.spec.top + 4} fontSize={10} fontWeight={700} letterSpacing={0.8} fill={panel.spec.color}>

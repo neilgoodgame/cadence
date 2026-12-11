@@ -1,0 +1,192 @@
+import { useEffect, useMemo, useReducer, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { listStreamPatches } from "../../../api/activities";
+import type { Sport } from "../../../api/types";
+import { Card } from "../../../components/Card";
+import { useFlagControls } from "../flagControlsModel";
+import { RegionPanel } from "./RegionPanel";
+import { StackedStreamChart } from "./StackedStreamChart";
+import { MONO, REGION_DETECTED_COLOR, REGION_MANUAL_COLOR } from "./chartTheme";
+import { activePatchSegments, emptyRegionState, patchConflicts, regionsReducer } from "./regions";
+import { formatWindow, isFullWindow } from "./timeWindow";
+import type { TimeWindowControls } from "./useTimeWindow";
+import type { EditorSeries } from "./seriesMath";
+import type { EditorField } from "./editorModel";
+
+/** Issue #671 PR 3. One editing session on one field: the gesture mode, the region list, and
+ * the shared detection controls, all reset when you switch fields (the screen keys this
+ * component) because a cadence-lock filter carried over from heart rate is nonsense for power.
+ *
+ * The patch list is fetched from the start, not when Apply exists: a region a person drags onto
+ * seconds that are already repaired must say so the moment it lands, which is the whole point of
+ * checking limits up front (issue #671's "instead of the server answering 409"). */
+
+interface Props {
+  activityId: string;
+  field: EditorField;
+  sport?: Sport;
+  series: EditorSeries;
+  /** The screen keeps the zoom window (and its URL sync); the workspace only moves it. */
+  windows: TimeWindowControls;
+}
+
+const TOOLBAR_BUTTON_STYLE: React.CSSProperties = {
+  border: "1px solid var(--line)",
+  borderRadius: 8,
+  padding: "7px 12px",
+  fontSize: 13,
+  fontWeight: 600,
+  background: "transparent",
+  color: "var(--ink)",
+  cursor: "pointer",
+};
+
+const MODE_BUTTON_STYLE: React.CSSProperties = {
+  ...TOOLBAR_BUTTON_STYLE,
+  padding: "7px 14px",
+  fontWeight: 700,
+};
+
+function EditorToolbar({
+  mode,
+  onModeChange,
+  label,
+  canReset,
+  onZoomOut,
+  onZoomIn,
+  onReset,
+  hasRegions,
+}: {
+  mode: "zoom" | "region";
+  onModeChange: (mode: "zoom" | "region") => void;
+  label: string;
+  canReset: boolean;
+  onZoomOut: () => void;
+  onZoomIn: () => void;
+  onReset: () => void;
+  hasRegions: boolean;
+}) {
+  const modeButton = (value: "zoom" | "region", text: string) => (
+    <button
+      type="button"
+      style={{
+        ...MODE_BUTTON_STYLE,
+        background: mode === value ? "var(--ember-soft)" : "transparent",
+        borderColor: mode === value ? "var(--ember)" : "var(--line)",
+        color: mode === value ? "var(--ember)" : "var(--ink)",
+      }}
+      onClick={() => onModeChange(value)}
+    >
+      {text}
+    </button>
+  );
+  return (
+    <Card style={{ padding: "10px 14px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        {modeButton("zoom", "Zoom")}
+        {modeButton("region", "Add region")}
+        <span style={{ width: 6 }} />
+        <button type="button" style={TOOLBAR_BUTTON_STYLE} onClick={onZoomOut} aria-label="Zoom out">
+          &minus;
+        </button>
+        <button type="button" style={TOOLBAR_BUTTON_STYLE} onClick={onZoomIn} aria-label="Zoom in">
+          +
+        </button>
+        <button
+          type="button"
+          style={{ ...TOOLBAR_BUTTON_STYLE, opacity: canReset ? 1 : 0.4, cursor: canReset ? "pointer" : "default" }}
+          onClick={onReset}
+          disabled={!canReset}
+        >
+          Reset zoom
+        </button>
+        <span data-testid="window-readout" style={{ fontFamily: MONO, fontSize: 12, color: "var(--ink2)" }}>
+          {label}
+        </span>
+        {hasRegions && (
+          <span style={{ display: "flex", gap: 10, marginLeft: "auto", fontSize: 11, color: "var(--ink3)" }}>
+            <span>
+              <span aria-hidden style={{ color: REGION_DETECTED_COLOR }}>
+                ■
+              </span>{" "}
+              Detected
+            </span>
+            <span>
+              <span aria-hidden style={{ color: REGION_MANUAL_COLOR }}>
+                ■
+              </span>{" "}
+              Added by hand
+            </span>
+          </span>
+        )}
+      </div>
+      <div style={{ fontSize: 12, color: "var(--ink3)", marginTop: 8 }}>
+        {mode === "zoom"
+          ? "Scroll or pinch to zoom · drag across the chart to zoom to a span · drag the strip below it to pan"
+          : "Drag across the chart to add a region · drag a region's edge to move it · zoom with the wheel or the buttons, pan with the strip"}
+      </div>
+    </Card>
+  );
+}
+
+export function EditorWorkspace({ activityId, field, sport, series, windows }: Props) {
+  const [mode, setMode] = useState<"zoom" | "region">("zoom");
+  const [regionState, dispatchRegion] = useReducer(regionsReducer, undefined, emptyRegionState);
+  const regions = regionState.regions;
+
+  const detection = useFlagControls(activityId, field);
+  const patchesQuery = useQuery({
+    // Same key and shape as StreamFlagsCard's, so the two views of one activity agree on what
+    // has been patched.
+    queryKey: ["stream-patches", activityId, field],
+    queryFn: () => listStreamPatches(activityId, field),
+  });
+
+  useEffect(() => {
+    if (detection.data) {
+      dispatchRegion({ type: "replaceDetected", segments: detection.data.segments, duration: series.duration });
+    }
+  }, [detection.data, series.duration]);
+
+  const conflicts = useMemo(
+    () => patchConflicts(regions, activePatchSegments(patchesQuery.data?.data, field)),
+    [regions, patchesQuery.data, field],
+  );
+
+  return (
+    <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
+      <div style={{ flex: "2 1 520px", minWidth: 300, display: "flex", flexDirection: "column", gap: 16 }}>
+        <EditorToolbar
+          mode={mode}
+          onModeChange={setMode}
+          label={`Window ${formatWindow(windows.window)}`}
+          canReset={!isFullWindow(windows.window, series.duration)}
+          onZoomOut={() => windows.zoom(2)}
+          onZoomIn={() => windows.zoom(0.5)}
+          onReset={windows.reset}
+          hasRegions={regions.length > 0}
+        />
+        <StackedStreamChart
+          series={series}
+          window={windows.window}
+          onWindowChange={windows.set}
+          sport={sport}
+          mode={mode}
+          regions={regions}
+          conflictedRegionIds={new Set(Object.keys(conflicts))}
+          onAddRegion={(fromT, toT) => dispatchRegion({ type: "add", startT: fromT, endT: toT, duration: series.duration })}
+          onResizeRegion={(id, edge, time) => dispatchRegion({ type: "resize", id, edge, time, duration: series.duration })}
+        />
+      </div>
+      <div style={{ flex: "1 1 260px", minWidth: 240 }}>
+        <RegionPanel
+          detection={detection}
+          regions={regions}
+          conflicts={conflicts}
+          onRegionChange={dispatchRegion}
+          duration={series.duration}
+        />
+      </div>
+    </div>
+  );
+}

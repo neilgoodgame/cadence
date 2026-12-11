@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   cleanStream,
-  detectStreamFlags,
   listStreamPatches,
   patchStream,
   proposeStreamRepair,
@@ -14,71 +13,14 @@ import {
   type RepairProposalSegment,
   type StreamComparisonField,
   type StreamFlagDetector,
-  type StreamFlagKind,
-  type StreamFlagParams,
-  type StreamFlags,
   type StreamPatchMode,
 } from "../../api/types";
+import { FlagControls, ModelSummary } from "./FlagControls";
+import { kindLabel, useFlagControls } from "./flagControlsModel";
 import { followQueuedRebuild } from "./watchThresholdRebuild";
 
 function errorMessage(err: unknown): string {
   return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
-}
-
-const KIND_LABELS: Record<StreamFlagKind, string> = {
-  all: "All checks",
-  contact_loss: "Contact loss",
-  cadence_lock: "Cadence lock",
-  hr_model: "HR vs power",
-  spike: "Spikes",
-};
-
-/** Which kinds make sense for a field. contact_loss on heartrate/cadence only ever confirms
- * against a reference, so it's offered there only when one is given. */
-function kindsFor(field: StreamComparisonField, hasReference: boolean): StreamFlagKind[] {
-  if (field === "heartrate") {
-    return hasReference
-      ? ["contact_loss", "cadence_lock", "hr_model", "spike", "all"]
-      : ["all", "cadence_lock", "hr_model", "spike"];
-  }
-  if (field === "power") return hasReference ? ["contact_loss", "spike", "all"] : ["all", "spike", "contact_loss"];
-  return ["contact_loss"];
-}
-
-/** Threshold inputs, shown for the kinds that use them. */
-const THRESHOLDS: {
-  key: keyof StreamFlagParams;
-  label: string;
-  step: number;
-  kinds: StreamFlagDetector[];
-  heartrateOnly?: boolean;
-  allOnly?: boolean;
-}[] = [
-  { key: "tolerance_bpm", label: "Lock tolerance (bpm)", step: 0.5, kinds: ["cadence_lock"] },
-  { key: "lock_min_duration_s", label: "Lock min length (s)", step: 5, kinds: ["cadence_lock"] },
-  { key: "lock_max_gap_s", label: "Lock gap bridged (s)", step: 1, kinds: ["cadence_lock"] },
-  { key: "residual_bpm", label: "Model residual (bpm)", step: 1, kinds: ["hr_model"] },
-  { key: "model_min_duration_s", label: "Model min length (s)", step: 5, kinds: ["hr_model"] },
-  { key: "model_max_gap_s", label: "Model gap bridged (s)", step: 1, kinds: ["hr_model"] },
-  { key: "tau_s", label: "Power smoothing τ (s)", step: 5, kinds: ["hr_model"] },
-  { key: "window_s", label: "Spike window (s)", step: 2, kinds: ["spike"] },
-  { key: "n_sigma", label: "Spike threshold (σ)", step: 0.5, kinds: ["spike"] },
-  { key: "max_rate_bpm_per_s", label: "Max HR rate (bpm/s)", step: 0.5, kinds: ["spike"], heartrateOnly: true },
-  {
-    key: "spike_adjacent_s",
-    label: "Spike joins lock within (s)",
-    step: 1,
-    kinds: ["spike"],
-    heartrateOnly: true,
-    allOnly: true,
-  },
-];
-
-/** The detectors a kind runs for a field - "all" expands to every threshold-bearing one. */
-function activeDetectors(kind: StreamFlagKind, field: StreamComparisonField): StreamFlagDetector[] {
-  if (kind !== "all") return [kind];
-  if (field === "heartrate") return ["cadence_lock", "hr_model", "spike"];
-  return field === "power" ? ["spike"] : [];
 }
 
 const SMALL_BUTTON: React.CSSProperties = {
@@ -185,37 +127,6 @@ interface Row {
   appliedExcludedFromHr: boolean;
 }
 
-function ModelSummary({ data }: { data: StreamFlags }) {
-  const lockSkipped = data.skipped.includes("cadence_lock") && (
-    <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 8 }}>
-      Cadence lock check skipped - it only applies to runs and walks.
-    </div>
-  );
-  if (data.model) {
-    const m = data.model;
-    return (
-      <>
-      {lockSkipped}
-      <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 8 }}>
-        HR model: fitted on {m.fit_source === "activity" ? "this activity" : "recent activities"} · HR ≈{" "}
-        {m.a.toFixed(0)} + {m.b.toFixed(2)}×power · RMSE {m.rmse_bpm.toFixed(1)} bpm · {m.n_samples}s
-      </div>
-      </>
-    );
-  }
-  if (data.skipped.includes("hr_model")) {
-    return (
-      <>
-        {lockSkipped}
-        <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 8 }}>
-          HR vs power check skipped - no power stream, not enough clean data to fit a model, or a multisport session.
-        </div>
-      </>
-    );
-  }
-  return lockSkipped || null;
-}
-
 /** Issues #540 (phase 6) / #636: detect -> propose a fix -> apply -> undo for one field's bad
  * stretches. With a reference source a stretch can also be patched from it (preview -> patch);
  * without one, "Propose fix" fills it by interpolation or from the power model (#636 part 2) and
@@ -249,14 +160,7 @@ export function StreamFlagsCard({
   onProposalChange?: (segments: RepairProposalSegment[]) => void;
 }) {
   const queryClient = useQueryClient();
-  const kindOptions = kindsFor(field, referenceSourceId != null);
-  const [kind, setKind] = useState<StreamFlagKind>(kindOptions[0]);
-  const [detectEnabled, setDetectEnabled] = useState(false);
-  const [showThresholds, setShowThresholds] = useState(false);
-  const [thresholds, setThresholds] = useState<Partial<StreamFlagParams>>({});
-  // What detection actually runs with: the typed thresholds, taken on Detect / Re-detect, so a
-  // half-typed number is never sent.
-  const [applied, setApplied] = useState<Partial<StreamFlagParams>>({});
+  const flags = useFlagControls(activityId, field, referenceSourceId);
   const [previewingKey, setPreviewingKey] = useState<string | null>(null);
   // The segment whose proposed fix is open, and how it's being filled. Only one at a time.
   const [proposing, setProposing] = useState<{ key: string; method: RepairMethod } | null>(null);
@@ -288,37 +192,8 @@ export function StreamFlagsCard({
     return result;
   }, [patchesQuery.data, field]);
 
-  const detectors = activeDetectors(kind, field);
-  const visibleThresholds = THRESHOLDS.filter(
-    (t) =>
-      t.kinds.some((k) => detectors.includes(k)) &&
-      !(t.heartrateOnly && field !== "heartrate") &&
-      !(t.allOnly && kind !== "all"),
-  );
-  // Only the inputs shown for this kind are sent.
-  const visibleOnly = (values: Partial<StreamFlagParams>): Partial<StreamFlagParams> =>
-    Object.fromEntries(visibleThresholds.filter((t) => t.key in values).map((t) => [t.key, values[t.key]]));
-  const sent = visibleOnly(applied);
-
-  const flagsQuery = useQuery({
-    queryKey: ["stream-flags", activityId, field, kind, referenceSourceId, sent],
-    queryFn: () =>
-      Object.keys(sent).length > 0
-        ? detectStreamFlags(activityId, field, kind, referenceSourceId, sent)
-        : detectStreamFlags(activityId, field, kind, referenceSourceId),
-    enabled: detectEnabled,
-  });
-  const defaults = flagsQuery.data?.params;
-
-  function detect() {
-    const unchanged = JSON.stringify(visibleOnly(thresholds)) === JSON.stringify(sent);
-    setApplied(thresholds);
-    if (!detectEnabled) setDetectEnabled(true);
-    else if (unchanged) void flagsQuery.refetch();
-  }
-
   const rows: Row[] = useMemo(() => {
-    const detected = (flagsQuery.data?.segments ?? [])
+    const detected = (flags.data?.segments ?? [])
       .filter((s) => !(segmentKey(s.start_t, s.end_t) in appliedPatches))
       .map(
         (s): Row => ({
@@ -347,7 +222,7 @@ export function StreamFlagsCard({
       }),
     );
     return [...detected, ...applied].sort((a, b) => a.startT - b.startT);
-  }, [flagsQuery.data, appliedPatches]);
+  }, [flags.data, appliedPatches]);
 
   useEffect(() => {
     onSegmentsChange?.(rows.map((r): [number, number] => [r.startT, r.endT]));
@@ -442,81 +317,11 @@ export function StreamFlagsCard({
 
   return (
     <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", letterSpacing: "0.08em" }}>
-          {title}
-        </div>
-        {kindOptions.length > 1 &&
-          kindOptions.map((k) => (
-            <button
-              key={k}
-              onClick={() => setKind(k)}
-              style={{
-                ...SMALL_BUTTON,
-                background: kind === k ? "var(--elev)" : "transparent",
-                color: kind === k ? "var(--ink)" : "var(--ink3)",
-              }}
-            >
-              {KIND_LABELS[k]}
-            </button>
-          ))}
-        <button style={SMALL_BUTTON} disabled={flagsQuery.isFetching} onClick={detect}>
-          {detectEnabled ? (flagsQuery.isFetching ? "Detecting…" : "Re-detect") : "Detect issues"}
-        </button>
-        {visibleThresholds.length > 0 && (
-          <button
-            style={{ ...SMALL_BUTTON, color: "var(--ink3)" }}
-            onClick={() => setShowThresholds((v) => !v)}
-            aria-expanded={showThresholds}
-          >
-            {showThresholds ? "Hide thresholds" : "Thresholds"}
-          </button>
-        )}
-      </div>
+      <FlagControls title={title} model={flags} />
 
-      {showThresholds && visibleThresholds.length > 0 && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 12, marginTop: 10 }}>
-          {visibleThresholds.map((t) => (
-            <label key={t.key} style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11, color: "var(--ink3)" }}>
-              {t.label}
-              <input
-                type="number"
-                step={t.step}
-                value={thresholds[t.key] ?? ""}
-                placeholder={defaults ? String(defaults[t.key]) : "default"}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  setThresholds((prev) => {
-                    const next = { ...prev };
-                    if (value === "") delete next[t.key];
-                    else next[t.key] = Number(value);
-                    return next;
-                  });
-                }}
-                style={{
-                  width: 96,
-                  fontSize: 12,
-                  padding: "3px 6px",
-                  borderRadius: 6,
-                  border: "1px solid var(--line)",
-                  background: "var(--card)",
-                  color: "var(--ink)",
-                }}
-              />
-            </label>
-          ))}
-        </div>
-      )}
+      {flags.detectEnabled && flags.data && <ModelSummary data={flags.data} />}
 
-      {detectEnabled && flagsQuery.isError && (
-        <div style={{ fontSize: 12, color: "var(--danger, #c0392b)", marginTop: 10 }}>
-          {errorMessage(flagsQuery.error)}
-        </div>
-      )}
-
-      {detectEnabled && flagsQuery.data && <ModelSummary data={flagsQuery.data} />}
-
-      {detectEnabled && flagsQuery.data && rows.length === 0 && (
+      {flags.detectEnabled && flags.data && rows.length === 0 && (
         <div style={{ fontSize: 12, color: "var(--ink3)", marginTop: 10 }}>No issues detected.</div>
       )}
 
@@ -540,10 +345,10 @@ export function StreamFlagsCard({
                   <span className="mono" style={{ color: "var(--ink)" }}>
                     t={row.startT}–{row.endT} ({row.endT - row.startT + 1}s)
                   </span>
-                  {row.kinds.length > 0 && kind === "all" &&
+                  {row.kinds.length > 0 && flags.kind === "all" &&
                     row.kinds.map((k) => (
                       <span key={k} style={CHIP}>
-                        {KIND_LABELS[k]}
+                        {kindLabel(k)}
                       </span>
                     ))}
                   {row.multiplier != null && (
