@@ -181,6 +181,10 @@ interface Props {
   mode?: "zoom" | "region";
   /** The repair regions, shaded across the stack and editable by their edges. */
   regions?: EditorRegion[];
+  /** Seconds already repaired by an active patch, shaded under everything (PR 4): the editor
+   * shows what has been written, so a new mark on repaired ground is visible before it is a
+   * conflict warning. */
+  appliedRanges?: [number, number][];
   /** Region ids whose stretch overlaps an applied patch, drawn in the danger red: the editor
    * says "can't repair here" on the chart, not after the write. */
   conflictedRegionIds?: ReadonlySet<string>;
@@ -195,6 +199,7 @@ export function StackedStreamChart({
   sport,
   mode = "zoom",
   regions = [],
+  appliedRanges = [],
   conflictedRegionIds,
   onAddRegion,
   onResizeRegion,
@@ -580,7 +585,34 @@ export function StackedStreamChart({
           </clipPath>
         </defs>
 
-        {/* Regions first, under the traces: a repair area is context for reading the lines, not
+        {/* Repaired seconds first, at the very back: neutral grey, present-tense, the same
+            "context for the lines" rule the region bands follow - and it makes a region drawn
+            over repaired seconds read as overlapping before the editor says so in words. */}
+        {appliedRanges.length > 0 && (
+          <g clipPath="url(#stack-plot)">
+            {appliedRanges.map(([from, to]) => {
+              const x1 = windowXOf(from);
+              const x2 = windowXOf(to);
+              if (x2 < GUTTER || x1 > WIDTH - RIGHT) {
+                return null;
+              }
+              return (
+                <rect
+                  key={`${from}-${to}`}
+                  data-testid="applied-band"
+                  x={x1}
+                  y={STACK_TOP}
+                  width={Math.max(1, x2 - x1)}
+                  height={STACK_BOTTOM - STACK_TOP}
+                  fill="var(--ink3)"
+                  opacity={0.1}
+                />
+              );
+            })}
+          </g>
+        )}
+
+        {/* Regions next, under the traces: a repair area is context for reading the lines, not
             a thing to read instead of them. The clip keeps a region's overhang (half a window
             off each edge when zoomed in) out of the label gutter. */}
         {regions.length > 0 && (

@@ -520,6 +520,29 @@ describe("StackedStreamChart", () => {
     expect(band?.querySelector("rect")).toHaveAttribute("fill", "var(--danger, #c0392b)");
   });
 
+  it("shades repaired seconds behind the regions, and skips ranges off the visible window", () => {
+    chartBox();
+
+    const { container } = renderWithProviders(
+      <StackedStreamChart
+        series={series(1200)}
+        window={{ from: 520, to: 800 }}
+        onWindowChange={vi.fn()}
+        appliedRanges={[[0, 100], [600, 700]]}
+        regions={[region("hit", 620, 640)]}
+        conflictedRegionIds={new Set(["hit"])}
+      />,
+    );
+
+    // Only the 600-700 repair crosses the zoomed 520-800 window. The applied band draws first:
+    // repaired seconds are context for reading the traces, so a region put over them still
+    // reads - in paint order before the panel says so in words - as sitting on top of a fix.
+    const shading = container.querySelectorAll('[data-testid="applied-band"], [data-testid="region-band"]');
+    expect(shading).toHaveLength(2);
+    expect(shading[0]).toHaveAttribute("data-testid", "applied-band");
+    expect(shading[0]).toHaveAttribute("fill", "var(--ink3)");
+  });
+
   it("treats a tap and a short drag as neither a zoom nor a pan", () => {
     chartBox();
     const onWindowChange = vi.fn();

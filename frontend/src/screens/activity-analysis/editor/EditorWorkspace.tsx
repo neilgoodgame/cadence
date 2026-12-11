@@ -4,6 +4,7 @@ import { listStreamPatches } from "../../../api/activities";
 import type { Sport } from "../../../api/types";
 import { Card } from "../../../components/Card";
 import { useFlagControls } from "../flagControlsModel";
+import { ApplyCard } from "./ApplyCard";
 import { RegionPanel } from "./RegionPanel";
 import { StackedStreamChart } from "./StackedStreamChart";
 import { MONO, REGION_DETECTED_COLOR, REGION_MANUAL_COLOR } from "./chartTheme";
@@ -13,16 +14,22 @@ import type { TimeWindowControls } from "./useTimeWindow";
 import type { EditorSeries } from "./seriesMath";
 import type { EditorField } from "./editorModel";
 
-/** Issue #671 PR 3. One editing session on one field: the gesture mode, the region list, and
- * the shared detection controls, all reset when you switch fields (the screen keys this
- * component) because a cadence-lock filter carried over from heart rate is nonsense for power.
+/** Issue #671 PR 3 (repaired half added in PR 4). One editing session on one field: the
+ * gesture mode, the region list, the shared detection controls, and the Apply/Undo pair - all
+ * reset when you switch fields (the screen keys this component) because a cadence-lock filter
+ * carried over from heart rate is nonsense for power.
  *
  * The patch list is fetched from the start, not when Apply exists: a region a person drags onto
  * seconds that are already repaired must say so the moment it lands, which is the whole point of
- * checking limits up front (issue #671's "instead of the server answering 409"). */
+ * checking limits up front (issue #671's "instead of the server answering 409"). It also drives
+ * the chart's grey shading and ApplyCard's Undo list, so what is written and what is being
+ * marked are read from one fetch. */
 
 interface Props {
   activityId: string;
+  /** For following the threshold/TSS rebuild a repair queues (issue #652), same reasoning as
+   * the flags card's own prop. */
+  athleteId?: string;
   field: EditorField;
   sport?: Sport;
   series: EditorSeries;
@@ -129,7 +136,7 @@ function EditorToolbar({
   );
 }
 
-export function EditorWorkspace({ activityId, field, sport, series, windows }: Props) {
+export function EditorWorkspace({ activityId, athleteId, field, sport, series, windows }: Props) {
   const [mode, setMode] = useState<"zoom" | "region">("zoom");
   const [regionState, dispatchRegion] = useReducer(regionsReducer, undefined, emptyRegionState);
   const regions = regionState.regions;
@@ -148,10 +155,13 @@ export function EditorWorkspace({ activityId, field, sport, series, windows }: P
     }
   }, [detection.data, series.duration]);
 
-  const conflicts = useMemo(
-    () => patchConflicts(regions, activePatchSegments(patchesQuery.data?.data, field)),
-    [regions, patchesQuery.data, field],
+  // What has already been written on this field: it shades the chart, blocks regions drawn
+  // over it, and lists the Undos. One read, two uses (PR 4).
+  const patchSegments = useMemo(
+    () => activePatchSegments(patchesQuery.data?.data, field),
+    [patchesQuery.data, field],
   );
+  const conflicts = useMemo(() => patchConflicts(regions, patchSegments), [regions, patchSegments]);
 
   return (
     <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
@@ -173,18 +183,28 @@ export function EditorWorkspace({ activityId, field, sport, series, windows }: P
           sport={sport}
           mode={mode}
           regions={regions}
+          appliedRanges={patchSegments}
           conflictedRegionIds={new Set(Object.keys(conflicts))}
           onAddRegion={(fromT, toT) => dispatchRegion({ type: "add", startT: fromT, endT: toT, duration: series.duration })}
           onResizeRegion={(id, edge, time) => dispatchRegion({ type: "resize", id, edge, time, duration: series.duration })}
         />
       </div>
-      <div style={{ flex: "1 1 260px", minWidth: 240 }}>
+      <div style={{ flex: "1 1 260px", minWidth: 240, display: "flex", flexDirection: "column", gap: 16 }}>
         <RegionPanel
           detection={detection}
           regions={regions}
           conflicts={conflicts}
           onRegionChange={dispatchRegion}
           duration={series.duration}
+        />
+        <ApplyCard
+          activityId={activityId}
+          athleteId={athleteId}
+          field={field}
+          regions={regions}
+          conflicts={conflicts}
+          patches={patchesQuery.data?.data ?? []}
+          onApplied={() => dispatchRegion({ type: "clear" })}
         />
       </div>
     </div>

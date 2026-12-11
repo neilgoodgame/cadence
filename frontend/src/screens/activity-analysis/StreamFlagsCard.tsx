@@ -1,14 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryKey } from "@tanstack/react-query";
+import { listStreamPatches, patchStream, proposeStreamRepair } from "../../api/activities";
 import {
-  cleanStream,
-  listStreamPatches,
-  patchStream,
-  proposeStreamRepair,
-  unpatchStream,
-} from "../../api/activities";
-import {
-  ApiError,
   type RepairMethod,
   type RepairProposalSegment,
   type StreamComparisonField,
@@ -16,12 +10,10 @@ import {
   type StreamPatchMode,
 } from "../../api/types";
 import { FlagControls, ModelSummary } from "./FlagControls";
+import { errorMessage, METHOD_LABELS } from "./repairModel";
+import { ProposalPanel } from "./ProposalPanel";
 import { kindLabel, useFlagControls } from "./flagControlsModel";
-import { followQueuedRebuild } from "./watchThresholdRebuild";
-
-function errorMessage(err: unknown): string {
-  return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
-}
+import { markStreamsChanged, useStreamWrites } from "./streamWrites";
 
 const SMALL_BUTTON: React.CSSProperties = {
   border: "1px solid var(--line)",
@@ -49,59 +41,11 @@ const CHIP: React.CSSProperties = {
   color: "var(--ink2)",
 };
 
-const METHOD_LABELS: Record<RepairMethod, string> = {
-  auto: "Auto",
-  interpolate: "Interpolate",
-  model: "From power model",
-};
-
-const FALLBACK_NOTES: Record<NonNullable<RepairProposalSegment["fallback"]>, string> = {
-  no_power: "no power stream, so interpolated instead",
-  no_model: "no trustworthy power model for this activity, so interpolated instead",
-};
-
 const APPLIED_LABELS: Record<StreamPatchMode, string> = {
   from_source: "Patched ✓",
   interpolate: "Repaired (straight line) ✓",
   model: "Repaired (power model) ✓",
 };
-
-function signed(value: number): string {
-  return `${value > 0 ? "+" : ""}${value}`;
-}
-
-/** What a proposed fix would do, for review. Nothing here has been written. */
-function ProposalPanel({
-  segment,
-  unit,
-  modelRmse,
-}: {
-  segment: RepairProposalSegment;
-  unit: string;
-  modelRmse: number | null;
-}) {
-  const { stats, anchors } = segment;
-  return (
-    <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", display: "flex", flexDirection: "column", gap: 2 }}>
-      <span>
-        Proposed: {segment.method_used === "model" ? "from the power model" : "straight line"}
-        {segment.fallback && ` (${FALLBACK_NOTES[segment.fallback]})`}
-      </span>
-      <span>
-        Matched to {anchors.left ?? "start of stream"} → {anchors.right ?? "end of stream"} {unit}
-      </span>
-      {stats.mean_delta != null && stats.max_abs_delta != null ? (
-        <span>
-          Changes the existing values by {signed(stats.mean_delta)} {unit} on average, at most {stats.max_abs_delta} {unit}
-        </span>
-      ) : (
-        <span>There were no readings in this stretch to compare with.</span>
-      )}
-      {segment.method_used === "model" && modelRmse != null && <span>Model fit RMSE {modelRmse.toFixed(1)} bpm</span>}
-      <span>Nothing has been changed yet.</span>
-    </div>
-  );
-}
 
 function segmentKey(startT: number, endT: number): string {
   return `${startT}-${endT}`;
@@ -259,17 +203,24 @@ export function StreamFlagsCard({
   }, [proposingRow, proposalSegments, onProposalChange]);
 
   // Everything derived from the stream: the chart, the activity's own stats, its duration
-  // curves and sections, and the athlete's best efforts.
-  function invalidateAfterWrite() {
-    queryClient.invalidateQueries({ queryKey: ["stream-comparison", activityId, field] });
-    queryClient.invalidateQueries({ queryKey: ["stream-flags", activityId, field] });
-    queryClient.invalidateQueries({ queryKey: ["stream-patches", activityId] });
-    queryClient.invalidateQueries({ queryKey: ["activity", activityId] });
-    queryClient.invalidateQueries({ queryKey: ["activity-streams-chart", activityId] });
-    queryClient.invalidateQueries({ queryKey: ["activity-curve", activityId] });
-    queryClient.invalidateQueries({ queryKey: ["activity-sections", activityId] });
-    queryClient.invalidateQueries({ queryKey: ["best-efforts"] });
-  }
+  // curves and sections, and the athlete's best efforts. One list, so all three writes below
+  // refresh the same set - and the editor's own list can be checked against it.
+  const streamKeys = (): QueryKey[] => [
+    ["stream-comparison", activityId, field],
+    ["stream-flags", activityId, field],
+    ["stream-patches", activityId],
+    ["activity", activityId],
+    ["activity-streams-chart", activityId],
+    ["activity-curve", activityId],
+    ["activity-sections", activityId],
+    ["best-efforts"],
+  ];
+
+  // The shared repair pair (streamWrites): apply writes exactly the proposal on screen - the
+  // stats the athlete reviewed are sent so a stale one refuses (409) before writing anything;
+  // undo names the patch. Both end with the same refresh + rebuild watch the card used to do
+  // inline.
+  const writes = useStreamWrites({ activityId, athleteId, invalidateKeys: streamKeys });
 
   const patchMutation = useMutation({
     mutationFn: (row: Row) =>
@@ -282,36 +233,7 @@ export function StreamFlagsCard({
     onSuccess: (patched) => {
       setPreviewingKey(null);
       setProposing(null);
-      invalidateAfterWrite();
-      followQueuedRebuild(queryClient, athleteId, patched);
-    },
-  });
-
-  // Applies exactly the proposal on screen: the server recomputes the values itself, and the
-  // stats the athlete reviewed are sent so it refuses (409) if the data has changed since.
-  const cleanMutation = useMutation({
-    mutationFn: (row: Row) =>
-      cleanStream(activityId, {
-        field: field as "heartrate" | "power",
-        segments: [[row.startT, row.endT]],
-        method: proposing!.method,
-        proposal_stats: proposalSegments?.map((s) => s.stats),
-        preview: false,
-        ...(field === "heartrate" && excludeFromHr ? { exclude_from_hr_metrics: true } : {}),
-      }),
-    onSuccess: (cleaned) => {
-      setProposing(null);
-      setExcludeFromHr(false);
-      invalidateAfterWrite();
-      followQueuedRebuild(queryClient, athleteId, cleaned);
-    },
-  });
-
-  const undoMutation = useMutation({
-    mutationFn: (patchId: string) => unpatchStream(activityId, patchId),
-    onSuccess: (undone) => {
-      invalidateAfterWrite();
-      followQueuedRebuild(queryClient, athleteId, undone);
+      markStreamsChanged(queryClient, athleteId, patched, streamKeys());
     },
   });
 
@@ -369,14 +291,14 @@ export function StreamFlagsCard({
                       </span>
                       <button
                         style={SMALL_BUTTON}
-                        disabled={undoMutation.isPending}
+                        disabled={writes.undo.isPending}
                         onClick={() => {
                           if (window.confirm("Undo this patch? This restores the original values.")) {
-                            undoMutation.mutate(row.appliedPatchId!);
+                            writes.undo.mutate(row.appliedPatchId!);
                           }
                         }}
                       >
-                        {undoMutation.isPending ? "Undoing…" : "Undo"}
+                        {writes.undo.isPending ? "Undoing…" : "Undo"}
                       </button>
                     </>
                   ) : (
@@ -430,10 +352,28 @@ export function StreamFlagsCard({
                       </button>
                       <button
                         style={SMALL_PRIMARY_BUTTON}
-                        disabled={!proposalSegments?.[0] || proposalQuery.isFetching || cleanMutation.isPending}
-                        onClick={() => cleanMutation.mutate(row)}
+                        disabled={!proposalSegments?.[0] || proposalQuery.isFetching || writes.apply.isPending}
+                        onClick={() =>
+                          writes.apply.mutate(
+                            {
+                              field: field as "heartrate" | "power",
+                              segments: [[row.startT, row.endT]],
+                              method: proposing!.method,
+                              proposal_stats: proposalSegments?.map((s) => s.stats),
+                              preview: false,
+                              ...(field === "heartrate" && excludeFromHr ? { exclude_from_hr_metrics: true } : {}),
+                            },
+                            // The panel showed what the server proposed; once applied, start fresh.
+                            {
+                              onSuccess: () => {
+                                setProposing(null);
+                                setExcludeFromHr(false);
+                              },
+                            },
+                          )
+                        }
                       >
-                        {cleanMutation.isPending ? "Applying…" : "Apply"}
+                        {writes.apply.isPending ? "Applying…" : "Apply"}
                       </button>
                     </div>
                     {proposalQuery.isLoading && <span style={{ color: "var(--ink3)" }}>Working out a fix…</span>}
@@ -474,8 +414,8 @@ export function StreamFlagsCard({
                     </button>
                   </div>
                 )}
-                {cleanMutation.isError && proposing?.key === row.key && (
-                  <div style={{ fontSize: 11, color: "var(--danger, #c0392b)" }}>{errorMessage(cleanMutation.error)}</div>
+                {writes.apply.isError && proposing?.key === row.key && (
+                  <div style={{ fontSize: 11, color: "var(--danger, #c0392b)" }}>{errorMessage(writes.apply.error)}</div>
                 )}
                 {patchMutation.isError && patchMutation.variables?.key === row.key && (
                   <div style={{ fontSize: 11, color: "var(--danger, #c0392b)" }}>{errorMessage(patchMutation.error)}</div>
@@ -485,8 +425,8 @@ export function StreamFlagsCard({
           })}
         </div>
       )}
-      {undoMutation.isError && (
-        <div style={{ fontSize: 11, color: "var(--danger, #c0392b)", marginTop: 6 }}>{errorMessage(undoMutation.error)}</div>
+      {writes.undo.isError && (
+        <div style={{ fontSize: 11, color: "var(--danger, #c0392b)", marginTop: 6 }}>{errorMessage(writes.undo.error)}</div>
       )}
     </div>
   );

@@ -27,10 +27,12 @@ const TAB_STYLE: React.CSSProperties = {
 
 /** Issue #671. The stream editor's route, reached from the main chart's "Edit data" button.
  *
- * PR 1 was the route and the plumbing, PR 2 the chart, zoom window and crosshair. This (PR 3)
- * makes it an editor: the Zoom | Add region toolbar, the region layer on the chart, and the
- * side column - shared detection controls and the region list with its up-front limit checks -
- * all living in EditorWorkspace, keyed per field. Applying and undoing the repairs is PR 4. */
+ * PR 1 was the route and the plumbing, PR 2 the chart, zoom window and crosshair. PR 3 made it
+ * an editor: the Zoom | Add region toolbar, the region layer on the chart, and the side column -
+ * shared detection controls and the region list with its up-front limit checks - all living in
+ * EditorWorkspace, keyed per field. PR 4 completes the loop: ApplyCard previews what the marked
+ * stretches would be filled with, applies exactly that (server-refused sets never become a
+ * request), lists applied patches with Undo, and shades repaired seconds on the chart. */
 export function StreamEditorScreen() {
   const { id, field: rawField } = useParams<{ id: string; field: string }>();
   const field = parseEditorField(rawField);
@@ -146,6 +148,7 @@ export function StreamEditorScreen() {
         <EditorWorkspace
           key={`${activity.id}:${field}`}
           activityId={activity.id}
+          athleteId={activity.athlete_id}
           field={field}
           sport={activity.sport}
           series={series}
