@@ -1,0 +1,249 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen } from "@testing-library/react";
+import { renderWithProviders } from "../../../test/renderWithProviders";
+import { StackedStreamChart } from "./StackedStreamChart";
+import type { EditorSeries } from "./seriesMath";
+
+/** One sample a second, flat, so a readout has exactly one right answer per series. */
+function series(length = 600): EditorSeries {
+  const times = Array.from({ length }, (_, i) => i);
+  return {
+    times,
+    heartrate: times.map(() => 130),
+    power: times.map(() => 210),
+    cadence: times.map(() => 84),
+    duration: length - 1,
+  };
+}
+
+let rect: { mockRestore: () => void } | undefined;
+
+/** jsdom gives every element a zero-sized box, which the chart reads as "nowhere to draw". The
+ * viewBox is 960x486, so a box of the same size means a client coordinate is a viewBox one. */
+function chartBox() {
+  const box = { left: 0, top: 0, width: 960, height: 486, bottom: 0, right: 960, x: 0, y: 0, toJSON: () => ({}) };
+  rect = vi.spyOn(SVGElement.prototype, "getBoundingClientRect").mockReturnValue(box as unknown as DOMRect);
+}
+
+afterEach(() => {
+  rect?.mockRestore();
+  rect = undefined;
+});
+
+describe("StackedStreamChart", () => {
+  it("names all three series at the pointer", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 0, to: 599 }} onWindowChange={onWindowChange} />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    expect(screen.getByText(/Move the pointer over the panels/)).toBeInTheDocument();
+
+    fireEvent.pointerMove(chart, { clientX: 480, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    const readout = screen.getByTestId("crosshair-readout");
+    expect(readout.textContent).toContain("HR 130");
+    expect(readout.textContent).toContain("Power 210 W");
+    // 84 is a crank rate, so it is shown as rpm and untouched.
+    expect(readout.textContent).toContain("Cadence 84 rpm");
+    expect(screen.getByTestId("crosshair")).toBeInTheDocument();
+    expect(onWindowChange).not.toHaveBeenCalled();
+  });
+
+  it("shows a run's steps a minute as steps, not halved", () => {
+    chartBox();
+    const running = series(600);
+    running.cadence = running.times.map(() => 162);
+
+    renderWithProviders(
+      <StackedStreamChart series={running} window={{ from: 0, to: 599 }} onWindowChange={vi.fn()} />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerMove(chart, { clientX: 480, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(screen.getByTestId("crosshair-readout").textContent).toContain("Cadence 162 spm");
+    expect(screen.getByText("CADENCE").nextElementSibling?.textContent).toBe("spm");
+  });
+
+  it("keeps the crosshair off the overview strip, whose clock is a different one", () => {
+    chartBox();
+
+    renderWithProviders(<StackedStreamChart series={series()} window={{ from: 0, to: 599 }} onWindowChange={vi.fn()} />);
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerMove(chart, { clientX: 480, clientY: 440, pointerId: 1, pointerType: "mouse" });
+
+    expect(screen.queryByTestId("crosshair")).not.toBeInTheDocument();
+    expect(screen.getByText(/Move the pointer over the panels/)).toBeInTheDocument();
+  });
+
+  it("zooms to the span dragged across the panels", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 0, to: 599 }} onWindowChange={onWindowChange} />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerDown(chart, { clientX: 346, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 796, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 796, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(onWindowChange).toHaveBeenCalledTimes(1);
+    // x 346 to x 796 is a third to five sixths of the way across the plot, so the window that
+    // comes back is a five-minute slice from the middle of the recording, not the whole of it.
+    const next = onWindowChange.mock.calls[0]?.[0] as { from: number; to: number } | undefined;
+    expect(next).toEqual({ from: expect.closeTo(199.7, 0), to: expect.closeTo(499.2, 0) });
+  });
+
+  it("shows where the zoomed window sits in the whole recording", () => {
+    chartBox();
+
+    const { container } = renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 300, to: 400 }} onWindowChange={vi.fn()} />,
+    );
+
+    // 300-400 s of a 600 s recording, against the strip's own scale: a sixth of the way along and a
+    // sixth wide. Against the panels' scale it would be the full width of the strip every time.
+    const handle = container.querySelector('[data-testid="window-handle"]');
+    expect(Number(handle?.getAttribute("x"))).toBeCloseTo(46 + (300 / 599) * 900, 0);
+    expect(Number(handle?.getAttribute("width"))).toBeCloseTo((100 / 599) * 900, 0);
+  });
+
+  it("keeps the traces inside the plot, where the axis labels are not", () => {
+    chartBox();
+
+    const { container } = renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 200, to: 400 }} onWindowChange={vi.fn()} />,
+    );
+
+    // A zoomed window is sampled one point either side so the trace runs in from the edge, which
+    // used to draw over the y-axis labels in the gutter.
+    expect(container.querySelectorAll('g[clip-path="url(#stack-plot)"]')).toHaveLength(3);
+    const clip = container.querySelector("#stack-plot rect");
+    expect(clip?.getAttribute("x")).toBe("46");
+    expect(clip?.getAttribute("width")).toBe("900");
+  });
+
+  it("keeps a strip drag following the pointer after it leaves the strip", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 0, to: 100 }} onWindowChange={onWindowChange} />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerDown(chart, { clientX: 646, clientY: 440, pointerId: 1, pointerType: "mouse" });
+    // Pressed at about 400 s on the strip, so the 100 s window centres there.
+    expect(onWindowChange).toHaveBeenNthCalledWith(1, {
+      from: expect.closeTo(349.3, 0),
+      to: expect.closeTo(449.3, 0),
+    });
+
+    fireEvent.pointerMove(chart, { clientX: 700, clientY: 250, pointerId: 1, pointerType: "mouse" });
+
+    // The pointer has strayed up into the panels, which are drawn to a different scale. The window
+    // keeps following the strip and keeps its width, rather than snapping back to the whole
+    // recording because the drag changed scale halfway through.
+    expect(onWindowChange).toHaveBeenNthCalledWith(2, {
+      from: expect.closeTo(385.6, 0),
+      to: expect.closeTo(485.6, 0),
+    });
+  });
+
+  it("leaves a third finger out of a pinch", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 200, to: 400 }} onWindowChange={onWindowChange} />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerDown(chart, { clientX: 300, clientY: 100, pointerId: 1, pointerType: "touch" });
+    fireEvent.pointerDown(chart, { clientX: 500, clientY: 100, pointerId: 2, pointerType: "touch" });
+    // A third finger used to fall through and replace the pinch with a pan, sliding the chart
+    // sideways under someone's hand.
+    fireEvent.pointerDown(chart, { clientX: 520, clientY: 120, pointerId: 3, pointerType: "touch" });
+    fireEvent.pointerMove(chart, { clientX: 900, clientY: 120, pointerId: 3, pointerType: "touch" });
+
+    expect(onWindowChange).not.toHaveBeenCalled();
+  });
+
+  it("leaves the page alone when there is no zoom left to do", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 0, to: 599 }} onWindowChange={onWindowChange} />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // Already the whole recording, so scrolling out has nowhere to go, and a sideways swipe was
+    // never a zoom. Both have to scroll the page rather than be swallowed under the chart.
+    fireEvent.wheel(chart, { deltaY: 100, deltaMode: 0, clientX: 480, clientY: 100, cancelable: true });
+    fireEvent.wheel(chart, { deltaX: -100, deltaY: 0, deltaMode: 0, clientX: 480, clientY: 100, cancelable: true });
+    expect(onWindowChange).not.toHaveBeenCalled();
+  });
+
+  it("zooms by the size of the wheel event, not one fixed step per event", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 200, to: 400 }} onWindowChange={onWindowChange} />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // A trackpad's gentle scroll, then a whole wheel notch, over the same ground.
+    fireEvent.wheel(chart, { deltaY: -4, deltaMode: 0, clientX: 480, clientY: 100, cancelable: true });
+    fireEvent.wheel(chart, { deltaY: -100, deltaMode: 0, clientX: 480, clientY: 100, cancelable: true });
+
+    expect(onWindowChange).toHaveBeenCalledTimes(2);
+    const nudge = onWindowChange.mock.calls[0]?.[0];
+    const notch = onWindowChange.mock.calls[1]?.[0];
+    // A nudge takes a few percent off the 200 s window; a notch takes a third of it. Equal steps
+    // per event meant one gentle scroll jumped straight to the 10 s minimum.
+    expect(nudge?.to - nudge?.from).toBeGreaterThan(190);
+    expect(notch?.to - notch?.from).toBeLessThan(150);
+  });
+
+  it("zooms a long way out on one wheel notch from a zoomed-in view", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 290, to: 310 }} onWindowChange={onWindowChange} />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.wheel(chart, { deltaY: 100, deltaMode: 0, clientX: 480, clientY: 100, cancelable: true });
+
+    expect(onWindowChange).toHaveBeenCalledTimes(1);
+    const [next] = onWindowChange.mock.calls[0] ?? [];
+    expect(next?.to - next?.from).toBeGreaterThan(30);
+  });
+
+  it("treats a tap and a short drag as neither a zoom nor a pan", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart series={series()} window={{ from: 0, to: 599 }} onWindowChange={onWindowChange} />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerDown(chart, { clientX: 400, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 402, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 402, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(onWindowChange).not.toHaveBeenCalled();
+  });
+});

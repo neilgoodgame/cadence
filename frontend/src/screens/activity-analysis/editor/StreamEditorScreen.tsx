@@ -1,57 +1,48 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { getActivity, getStreams } from "../../../api/activities";
 import type { Activity } from "../../../api/types";
 import { Card } from "../../../components/Card";
-import { formatDuration } from "../../../lib/format";
-import { sportColor, sportLabel } from "../../../lib/sportColors";
-import {
-  EDITOR_PANEL_FIELDS,
-  EDITOR_STREAM_FIELDS,
-  editorBlocker,
-  parseEditorField,
-  summarizeStream,
-  type EditorField,
-  type EditorPanelField,
-} from "./editorModel";
-
-const PANEL_LABELS: Record<EditorPanelField, string> = {
-  heartrate: "Heart rate",
-  power: "Power",
-  cadence: "Cadence",
-};
-
-const PANEL_UNITS: Record<EditorPanelField, string> = { heartrate: "bpm", power: "W", cadence: "rpm" };
+import { formatDate, formatDuration } from "../../../lib/format";
+import { sportLabel } from "../../../lib/sportColors";
+import { MONO } from "./chartTheme";
+import { EDITOR_PANEL_FIELDS, EDITOR_STREAM_FIELDS, editorBlocker, parseEditorField, type EditorField } from "./editorModel";
+import { StackedStreamChart } from "./StackedStreamChart";
+import { buildSeries, valueRange } from "./seriesMath";
+import { formatWindow, isFullWindow } from "./timeWindow";
+import { useTimeWindow } from "./useTimeWindow";
 
 /** Written as an athlete would say it - "Edit heart rate", the same words the chart's own tabs use -
  * rather than lowercasing the panel label, which reads as "Edit heartrate". */
 const FIELD_LABELS: Record<EditorField, string> = { heartrate: "heart rate", power: "power" };
 
-const BACK_LINK_STYLE: CSSProperties = { fontSize: 13, color: "var(--ink3)" };
+const BACK_LINK_STYLE: React.CSSProperties = { fontSize: 13, color: "var(--ink3)" };
 
-const CHIP_STYLE: CSSProperties = {
-  fontSize: 10,
-  fontWeight: 600,
-  padding: "1px 6px",
-  borderRadius: 999,
+const TOOLBAR_BUTTON_STYLE: React.CSSProperties = {
   border: "1px solid var(--line)",
-  color: "var(--ink2)",
+  borderRadius: 8,
+  padding: "7px 12px",
+  fontSize: 13,
+  fontWeight: 600,
+  background: "transparent",
+  color: "var(--ink)",
+  cursor: "pointer",
 };
 
-const ROW_STYLE: CSSProperties = {
-  display: "flex",
-  alignItems: "baseline",
-  gap: 12,
-  padding: "10px 0",
+const TAB_STYLE: React.CSSProperties = {
+  borderRadius: 9,
+  padding: "8px 14px",
+  fontSize: 13,
+  fontWeight: 700,
+  textDecoration: "none",
 };
 
 /** Issue #671. The stream editor's route, reached from the main chart's "Edit data" button.
  *
- * This first step is the route and the page's plumbing only: it resolves `:field`, loads the
- * activity and its full-resolution streams, refuses the cases where there is nothing to repair
- * (see editorModel's `editorBlocker` and `EDITOR_FIELDS`), and gives the chart, zoom and repair
- * tools of the later steps somewhere to live. */
+ * PR 1 was the route and the plumbing; this adds the chart, the zoom window and the crosshair. It
+ * is still not an editor: detecting, marking and repairing stretches are the next steps, and the
+ * side column they live in with them. */
 export function StreamEditorScreen() {
   const { id, field: rawField } = useParams<{ id: string; field: string }>();
   const field = parseEditorField(rawField);
@@ -68,14 +59,15 @@ export function StreamEditorScreen() {
   const streamsQuery = useQuery({
     queryKey: ["activity-streams-editor", id],
     queryFn: () => getStreams(id!, [...EDITOR_STREAM_FIELDS], "high"),
-    // Don't fetch a full-resolution stream - about 21,600 samples per series on a 6 h ride - to
-    // throw it away: neither a field that can't be repaired nor a multisport session can edit.
-    // Waiting for the activity also keeps this off the critical path when it does refuse.
+    // Neither a field that cannot be repaired nor a multisport session can be edited here, and
+    // waiting for the activity means neither fetches about 65,000 numbers to throw them away.
     enabled: !!id && field !== null && activity !== undefined && blocker === null,
   });
 
-  // Neither query can run without an :id and a repairable :field, so say so and point back
-  // rather than sitting on a loader that will never resolve.
+  const series = useMemo(() => buildSeries(streamsQuery.data), [streamsQuery.data]);
+  const windows = useTimeWindow(series.duration);
+  const target = useMemo(() => (field ? valueRange(series[field]) : null), [series, field]);
+
   if (!id) {
     return <div style={{ color: "var(--ink3)" }}>No activity given.</div>;
   }
@@ -129,67 +121,48 @@ export function StreamEditorScreen() {
     );
   }
 
-  const target = summarizeStream(streamsQuery.data, field);
-
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
       <div>
         <BackToActivity activity={activity} />
-        <h1 style={{ fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em", margin: "8px 0 0" }}>
-          Edit {FIELD_LABELS[field]}
-        </h1>
-        <p style={{ fontSize: 13, color: "var(--ink2)", marginTop: 6, maxWidth: 720, lineHeight: 1.5 }}>
-          One reading per second of the recording, on one time axis shared by all three panels. The
-          stream named in the address is what a repair writes; the other two are context - a flat
-          cadence line only reads as a lock when you can see the heart rate it moved with.
-        </p>
+        <div style={{ display: "flex", alignItems: "center", gap: 14, marginTop: 8, flexWrap: "wrap" }}>
+          <h1 style={{ fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em", margin: 0 }}>
+            Edit {FIELD_LABELS[field]}
+          </h1>
+          <FieldTabs activityId={activity.id} field={field} />
+        </div>
       </div>
 
-      <Card style={{ padding: "18px 24px" }}>
-        {streamsQuery.isError ? (
-          <div style={{ fontSize: 13, color: "var(--ink3)" }}>
+      <Toolbar
+        label={`Window ${formatWindow(windows.window)}`}
+        canReset={!isFullWindow(windows.window, series.duration)}
+        onZoomOut={() => windows.zoom(2)}
+        onZoomIn={() => windows.zoom(0.5)}
+        onReset={windows.reset}
+      />
+
+      {streamsQuery.isError ? (
+        <Card>
+          <div style={{ fontSize: 13, color: "var(--ink2)" }}>
             Couldn't load the stream for this activity - reload the page to try again.
           </div>
-        ) : (
-          <>
-            <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink3)", marginBottom: 4 }}>
-              Loaded at full resolution
-            </div>
-
-            {EDITOR_PANEL_FIELDS.map((panel, i) => {
-              const summary = summarizeStream(streamsQuery.data, panel);
-              return (
-                <div
-                  key={panel}
-                  style={{ ...ROW_STYLE, borderTop: i > 0 ? "1px solid var(--line)" : "none" }}
-                >
-                  <span style={{ fontSize: 13, fontWeight: 600, width: 96, color: "var(--ink)" }}>
-                    {PANEL_LABELS[panel]}
-                  </span>
-                  <span className="mono" style={{ fontSize: 12, color: "var(--ink3)", flex: 1 }}>
-                    {summary.range
-                      ? `${summary.points} readings · ${summary.range[0]}–${summary.range[1]} ${PANEL_UNITS[panel]}`
-                      : "no readings"}
-                  </span>
-                  {panel === field && <span style={CHIP_STYLE}>repair target</span>}
-                </div>
-              );
-            })}
-
-            <div style={{ fontSize: 12, color: "var(--ink3)", marginTop: 12 }}>
-              Counted from the per-second stream, not the 5-second view the main chart plots.
-              Nothing on this page edits it yet: the panels, zoom and repair tools are the next
-              steps of the stream editor.
-            </div>
-
-            {target.points === 0 && (
-              <div style={{ fontSize: 12, color: "var(--ember)", marginTop: 10 }}>
-                This activity recorded no {FIELD_LABELS[field]}, so there is nothing here to repair.
-              </div>
-            )}
-          </>
-        )}
-      </Card>
+        </Card>
+      ) : series.times.length === 0 ? (
+        <Card>
+          <div style={{ fontSize: 13, color: "var(--ink2)" }}>
+            Nothing was recorded for this activity, so there is nothing to look at or repair.
+          </div>
+        </Card>
+      ) : target === null ? (
+        <Card>
+          <div style={{ fontSize: 13, color: "var(--ink2)" }}>
+            This activity recorded no {FIELD_LABELS[field]}, so there is nothing here to repair.
+            The other streams are still worth a look if you came from one of them.
+          </div>
+        </Card>
+      ) : (
+        <StackedStreamChart series={series} window={windows.window} onWindowChange={windows.set} />
+      )}
     </div>
   );
 }
@@ -197,12 +170,80 @@ export function StreamEditorScreen() {
 function BackToActivity({ activity }: { activity: Activity }) {
   return (
     <Link to={`/activities/${activity.id}`} style={BACK_LINK_STYLE}>
-      &larr; Back to {activity.name}
+      &larr; {sportLabel(activity.sport)} on {formatDate(activity.start_date, true)}
     </Link>
   );
 }
 
-/** A refusal, with the way back out. Used for every case where the editor has nothing to offer,
+/** Which stream a repair would write. All three panels stay on screen whichever you pick - the
+ * point of the editor is reading one against the others. */
+function FieldTabs({ activityId, field }: { activityId: string; field: EditorField }) {
+  return (
+    <div style={{ display: "flex", gap: 8 }}>
+      {EDITOR_PANEL_FIELDS.filter((candidate) => candidate !== "cadence").map((candidate) => (
+        <Link
+          key={candidate}
+          to={`/activities/${activityId}/edit/${candidate}`}
+          style={{
+            ...TAB_STYLE,
+            border: `1px solid ${candidate === field ? "var(--ember)" : "var(--line)"}`,
+            color: candidate === field ? "var(--ember)" : "var(--ink)",
+            background: candidate === field ? "var(--ember-soft)" : "var(--card)",
+          }}
+        >
+          {candidate === "heartrate" ? "Heart rate" : "Power"}
+        </Link>
+      ))}
+    </div>
+  );
+}
+
+function Toolbar({
+  label,
+  canReset,
+  onZoomOut,
+  onZoomIn,
+  onReset,
+}: {
+  label: string;
+  canReset: boolean;
+  onZoomOut: () => void;
+  onZoomIn: () => void;
+  onReset: () => void;
+}) {
+  return (
+    <Card style={{ padding: "10px 14px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" style={TOOLBAR_BUTTON_STYLE} onClick={onZoomOut} aria-label="Zoom out">
+          &minus;
+        </button>
+        <button type="button" style={TOOLBAR_BUTTON_STYLE} onClick={onZoomIn} aria-label="Zoom in">
+          +
+        </button>
+        <button
+          type="button"
+          style={{ ...TOOLBAR_BUTTON_STYLE, opacity: canReset ? 1 : 0.4, cursor: canReset ? "pointer" : "default" }}
+          onClick={onReset}
+          disabled={!canReset}
+        >
+          Reset zoom
+        </button>
+        <span
+          data-testid="window-readout"
+          style={{ fontFamily: MONO, fontSize: 12, color: "var(--ink2)" }}
+        >
+          {label}
+        </span>
+        <span style={{ fontSize: 12, color: "var(--ink3)", marginLeft: "auto" }}>
+          Scroll or pinch to zoom · drag across the chart to zoom to a span · drag the strip below
+          it to pan
+        </span>
+      </div>
+    </Card>
+  );
+}
+
+/** A refusal, with the way back out - used for every case where the editor has nothing to offer,
  * rather than rendering an empty editor that looks broken. */
 function Refusal({
   title,
@@ -215,7 +256,7 @@ function Refusal({
   body: string;
   backTo?: string;
   backLabel?: string;
-  children?: ReactNode;
+  children?: React.ReactNode;
 }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -226,18 +267,15 @@ function Refusal({
       )}
       <Card>
         <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>{title}</div>
-        <p style={{ fontSize: 13, color: "var(--ink2)", lineHeight: 1.5, margin: 0, maxWidth: 640 }}>
-          {body}
-        </p>
+        <p style={{ fontSize: 13, color: "var(--ink2)", lineHeight: 1.5, margin: 0, maxWidth: 640 }}>{body}</p>
         {children}
       </Card>
     </div>
   );
 }
 
-/** The legs of a multisport session, each one linking straight into the editor for the field the
- * URL asked for - the "point to each leg" of issue #671's plan. Fetched with the same
- * `["activity", id]` key the session page already fills for its own legs card. */
+/** The legs of a multisport session, each linking straight into the editor for the field the URL
+ * asked for - the "point to each leg" of issue #671's plan. */
 function LegEditorLinks({ activity, field }: { activity: Activity; field: EditorField }) {
   const legs = useQueries({
     queries: activity.child_activity_ids.map((legId) => ({
@@ -251,12 +289,19 @@ function LegEditorLinks({ activity, field }: { activity: Activity; field: Editor
       {activity.child_activity_ids.map((legId, i) => {
         const query = legs[i];
         const leg = query?.data;
+        const style: React.CSSProperties = {
+          display: "flex",
+          alignItems: "baseline",
+          gap: 12,
+          padding: "10px 0",
+          borderTop: i > 0 ? "1px solid var(--line)" : "none",
+        };
         if (!leg) {
           // A failed fetch is not a slow one. Leaving this on "Loading…" would drop the leg out of
           // the one list that points at it, so the error keeps a way through: the leg's own editor
           // refetches it and reports what it finds there.
           return (
-            <div key={legId} style={{ ...ROW_STYLE, borderTop: i > 0 ? "1px solid var(--line)" : "none", fontSize: 13, color: "var(--ink3)" }}>
+            <div key={legId} style={{ ...style, fontSize: 13, color: "var(--ink3)" }}>
               {query?.isPending ? (
                 "Loading…"
               ) : (
@@ -271,35 +316,12 @@ function LegEditorLinks({ activity, field }: { activity: Activity; field: Editor
           );
         }
         return (
-          <Link
-            key={legId}
-            to={`/activities/${legId}/edit/${field}`}
-            style={{
-              ...ROW_STYLE,
-              borderTop: i > 0 ? "1px solid var(--line)" : "none",
-              textDecoration: "none",
-              color: "var(--ink)",
-            }}
-          >
-            <span
-              style={{
-                fontSize: 11,
-                fontWeight: 600,
-                padding: "2px 8px",
-                borderRadius: 20,
-                background: sportColor(leg.sport),
-                color: "#fff",
-                width: 70,
-                textAlign: "center",
-              }}
-            >
-              {sportLabel(leg.sport)}
-            </span>
+          <Link key={legId} to={`/activities/${legId}/edit/${field}`} style={{ ...style, textDecoration: "none", color: "var(--ink)" }}>
             <span style={{ flex: 1, fontSize: 13, color: "var(--ink2)" }}>
-              {formatDuration(leg.moving_time)}
+              {sportLabel(leg.sport)} · {formatDuration(leg.moving_time)}
               {leg.distance_km > 0 ? ` · ${leg.distance_km.toFixed(1)} km` : ""}
             </span>
-            <span className="mono" style={{ fontSize: 13, color: "var(--ember)" }}>
+            <span style={{ fontSize: 13, color: "var(--ember)" }}>
               Edit {FIELD_LABELS[field]} &rarr;
             </span>
           </Link>
