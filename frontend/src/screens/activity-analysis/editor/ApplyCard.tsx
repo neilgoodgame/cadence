@@ -1,20 +1,20 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { proposeStreamRepair } from "../../../api/activities";
 import type { RepairMethod, StreamPatchSummary } from "../../../api/types";
 import { Card } from "../../../components/Card";
 import { ProposalPanel } from "../ProposalPanel";
 import { errorMessage, METHOD_LABELS } from "../repairModel";
-import { useStreamWrites } from "../streamWrites";
-import { REPAIR_TOTAL_LIMIT_S, totalSeconds } from "./regions";
+import { streamKeys, useStreamWrites } from "../streamWrites";
+import { totalSeconds } from "./regions";
 import type { EditorRegion } from "./regions";
 import { formatClock } from "./timeWindow";
 import { MONO } from "./chartTheme";
 import type { EditorField } from "./editorModel";
+import type { RepairPreview } from "./repairPreview";
 
 /** Issue #671 PR 4. The editor's repair half: what the marked stretches would be filled with
- * (a live proposal, re-fetched whenever the set settles), the Apply that writes exactly that,
- * and the patches already applied with their Undo.
+ * (the live proposal, fetched by useRepairPreview one level up so the chart can draw the same
+ * numbers as a dashed line), the Apply that writes exactly that, and the patches already
+ * applied with their Undo.
  *
  * The proposal is fetched for the whole set, not per region: the 3,600 s budget and the server's
  * segment rules are per-apply, so the review has to be per-apply too. Apply is gated on the
@@ -29,8 +29,9 @@ interface Props {
   athleteId?: string;
   field: EditorField;
   regions: EditorRegion[];
-  /** Region id -> applied segments it overlaps; a non-empty record blocks Apply. */
-  conflicts: Record<string, [number, number][]>;
+  /** The shared preview (useRepairPreview): method, the fetch for the current set, and whether
+   * that set can be applied at all. */
+  preview: RepairPreview;
   patches: StreamPatchSummary[];
   /** After a successful apply: the drawn regions have become a patch. */
   onApplied: () => void;
@@ -64,45 +65,25 @@ const APPLY_BUTTON: React.CSSProperties = {
   padding: "3px 14px",
 };
 
-export function ApplyCard({ activityId, athleteId, field, regions, conflicts, patches, onApplied }: Props) {
-  const [method, setMethod] = useState<RepairMethod>("auto");
+export function ApplyCard({ activityId, athleteId, field, regions, preview, patches, onApplied }: Props) {
+  // Only the write's own options live here; the preview state is the workspace's, so the chart
+  // line and this card can never describe different sets.
   const [excludeFromHr, setExcludeFromHr] = useState(false);
 
   const segments = regions.map((region): [number, number] => [region.startT, region.endT]);
-  const setKey = `${segments.map(([from, to]) => `${from}-${to}`).join(",")}|${method}`;
-
-  // Why a repair of the whole set cannot be applied (issue #671's "check limits up front");
-  // null means it can, subject to a fresh proposal.
-  const blocked =
-    Object.keys(conflicts).length > 0
-      ? "Undo the overlapping applied fix first."
-      : totalSeconds(regions) > REPAIR_TOTAL_LIMIT_S
-        ? `That is ${Math.round(totalSeconds(regions)).toLocaleString("en-US")} s of repair, over the ${REPAIR_TOTAL_LIMIT_S.toLocaleString("en-US")} s the server accepts in one apply.`
-        : null;
-
-  const proposalQuery = useQuery({
-    queryKey: ["stream-repair-proposal", activityId, field, setKey],
-    queryFn: () => proposeStreamRepair(activityId, { field: field as "heartrate" | "power", segments, method }),
-    // A set the server would refuse never becomes a request either; and Apply only unlocks on
-    // the proposal fetched for the regions on screen (the key carries both).
-    enabled: regions.length > 0 && blocked === null,
-  });
+  const { method, blocked } = preview;
+  const proposal = preview.data;
 
   const writes = useStreamWrites({
     activityId,
     athleteId,
-    // The editor's own chart data, the patch list its conflicts read from, and any open
-    // proposal - a write changes what all three would say.
-    invalidateKeys: () => [
-      ["stream-repair-proposal", activityId, field],
-      ["stream-patches", activityId, field],
-      ["activity-streams-editor", activityId],
-    ],
+    // One shared list for both writers (streamWrites): everything the stream feeds, in either
+    // view - the editor's own chart data and patch read included.
+    invalidateKeys: () => streamKeys(activityId, field),
   });
 
   const unit = field === "power" ? "W" : "bpm";
   const applied = patches.filter((patch) => patch.undone_at === null);
-  const proposal = proposalQuery.data;
 
   return (
     <Card>
@@ -115,7 +96,7 @@ export function ApplyCard({ activityId, athleteId, field, regions, conflicts, pa
               Fill{" "}
               <select
                 value={method}
-                onChange={(e) => setMethod(e.target.value as RepairMethod)}
+                onChange={(e) => preview.setMethod(e.target.value as RepairMethod)}
                 style={{ fontSize: 11, padding: "2px 4px", background: "var(--card)", color: "var(--ink)" }}
               >
                 {(Object.keys(METHOD_LABELS) as RepairMethod[])
@@ -140,10 +121,10 @@ export function ApplyCard({ activityId, athleteId, field, regions, conflicts, pa
             <div style={{ fontSize: 12, color: "var(--danger, #c0392b)", lineHeight: 1.45 }}>
               {blocked} The rest of the set stays on hold until this is resolved.
             </div>
-          ) : regions.length > 0 && proposalQuery.isFetching ? (
+          ) : regions.length > 0 && preview.pending ? (
             <div style={{ fontSize: 12, color: "var(--ink3)" }}>Working out what would replace these stretches…</div>
-          ) : proposalQuery.isError ? (
-            <div style={{ fontSize: 12, color: "var(--danger, #c0392b)" }}>{errorMessage(proposalQuery.error)}</div>
+          ) : preview.error != null ? (
+            <div style={{ fontSize: 12, color: "var(--danger, #c0392b)" }}>{errorMessage(preview.error)}</div>
           ) : (
             proposal && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>

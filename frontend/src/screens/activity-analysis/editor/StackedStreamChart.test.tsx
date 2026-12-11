@@ -503,6 +503,71 @@ describe("StackedStreamChart", () => {
     expect(bands[0].querySelector("rect")).toHaveAttribute("fill", "#8b7fd6");
   });
 
+  it("draws the proposed fill dashed over the panel it would replace", () => {
+    chartBox();
+
+    const { container } = renderWithProviders(
+      <StackedStreamChart
+        series={series()}
+        window={{ from: 0, to: 599 }}
+        onWindowChange={vi.fn()}
+        previewFill={[
+          { field: "heartrate", points: [[100, 150], [200, 160]] },
+          { field: "power", points: [[300, 205], [400, 212]] },
+        ]}
+      />,
+    );
+
+    const lines = container.querySelectorAll('[data-testid="preview-line"]');
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line).toHaveAttribute("stroke-dasharray", "4,3"); // a suggestion, not a fact
+    }
+
+    // Each line rides its own field's panel and scale: a heart-rate fill of 150-160 bpm draws
+    // inside the HR band (y 6-118), a power fill of 205-212 W inside the power band (130-214).
+    const ys = (d: string) =>
+      d
+        .split(/[ML]/)
+        .filter((pair) => pair !== "")
+        .map((pair) => Number(pair.split(",")[1]));
+    for (const y of ys(lines[0].getAttribute("d") ?? "")) {
+      expect(y).toBeGreaterThanOrEqual(6);
+      expect(y).toBeLessThanOrEqual(118);
+    }
+    for (const y of ys(lines[1].getAttribute("d") ?? "")) {
+      expect(y).toBeGreaterThanOrEqual(130);
+      expect(y).toBeLessThanOrEqual(214);
+    }
+  });
+
+  it("gives a too-high proposed fill room to read as too high", () => {
+    chartBox();
+
+    const { container } = renderWithProviders(
+      <StackedStreamChart
+        series={series()} // a flat 130 bpm everywhere
+        window={{ from: 0, to: 599 }}
+        onWindowChange={vi.fn()}
+        previewFill={[{ field: "heartrate", points: [[0, 130], [299, 190], [599, 130]] }]}
+      />,
+    );
+
+    // The preview exists to warn about exactly this: a fill 60 bpm above the trace. Kept to the
+    // data's domain it would draw above the panel's top and clip away, warning about nothing;
+    // the preview widens the domain, so the whole hump lands inside the panel.
+    const line = container.querySelector('[data-testid="preview-line"]');
+    const ys = (line?.getAttribute("d") ?? "")
+      .split(/[ML]/)
+      .filter((pair) => pair !== "")
+      .map((pair) => Number(pair.split(",")[1]));
+    expect(ys).toHaveLength(3);
+    for (const y of ys) {
+      expect(y).toBeGreaterThanOrEqual(6);
+      expect(y).toBeLessThanOrEqual(118);
+    }
+  });
+
   it("draws a conflicted region in the warning colour", () => {
     chartBox();
 

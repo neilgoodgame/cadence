@@ -283,10 +283,12 @@ describe("StreamEditorScreen", () => {
     fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
 
     // The preview arrives for the drawn set: the editor asked for a repair proposal over exactly
-    // the region on screen, and what it got back is on screen, still labelled a nothing-yet.
+    // the region on screen, and what it got back is on screen twice - as the stats card and as
+    // the dashed line across the heart-rate panel, which is how a bad fill gets caught.
     const preview = await screen.findByTestId("repair-preview");
     expect(preview).toHaveTextContent("Proposed: straight line");
     expect(preview).toHaveTextContent("Nothing has been changed yet.");
+    expect(screen.getAllByTestId("preview-line")).toHaveLength(1);
     expect(proposeStreamRepair).toHaveBeenCalledWith("act_1", {
       field: "heartrate",
       segments: [[931, 949]],
@@ -308,10 +310,12 @@ describe("StreamEditorScreen", () => {
     );
 
     // Applying consumes the marks: 931-949 stops being a drawn region and becomes a patch with
-    // its own Undo.
+    // its own Undo. The preview goes with it - no stale dashed line over seconds that are now
+    // fact - while the grey applied-band takes over (the chart test covers that one).
     const applied = await screen.findByTestId("applied-row");
     expect(applied).toHaveTextContent(/15:31.15:49/);
     expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(screen.queryAllByTestId("preview-line")).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
     expect(confirm).toHaveBeenCalledWith("Undo this repair? The original readings come back.");

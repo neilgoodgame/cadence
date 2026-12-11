@@ -7,6 +7,7 @@ import type { Sport } from "../../../api/types";
 import { cadenceStyle, valueRange, windowDomain } from "./seriesMath";
 import type { EditorSeries } from "./seriesMath";
 import type { EditorRegion } from "./regions";
+import type { PreviewLine } from "./repairPreview";
 
 /**
  * The editor's chart: heart rate, power and cadence stacked on one time axis, showing whatever
@@ -137,6 +138,7 @@ function buildPanel(
   columns: number,
   cadenceScale: number,
   guideScale: number,
+  preview?: PreviewLine[],
 ): PanelModel {
   const drawnRaw = sampleColumns(series.times, series[spec.key], window, columns);
   // The cadence panel draws in the unit its axis label names: rpm stays raw crank revolutions -
@@ -153,7 +155,22 @@ function buildPanel(
   // anywhere: power is read from zero, and padding below a 0 floor ran the axis to -25 W. An
   // empty window gives 0-1, which keeps the axis honest while the "no readings" label says the
   // rest.
-  const [low, high] = windowDomain(spec.key, series, window, cadenceScale, guideScale, columns) ?? [0, 1];
+  const [dataLow, dataHigh] = windowDomain(spec.key, series, window, cadenceScale, guideScale, columns) ?? [0, 1];
+  // A proposed fill gets to widen that domain: the dashed preview exists precisely so an Auto
+  // fill that is too high reads as too high, and a line clipped at the panel's top would hide
+  // the one thing it is there to show. What is only reviewed (never written) still gets room
+  // to be read against the real trace.
+  let low = dataLow;
+  let high = dataHigh;
+  for (const line of preview ?? []) {
+    for (const [, value] of line.points) {
+      if (value < low) low = value;
+      if (value > high) high = value;
+    }
+  }
+  if (high <= low) {
+    high = low + 1;
+  }
   const span = high - low;
   const top = high + span * 0.08;
   const bottom = spec.key === "power" ? low : low - span * 0.08;
@@ -188,6 +205,10 @@ interface Props {
   /** Region ids whose stretch overlaps an applied patch, drawn in the danger red: the editor
    * says "can't repair here" on the chart, not after the write. */
   conflictedRegionIds?: ReadonlySet<string>;
+  /** The proposed fill for the set under review (PR 4): one dashed line per stretch, on the
+   * panel of the field being repaired, drawn on top of that panel's real trace. A repair is
+   * only reviewable if you can see the line, not just its stats. */
+  previewFill?: PreviewLine[];
   onAddRegion?: (fromT: number, toT: number) => void;
   onResizeRegion?: (id: string, edge: "start" | "end", time: number) => void;
 }
@@ -201,6 +222,7 @@ export function StackedStreamChart({
   regions = [],
   appliedRanges = [],
   conflictedRegionIds,
+  previewFill = [],
   onAddRegion,
   onResizeRegion,
 }: Props) {
@@ -223,8 +245,21 @@ export function StackedStreamChart({
   const duration = Math.max(series.duration, 1);
 
   const panels = useMemo(
-    () => PANELS.map((spec) => buildPanel(spec, series, window, columns, cadenceScale, cadenceDisplay.factor)),
-    [series, window, columns, cadenceScale, cadenceDisplay],
+    () =>
+      PANELS.map((spec) =>
+        buildPanel(
+          spec,
+          series,
+          window,
+          columns,
+          cadenceScale,
+          cadenceDisplay.factor,
+          previewFill.some((line) => line.field === spec.key)
+            ? previewFill.filter((line) => line.field === spec.key)
+            : undefined,
+        ),
+      ),
+    [series, window, columns, cadenceScale, cadenceDisplay, previewFill],
   );
 
   const windowXOf = useCallback(
@@ -703,6 +738,24 @@ export function StackedStreamChart({
                 />
               )}
               <path d={panel.path} fill="none" stroke={panel.spec.color} strokeWidth={1.6} />
+
+              {/* The proposed fill, dashed over the trace it would replace - same reason the
+                  resize handle previews as a line instead of moving the region: what has not
+                  been written is drawn as a suggestion, not as fact. */}
+              {previewFill
+                .filter((line) => line.field === panel.spec.key)
+                .map((line, i) => (
+                  <path
+                    key={i}
+                    data-testid="preview-line"
+                    d={linePath(line.points, windowXOf, panel.yOf)}
+                    fill="none"
+                    stroke="var(--ember)"
+                    strokeWidth={1.5}
+                    strokeDasharray="4,3"
+                    style={{ pointerEvents: "none" }}
+                  />
+                ))}
             </g>
           </g>
         ))}

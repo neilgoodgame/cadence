@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { cleanStream, unpatchStream } from "../../api/activities";
 import type { CleanStreamParams } from "../../api/activities";
-import type { QueuedThresholdRebuild } from "../../api/types";
+import type { QueuedThresholdRebuild, StreamComparisonField } from "../../api/types";
 import { followQueuedRebuild } from "./watchThresholdRebuild";
 
 /** Issue #671 PR 4. The two stream writes the editor and the flags card share, kept in one
@@ -14,6 +14,32 @@ import { followQueuedRebuild } from "./watchThresholdRebuild";
  * Per-call UI resets (closing a proposal panel) stay with the caller via React Query's
  * call-level callbacks, so the shared hook owns only the fetch, the refresh, and the rebuild
  * watch. */
+
+/** Every cache the stream's data feeds, in either view: the activity's own stats and main
+ * chart, its power curve and sections and best efforts (all computed from the stream), the flag
+ * detection and the comparison that read it, the patch list, any open repair preview (its
+ * stats go stale the moment the data moves), and both chart fetches - the page's and the
+ * editor's high-resolution one.
+ *
+ * One function, used by both writers. The editor originally refreshed only its own three keys,
+ * so repairing a spike there left Best Efforts and the activity page showing figures from the
+ * spiky data, and a re-run of the detection re-seeded regions over the seconds just repaired -
+ * the exact half-the-app-refreshes drift this module exists to prevent. Prefix keys, so each
+ * entry matches however deep its own key goes. */
+export function streamKeys(activityId: string, field: StreamComparisonField): QueryKey[] {
+  return [
+    ["stream-comparison", activityId, field],
+    ["stream-flags", activityId, field],
+    ["stream-repair-proposal", activityId],
+    ["stream-patches", activityId],
+    ["activity", activityId],
+    ["activity-streams-chart", activityId],
+    ["activity-streams-editor", activityId],
+    ["activity-curve"],
+    ["activity-sections"],
+    ["best-efforts"],
+  ];
+}
 
 /** Refresh every view derived from the stream, then start following the rebuild the write
  * queued, if it queued one. Exposed for the one write that has its own shape (patch-from-

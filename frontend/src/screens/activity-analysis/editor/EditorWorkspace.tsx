@@ -9,6 +9,7 @@ import { RegionPanel } from "./RegionPanel";
 import { StackedStreamChart } from "./StackedStreamChart";
 import { MONO, REGION_DETECTED_COLOR, REGION_MANUAL_COLOR } from "./chartTheme";
 import { activePatchSegments, emptyRegionState, patchConflicts, regionsReducer } from "./regions";
+import { previewLines, useRepairPreview } from "./repairPreview";
 import { formatWindow, isFullWindow } from "./timeWindow";
 import type { TimeWindowControls } from "./useTimeWindow";
 import type { EditorSeries } from "./seriesMath";
@@ -163,6 +164,11 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
   );
   const conflicts = useMemo(() => patchConflicts(regions, patchSegments), [regions, patchSegments]);
 
+  // The repair preview, fetched once for the set: the card reviews its stats and the chart
+  // draws its line, from the same query keyed by the same set (PR 4).
+  const preview = useRepairPreview(activityId, field, regions, conflicts);
+  const previewFill = useMemo(() => previewLines(preview.data), [preview.data]);
+
   return (
     <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
       <div style={{ flex: "2 1 520px", minWidth: 300, display: "flex", flexDirection: "column", gap: 16 }}>
@@ -185,6 +191,7 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
           regions={regions}
           appliedRanges={patchSegments}
           conflictedRegionIds={new Set(Object.keys(conflicts))}
+          previewFill={previewFill}
           onAddRegion={(fromT, toT) => dispatchRegion({ type: "add", startT: fromT, endT: toT, duration: series.duration })}
           onResizeRegion={(id, edge, time) => dispatchRegion({ type: "resize", id, edge, time, duration: series.duration })}
         />
@@ -202,7 +209,7 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
           athleteId={athleteId}
           field={field}
           regions={regions}
-          conflicts={conflicts}
+          preview={preview}
           patches={patchesQuery.data?.data ?? []}
           onApplied={() => dispatchRegion({ type: "clear" })}
         />

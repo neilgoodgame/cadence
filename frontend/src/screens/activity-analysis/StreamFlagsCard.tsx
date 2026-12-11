@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { QueryKey } from "@tanstack/react-query";
 import { listStreamPatches, patchStream, proposeStreamRepair } from "../../api/activities";
 import {
   type RepairMethod,
@@ -13,7 +12,7 @@ import { FlagControls, ModelSummary } from "./FlagControls";
 import { errorMessage, METHOD_LABELS } from "./repairModel";
 import { ProposalPanel } from "./ProposalPanel";
 import { kindLabel, useFlagControls } from "./flagControlsModel";
-import { markStreamsChanged, useStreamWrites } from "./streamWrites";
+import { markStreamsChanged, streamKeys, useStreamWrites } from "./streamWrites";
 
 const SMALL_BUTTON: React.CSSProperties = {
   border: "1px solid var(--line)",
@@ -202,25 +201,10 @@ export function StreamFlagsCard({
     onProposalChange?.(proposingRow ? (proposalSegments ?? []) : []);
   }, [proposingRow, proposalSegments, onProposalChange]);
 
-  // Everything derived from the stream: the chart, the activity's own stats, its duration
-  // curves and sections, and the athlete's best efforts. One list, so all three writes below
-  // refresh the same set - and the editor's own list can be checked against it.
-  const streamKeys = (): QueryKey[] => [
-    ["stream-comparison", activityId, field],
-    ["stream-flags", activityId, field],
-    ["stream-patches", activityId],
-    ["activity", activityId],
-    ["activity-streams-chart", activityId],
-    ["activity-curve", activityId],
-    ["activity-sections", activityId],
-    ["best-efforts"],
-  ];
-
-  // The shared repair pair (streamWrites): apply writes exactly the proposal on screen - the
-  // stats the athlete reviewed are sent so a stale one refuses (409) before writing anything;
-  // undo names the patch. Both end with the same refresh + rebuild watch the card used to do
-  // inline.
-  const writes = useStreamWrites({ activityId, athleteId, invalidateKeys: streamKeys });
+  // Everything derived from the stream, from one shared list (streamWrites): a write here must
+  // refresh the same views the editor's would, including the editor's own chart data, or the
+  // two views drift into showing different numbers for one stream.
+  const writes = useStreamWrites({ activityId, athleteId, invalidateKeys: () => streamKeys(activityId, field) });
 
   const patchMutation = useMutation({
     mutationFn: (row: Row) =>
@@ -233,7 +217,7 @@ export function StreamFlagsCard({
     onSuccess: (patched) => {
       setPreviewingKey(null);
       setProposing(null);
-      markStreamsChanged(queryClient, athleteId, patched, streamKeys());
+      markStreamsChanged(queryClient, athleteId, patched, streamKeys(activityId, field));
     },
   });
 
