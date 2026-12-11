@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 import { renderWithProviders } from "../../../test/renderWithProviders";
 import { StreamEditorScreen } from "./StreamEditorScreen";
-import { getActivity, getStreams } from "../../../api/activities";
-import type { Activity, StreamsResponse } from "../../../api/types";
+import { detectStreamFlags, getActivity, getStreams, listStreamPatches } from "../../../api/activities";
+import type { Activity, StreamFlags, StreamPatchSummary, StreamsResponse } from "../../../api/types";
 
 vi.mock("../../../api/activities");
 
@@ -37,8 +37,41 @@ function renderEditor(route: string) {
   return renderWithProviders(<StreamEditorScreen />, { route, path: ROUTE_PATH });
 }
 
+function flags(segments: StreamFlags["segments"]): StreamFlags {
+  return {
+    field: "heartrate",
+    kind: "all",
+    segments,
+    params: {},
+    model: null,
+    skipped: [],
+  } as unknown as StreamFlags;
+}
+
+function patch(segments: [number, number][]): StreamPatchSummary {
+  return {
+    id: "pat_1",
+    field: "heartrate",
+    mode: "interpolate",
+    detected_kind: null,
+    exclude_from_hr_metrics: false,
+    segments,
+    created_at: "2026-12-01T10:00:00Z",
+    undone_at: null,
+  };
+}
+
+/** A full 69-minute ride for the editor under the pointer. */
+function ride() {
+  vi.mocked(getActivity).mockResolvedValue(activity({ sport: "run" }));
+  vi.mocked(getStreams).mockResolvedValue(streams(4165));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  // The editor always asks what has already been patched, to warn about overlaps. Tests that
+  // care override this.
+  vi.mocked(listStreamPatches).mockResolvedValue({ data: [] });
 });
 
 describe("StreamEditorScreen", () => {
@@ -77,6 +110,143 @@ describe("StreamEditorScreen", () => {
     expect(label.textContent).not.toBe("Window 0:00-69:24");
     expect(label.textContent).toMatch(/^Window \d+:\d\d-\d+:\d\d$/);
     rect.mockRestore();
+  });
+
+  it("adds a region by dragging in Add region mode, and lists it for editing", async () => {
+    const svgBox = { left: 0, top: 0, width: 960, height: 486, bottom: 0, right: 960, x: 0, y: 0, toJSON: () => ({}) };
+    const rect = vi.spyOn(SVGElement.prototype, "getBoundingClientRect").mockReturnValue(svgBox as DOMRect);
+    ride();
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    // The same drag that zoomed in the previous test, now in the other mode.
+    fireEvent.click(screen.getByRole("button", { name: "Add region" }));
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerDown(chart, { clientX: 200, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 400, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 400, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(await screen.findByTestId("region-row")).toBeInTheDocument();
+    expect(screen.getByText(/added by hand/)).toBeInTheDocument();
+    expect(screen.getByTestId("window-readout").textContent).toBe("Window 0:00-69:24");
+    rect.mockRestore();
+  });
+
+  it("seeds the region list from Detect and keeps hand-drawn edits out of its reach", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([
+        { start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+        { start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+      ]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    expect(await screen.findByText("2 stretches found")).toBeInTheDocument();
+    // Both seeded stretches in the panel; and the editor asked for the merged "all" checks for
+    // the field in the URL, with no reference.
+    expect(await screen.findAllByTestId("region-row")).toHaveLength(2);
+    expect(detectStreamFlags).toHaveBeenCalledWith("act_1", "heartrate", "all", undefined);
+    expect(screen.getAllByText("detected")).toHaveLength(2);
+  });
+
+  it("warns where a region overlaps an applied patch instead of letting it reach a 409", async () => {
+    ride();
+    vi.mocked(listStreamPatches).mockResolvedValue({ data: [patch([[100, 200]])] });
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 150, end_t: 260, reference_confirmed: true, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    expect(await screen.findByTestId("region-row")).toBeInTheDocument();
+    expect(await screen.findByText(/Overlaps an applied fix \(1:40–3:20\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Undo that fix first/)).toBeInTheDocument();
+  });
+
+  it("flags regions that run over the 3,600 s per-apply budget", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([
+        { start_t: 0, end_t: 2000, reference_confirmed: true, kinds: ["spike"], multiplier: null },
+        { start_t: 2500, end_t: 4500, reference_confirmed: true, kinds: ["spike"], multiplier: null },
+      ]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    // 3,666 s of regions, both end seconds counted (2,001 + 1,665; the 4,500 s end is clamped
+    // to the 4,164 s recording). That is exactly what the server sums against its 3,600 s cap
+    // - spans instead would under-count by a second per region. Over budget either way, so the
+    // count says so before any Apply exists to be refused.
+    expect(await screen.findByTestId("regions-total")).toHaveTextContent("3,666 s of 3,600 s per apply");
+    expect(screen.getByText(/will be refused/)).toBeInTheDocument();
+  });
+
+  it("keeps a region intact while its End box is being typed in, and applies the box on blur", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const end = await screen.findByLabelText("End for region 15:49");
+    // Someone typing 960 into 950 passes through 9, which is before the region's own start.
+    // While the box committed on every keystroke, the region died at the "9" and the rest of
+    // the typing was spent on a region that no longer existed.
+    fireEvent.change(end, { target: { value: "9" } });
+    expect(screen.getByTestId("region-row")).toBeInTheDocument();
+    expect(screen.getByText("19 s")).toBeInTheDocument();
+
+    fireEvent.change(end, { target: { value: "960" } });
+    fireEvent.blur(end);
+
+    // 931-960 now: the whole number that was typed, applied once, on blur.
+    expect(await screen.findByText("30 s")).toBeInTheDocument();
+    expect(screen.queryByText("19 s")).not.toBeInTheDocument();
+  });
+
+  it("keeps focus in the End box when a valid Start value commits on blur", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    await screen.findByTestId("region-row");
+    const start = screen.getByLabelText("Start for region 15:31");
+    const end = screen.getByLabelText("End for region 15:49");
+    // Tab means Start blurs *as* End takes focus. Committing Start then rebuilt every box in
+    // the row (a revision bump plus a row key that counted the seconds), which threw away the
+    // End box mid-Tab and dropped focus to the page - so typing a start and an end in one go
+    // took two clicks. A valid commit must leave a box it did not change alone.
+    end.focus();
+    fireEvent.change(start, { target: { value: "900" } });
+    fireEvent.blur(start);
+
+    expect(screen.getByLabelText("End for region 15:49")).toBe(end); // same box, not a rebuild
+    expect(document.activeElement).toBe(end);
+    // And the edit landed: 900-949.
+    expect(await screen.findByText("50 s")).toBeInTheDocument();
   });
 
   it("refuses a multisport session and points at each leg instead", async () => {

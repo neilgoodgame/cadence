@@ -6,11 +6,9 @@ import type { Activity } from "../../../api/types";
 import { Card } from "../../../components/Card";
 import { formatDate, formatDuration } from "../../../lib/format";
 import { sportLabel } from "../../../lib/sportColors";
-import { MONO } from "./chartTheme";
 import { EDITOR_PANEL_FIELDS, EDITOR_STREAM_FIELDS, editorBlocker, parseEditorField, type EditorField } from "./editorModel";
-import { StackedStreamChart } from "./StackedStreamChart";
+import { EditorWorkspace } from "./EditorWorkspace";
 import { buildSeries, valueRange } from "./seriesMath";
-import { formatWindow, isFullWindow } from "./timeWindow";
 import { useTimeWindow } from "./useTimeWindow";
 
 /** Written as an athlete would say it - "Edit heart rate", the same words the chart's own tabs use -
@@ -18,17 +16,6 @@ import { useTimeWindow } from "./useTimeWindow";
 const FIELD_LABELS: Record<EditorField, string> = { heartrate: "heart rate", power: "power" };
 
 const BACK_LINK_STYLE: React.CSSProperties = { fontSize: 13, color: "var(--ink3)" };
-
-const TOOLBAR_BUTTON_STYLE: React.CSSProperties = {
-  border: "1px solid var(--line)",
-  borderRadius: 8,
-  padding: "7px 12px",
-  fontSize: 13,
-  fontWeight: 600,
-  background: "transparent",
-  color: "var(--ink)",
-  cursor: "pointer",
-};
 
 const TAB_STYLE: React.CSSProperties = {
   borderRadius: 9,
@@ -40,9 +27,10 @@ const TAB_STYLE: React.CSSProperties = {
 
 /** Issue #671. The stream editor's route, reached from the main chart's "Edit data" button.
  *
- * PR 1 was the route and the plumbing; this adds the chart, the zoom window and the crosshair. It
- * is still not an editor: detecting, marking and repairing stretches are the next steps, and the
- * side column they live in with them. */
+ * PR 1 was the route and the plumbing, PR 2 the chart, zoom window and crosshair. This (PR 3)
+ * makes it an editor: the Zoom | Add region toolbar, the region layer on the chart, and the
+ * side column - shared detection controls and the region list with its up-front limit checks -
+ * all living in EditorWorkspace, keyed per field. Applying and undoing the repairs is PR 4. */
 export function StreamEditorScreen() {
   const { id, field: rawField } = useParams<{ id: string; field: string }>();
   const field = parseEditorField(rawField);
@@ -133,14 +121,6 @@ export function StreamEditorScreen() {
         </div>
       </div>
 
-      <Toolbar
-        label={`Window ${formatWindow(windows.window)}`}
-        canReset={!isFullWindow(windows.window, series.duration)}
-        onZoomOut={() => windows.zoom(2)}
-        onZoomIn={() => windows.zoom(0.5)}
-        onReset={windows.reset}
-      />
-
       {streamsQuery.isError ? (
         <Card>
           <div style={{ fontSize: 13, color: "var(--ink2)" }}>
@@ -161,7 +141,16 @@ export function StreamEditorScreen() {
           </div>
         </Card>
       ) : (
-        <StackedStreamChart series={series} window={windows.window} onWindowChange={windows.set} sport={activity.sport} />
+        /* Keyed by field so switching tabs resets the session (mode, regions, detection state)
+           rather than carrying a cadence-lock filter into the power editor. */
+        <EditorWorkspace
+          key={`${activity.id}:${field}`}
+          activityId={activity.id}
+          field={field}
+          sport={activity.sport}
+          series={series}
+          windows={windows}
+        />
       )}
     </div>
   );
@@ -195,51 +184,6 @@ function FieldTabs({ activityId, field }: { activityId: string; field: EditorFie
         </Link>
       ))}
     </div>
-  );
-}
-
-function Toolbar({
-  label,
-  canReset,
-  onZoomOut,
-  onZoomIn,
-  onReset,
-}: {
-  label: string;
-  canReset: boolean;
-  onZoomOut: () => void;
-  onZoomIn: () => void;
-  onReset: () => void;
-}) {
-  return (
-    <Card style={{ padding: "10px 14px" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <button type="button" style={TOOLBAR_BUTTON_STYLE} onClick={onZoomOut} aria-label="Zoom out">
-          &minus;
-        </button>
-        <button type="button" style={TOOLBAR_BUTTON_STYLE} onClick={onZoomIn} aria-label="Zoom in">
-          +
-        </button>
-        <button
-          type="button"
-          style={{ ...TOOLBAR_BUTTON_STYLE, opacity: canReset ? 1 : 0.4, cursor: canReset ? "pointer" : "default" }}
-          onClick={onReset}
-          disabled={!canReset}
-        >
-          Reset zoom
-        </button>
-        <span
-          data-testid="window-readout"
-          style={{ fontFamily: MONO, fontSize: 12, color: "var(--ink2)" }}
-        >
-          {label}
-        </span>
-        <span style={{ fontSize: 12, color: "var(--ink3)", marginLeft: "auto" }}>
-          Scroll or pinch to zoom · drag across the chart to zoom to a span · drag the strip below
-          it to pan
-        </span>
-      </div>
-    </Card>
   );
 }
 
