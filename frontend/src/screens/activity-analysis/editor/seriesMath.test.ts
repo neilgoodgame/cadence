@@ -56,12 +56,15 @@ describe("cadence units", () => {
     expect(cadenceStyle(undefined, [])).toEqual({ unit: "rpm", factor: 2 });
   });
 
-  it("takes the unit from the sport when the sport says", () => {
-    // A run's strides are strides at any number: 80-85 strides/min off this watch, 160-ish off
-    // that one. The median heuristic called both a bike half the time; the sport says run.
-    expect(cadenceStyle("run", [84])).toEqual({ unit: "spm", factor: 1 });
-    expect(cadenceStyle("walk", [95])).toEqual({ unit: "spm", factor: 1 });
-    // And 162 on a bike is a device mislabelling, not evidence: no one turns a crank at 162.
+  it("takes the unit from the sport and the factor from the readings", () => {
+    // Your watch records a run per leg, at 80-85: strides, so the editor doubles to 168 steps.
+    // CadenceLockDetector does the same doubling on the backend for the same reason.
+    expect(cadenceStyle("run", [84])).toEqual({ unit: "spm", factor: 2 });
+    // A watch that already prints steps must not be doubled again: the sport says run, the
+    // numbers say steps-per-minute.
+    expect(cadenceStyle("run", [162])).toEqual({ unit: "spm", factor: 1 });
+    expect(cadenceStyle("walk", [95])).toEqual({ unit: "spm", factor: 2 });
+    // A bike's crank is never steps, whatever the number says.
     expect(cadenceStyle("bike", [162])).toEqual({ unit: "rpm", factor: 2 });
   });
 });
@@ -100,8 +103,14 @@ describe("windowDomain", () => {
   });
 
   it("reads power from zero and cadence off its own readings", () => {
-    expect(windowDomain("power", ride, { from: 0, to: 1 }, 2, 900)).toEqual([0, 380]);
-    expect(windowDomain("cadence", ride, { from: 0, to: 1 }, 2, 900)).toEqual([80, 95]);
+    expect(windowDomain("power", ride, { from: 0, to: 1 }, 1, 900)).toEqual([0, 380]);
+    expect(windowDomain("cadence", ride, { from: 0, to: 1 }, 1, 900)).toEqual([80, 95]);
+  });
+
+  it("scales a per-leg cadence panel by the factor, so panel and guide line agree", () => {
+    // The guide on the HR panel is drawn at 2 x cadence; the cadence panel shows the same
+    // quantity, so its axis doubles with it or the two charts pretend at different scales.
+    expect(windowDomain("cadence", ride, { from: 0, to: 1 }, 2, 900)).toEqual([160, 190]);
   });
 
   it("says there is nothing to draw for a panel with no readings", () => {

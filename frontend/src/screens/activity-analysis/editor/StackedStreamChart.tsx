@@ -115,14 +115,21 @@ function buildPanel(
   series: EditorSeries,
   window: TimeWindow,
   columns: number,
-  guideFactor: number,
+  cadenceScale: number,
 ): PanelModel {
-  const drawn = sampleColumns(series.times, series[spec.key], window, columns);
+  const drawnRaw = sampleColumns(series.times, series[spec.key], window, columns);
+  // The cadence panel draws the same scaled unit as its guide line on the HR panel: a 2 x guide
+  // over a 1 x panel trace is two charts pretending to be comparable. Only that panel scales;
+  // the others' readings are already in their own unit.
+  const drawn =
+    spec.key === "cadence" && cadenceScale !== 1
+      ? drawnRaw.map(([time, value]) => [time, value === null ? null : value * cadenceScale] as [number, number | null])
+      : drawnRaw;
   // The domain is the window's own, from the same points the polyline draws, so a short spike
   // fills the panel at any zoom. The 8% padding goes above only where the data can sit anywhere:
   // power is read from zero, and padding below a 0 floor ran the axis to -25 W. An empty window
   // gives 0-1, which keeps the axis honest while the "no readings" label says the rest.
-  const [low, high] = windowDomain(spec.key, series, window, guideFactor, columns) ?? [0, 1];
+  const [low, high] = windowDomain(spec.key, series, window, cadenceScale, columns) ?? [0, 1];
   const span = high - low;
   const top = high + span * 0.08;
   const bottom = spec.key === "power" ? low : low - span * 0.08;
@@ -155,6 +162,9 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
   const [selection, setSelection] = useState<{ from: number; to: number } | null>(null);
 
   const cadenceDisplay = useMemo(() => cadenceStyle(sport, series.cadence), [sport, series.cadence]);
+  // rpm numbers are raw crank revolutions; spm numbers are the doubled figure the guide line
+  // draws, so the readout, the panel trace and the guide all name the same quantity.
+  const readoutScale = cadenceDisplay.unit === "rpm" ? 1 : cadenceDisplay.factor;
   const columns = Math.max(40, Math.round(PLOT_WIDTH));
   const duration = Math.max(series.duration, 1);
 
@@ -411,7 +421,7 @@ export function StackedStreamChart({ series, window, onWindowChange, sport }: Pr
             {readout.power !== null && <span style={{ color: POWER_COLOR }}>Power {readout.power} W</span>}
             {readout.cadence !== null && (
               <span style={{ color: CADENCE_COLOR }}>
-                Cadence {Math.round(readout.cadence)} {cadenceDisplay.unit}
+                Cadence {Math.round(readout.cadence * readoutScale)} {cadenceDisplay.unit}
               </span>
             )}
           </>

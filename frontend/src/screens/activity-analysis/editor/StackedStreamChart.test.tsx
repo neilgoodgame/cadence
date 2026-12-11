@@ -70,10 +70,10 @@ describe("StackedStreamChart", () => {
     expect(screen.getByText("CADENCE").nextElementSibling?.textContent).toBe("spm");
   });
 
-  it("reads a run's cadence as strides because it is a run, at any number", () => {
+  it("doubles a run's per-leg cadence to steps, as the backend and Garmin Connect do", () => {
     chartBox();
-    // The browser check's bug: this watch records runs at 80-85 strides/min, and the old
-    // reading-size heuristic filed every one of them as a bike.
+    // The browser check's watch records runs at 80-85 strides per leg: the true step rate is
+    // 168-170, and the guide line must sit there, not at 85 under a 170 heart rate.
     const running = series(600);
 
     renderWithProviders(
@@ -83,9 +83,27 @@ describe("StackedStreamChart", () => {
     const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
     fireEvent.pointerMove(chart, { clientX: 480, clientY: 100, pointerId: 1, pointerType: "mouse" });
 
-    expect(screen.getByTestId("crosshair-readout").textContent).toContain("Cadence 84 spm");
+    // Garmin Connect would print 168 spm for this trace; the readout must not say "84 spm".
+    expect(screen.getByTestId("crosshair-readout").textContent).toContain("Cadence 168 spm");
     expect(screen.getByText("CADENCE").nextElementSibling?.textContent).toBe("spm");
-    // The guide sits at stride rate, not twice it, because the trace already is stride rate.
+    expect(screen.getByText("···· 2 × cadence")).toBeInTheDocument();
+  });
+
+  it("leaves a run's step-rate cadence undoubled", () => {
+    chartBox();
+    const running = series(600);
+    running.cadence = running.times.map(() => 162);
+
+    renderWithProviders(
+      <StackedStreamChart series={running} window={{ from: 0, to: 599 }} onWindowChange={vi.fn()} sport="run" />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerMove(chart, { clientX: 480, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    // Same sport, different device: this watch already reports steps, and doubling it would
+    // put the guide off the chart.
+    expect(screen.getByTestId("crosshair-readout").textContent).toContain("Cadence 162 spm");
     expect(screen.getByText("···· cadence")).toBeInTheDocument();
   });
 

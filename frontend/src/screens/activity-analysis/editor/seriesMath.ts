@@ -38,34 +38,43 @@ export function buildSeries(data: StreamsResponse | undefined): EditorSeries {
   return { times, heartrate, power, cadence, duration: length > 0 ? (times[length - 1] ?? 0) : 0 };
 }
 
-/** Above this a cadence number is steps or strides a minute rather than crank revolutions, for a
- * device whose unit we don't know: nobody turns 130 rpm, while a watch reports a run at about 160
- * steps a minute. Only a fallback - see cadenceStyle. */
+/** Under this a cadence number is a per-leg count - strides or crank revolutions - and heart
+ * rate tracks the doubled figure: nobody turns 130 rpm, and a Garmin watch records a run at
+ * about 80-85 strides per leg per minute, which the backend's CadenceLockDetector also doubles.
+ * Above it the device already reports steps a minute. */
 const SPM_FLOOR = 120;
 
-/** How the cadence series should be read, printed and drawn against heart rate.
+/** Whether this device's readings are per leg (< the floor, so double them to compare against
+ * heart rate) or already steps a minute. The median, not the maximum: one wild reading should
+ * not decide which unit the whole activity is in. */
+function stepFactor(cadence: (number | null)[]): 1 | 2 {
+  const values = cadence.filter((value): value is number => typeof value === "number").sort((a, b) => a - b);
+  if (values.length === 0) {
+    return 2;
+  }
+  return (values[Math.floor(values.length / 2)] ?? 0) > SPM_FLOOR ? 1 : 2;
+}
+
+/** How the cadence series should be read, printed and drawn against heart rate. Two separate
+ * questions with two separate evidence sources:
  *
- * The unit and the ×2 guide factor come from the activity's sport first. Deciding them from the
- * numbers alone got this wrong on watches that record a run at 80-85 strides/min: below the
- * threshold, "not a crank rate" and treated as a bike, so every run on such a watch was labelled
- * rpm. A run's strides sit at 80 or at 160 depending only on who made the watch - the sport says
- * which, the numbers cannot.
+ * The *unit* comes from the sport: a bike's crank, a run's strides. There is no number that
+ * distinguishes a bike cadence from a run cadence by size alone - 84 could be either.
  *
- * Where the sport says nothing (a hand-typed activity, row, or anything else without a stated
- * cadence convention), the median of the readings decides, as it used to. The guide factor is the
- * multiple that turns a cadence reading into the figure heart rate tracks: a bike's 80 rpm becomes
- * 160 strides a minute; a watch already reporting strides needs nothing done to it. */
+ * The *factor* - whether the printed number and the HR-panel guide line double the readings -
+ * comes from the readings, because that is a fact about the device: a watch recording a run at
+ * 80-85 records strides per leg (168 actual steps), and one recording 160+ already prints
+ * steps. Sport alone gets either watch wrong for every run of that kind, which is what the
+ * first cut of this function did. Where the sport says nothing about the unit, the median
+ * decides both, as before. */
 export function cadenceStyle(sport: Sport | undefined, cadence: (number | null)[]): { unit: "rpm" | "spm"; factor: 1 | 2 } {
   if (sport === "bike") {
     return { unit: "rpm", factor: 2 };
   }
   if (sport === "run" || sport === "walk") {
-    return { unit: "spm", factor: 1 };
+    return { unit: "spm", factor: stepFactor(cadence) };
   }
-  const values = cadence.filter((value): value is number => typeof value === "number").sort((a, b) => a - b);
-  // The median, not the maximum: one wild reading should not decide which unit the whole activity
-  // is in.
-  const factor: 1 | 2 = values.length > 0 && (values[Math.floor(values.length / 2)] ?? 0) > SPM_FLOOR ? 1 : 2;
+  const factor = stepFactor(cadence);
   return { unit: factor === 2 ? "rpm" : "spm", factor };
 }
 
@@ -92,14 +101,16 @@ export function valueRange(values: (number | null)[]): [number, number] | null {
  * axis was right for a glance at the activity page and made a 10 s zoom unreadable. Where the
  * window holds no readings, null, and the panel says so instead of drawing a 0-0 axis.
  *
- * The heart-rate panel's range also covers the cadence guide, scaled - the guide's own readings
- * are already in the panel's unit and must not be doubled. Power is read from zero, and the zero
- * floor is what the caller's padding stays above. */
+ * The heart-rate panel's range also covers the cadence guide, scaled - and the cadence panel's
+ * own trace is drawn in the same scaled unit, so a trace and its guide line sit at the same
+ * height. Power is read from zero, and the zero floor is what the caller's padding stays above.
+ * `cadenceScale` is the cadenceStyle factor: 1 when readings are already steps, 2 for per-leg
+ * readings. */
 export function windowDomain(
   key: "heartrate" | "power" | "cadence",
   series: EditorSeries,
   window: TimeWindow,
-  guideFactor: number,
+  cadenceScale: number,
   columns: number,
 ): [number, number] | null {
   let low = Number.POSITIVE_INFINITY;
@@ -111,12 +122,13 @@ export function windowDomain(
     if (value < low) low = value;
     if (value > high) high = value;
   };
+  const ownScale = key === "cadence" ? cadenceScale : 1;
   for (const point of sampleColumns(series.times, series[key], window, columns)) {
-    watch(point[1]);
+    watch(point[1] === null ? null : (point[1] as number) * ownScale);
   }
   if (key === "heartrate") {
     for (const point of sampleColumns(series.times, series.cadence, window, columns)) {
-      if (point[1] !== null) watch((point[1] as number) * guideFactor);
+      if (point[1] !== null) watch((point[1] as number) * cadenceScale);
     }
   }
   if (!Number.isFinite(low) || !Number.isFinite(high)) {
