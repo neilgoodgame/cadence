@@ -85,8 +85,9 @@ type Gesture =
   /** A drag that slides the window, measured against the window it started on: a finger on the
    * panels. */
   | { kind: "pan"; anchorX: number; startWindow: TimeWindow }
-  /** A drag that began on a region's edge: that edge follows the pointer, live. */
-  | { kind: "resize"; id: string; edge: "start" | "end" }
+  /** A drag that began on a region's edge. The new edge position rides in the gesture as a
+   * preview and is committed once, on release - and only if the pointer actually travelled. */
+  | { kind: "resize"; id: string; edge: "start" | "end"; anchorX: number }
   /** A drag that began on the overview strip, where the window's middle follows the pointer. The
    * strip is drawn to the whole recording, so it keeps that scale wherever the pointer goes next. */
   | { kind: "scrub"; startWindow: TimeWindow }
@@ -203,6 +204,9 @@ export function StackedStreamChart({
   const pointers = useRef(new Map<number, number>());
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [selection, setSelection] = useState<{ from: number; to: number } | null>(null);
+  /** The edge being dragged, shown as a preview line until the pointer is released. Deliberately
+   * not the region itself: see the resize branch of pointerUp. */
+  const [dragEdge, setDragEdge] = useState<{ time: number } | null>(null);
 
   const cadenceDisplay = useMemo(() => cadenceStyle(sport, series.cadence), [sport, series.cadence]);
   // What the readout and the cadence panel name: a unit conversion only. rpm readings are
@@ -264,8 +268,11 @@ export function StackedStreamChart({
   }
 
   /** Which region edge (if any) this press is grabbing. Measured against the drawn edge line,
-   * inside the stack column only; closest wins when two regions' edges crowd together, so the
-   * one a person is aiming at - which is by definition the nearer one - moves. */
+   * inside the stack column only, and only against edges actually on screen: zoomed in, an edge
+   * can sit a few seconds off either end of the window with nothing drawn at all, and a press
+   * within the handle band must not move a handle the person cannot see or aim at. Closest wins
+   * when two regions' edges crowd together, so the one a person is aiming at - which is by
+   * definition the nearer one - moves. */
   function hitRegionEdge(x: number, y: number): { id: string; edge: "start" | "end" } | null {
     if (y < STACK_TOP || y > STACK_BOTTOM || regions.length === 0) {
       return null;
@@ -273,7 +280,11 @@ export function StackedStreamChart({
     let best: { id: string; edge: "start" | "end"; distance: number } | null = null;
     for (const region of regions) {
       for (const edge of ["start", "end"] as const) {
-        const distance = Math.abs(windowXOf(edge === "start" ? region.startT : region.endT) - x);
+        const ex = windowXOf(edge === "start" ? region.startT : region.endT);
+        if (ex < GUTTER || ex > WIDTH - RIGHT) {
+          continue; // not drawn, so not grabbable
+        }
+        const distance = Math.abs(ex - x);
         if (distance <= HANDLE_HIT && (!best || distance < best.distance)) {
           best = { id: region.id, edge, distance };
         }
@@ -298,6 +309,8 @@ export function StackedStreamChart({
         startWindow: window,
       };
       setSelection(null);
+      // Including an edge drag in progress, whose preview line has no gesture to belong to now.
+      setDragEdge(null);
       return;
     }
 
@@ -322,9 +335,11 @@ export function StackedStreamChart({
     // Resize first, in either mode and for either pointer type: pressing near a region's edge
     // means "move this edge", and a 16-unit-wide band around the edge is generous enough to hit
     // on a phone while still leaving the middle of a narrow region grabbable for a new drag.
+    // A press inside the band only starts the drag; releasing one that barely moved is a tap, not
+    // an edit (pointerUp), so jitter in a plain click cannot snap the edge to the pointer.
     const edge = hitRegionEdge(spot.x, spot.y);
     if (edge) {
-      gesture.current = { kind: "resize", id: edge.id, edge: edge.edge };
+      gesture.current = { kind: "resize", id: edge.id, edge: edge.edge, anchorX: spot.x };
       return;
     }
 
@@ -391,7 +406,11 @@ export function StackedStreamChart({
 
     if (active.kind === "resize") {
       if (!spot.inStrip) {
-        onResizeRegion?.(active.id, active.edge, spot.time);
+        // The moving edge lives in the gesture and the drawing, not in the region list. Committing
+        // every move let one frame of overshoot - past the region's other edge, or into the next
+        // one over - delete or merge it before the person saw what was happening, and wherever
+        // they corrected back to, the damage was already saved.
+        setDragEdge({ time: spot.time });
       }
       return;
     }
@@ -408,10 +427,23 @@ export function StackedStreamChart({
     const active = gesture.current;
     gesture.current = null;
     setSelection(null);
-    if (active === null || active.kind === "resize" || active.kind === "pinch" || active.kind === "scrub" || active.kind === "pan") {
-      return; // resize committed live; the others ended their own way
-    }
     const spot = locate(event);
+    if (active === null) {
+      return;
+    }
+    if (active.kind === "resize") {
+      setDragEdge(null);
+      // One commit per drag, where the pointer was let go, and only if it travelled at least the
+      // drag threshold from where it started: a press that merely quivers near an edge is the
+      // person clicking, not grabbing it.
+      if (spot && !spot.inStrip && Math.abs(spot.x - active.anchorX) >= DRAG_THRESHOLD) {
+        onResizeRegion?.(active.id, active.edge, spot.time);
+      }
+      return;
+    }
+    if (active.kind === "pinch" || active.kind === "scrub" || active.kind === "pan") {
+      return; // these end their own way
+    }
     if (!spot || spot.inStrip) {
       return;
     }
@@ -537,6 +569,7 @@ export function StackedStreamChart({
         onPointerLeave={() => {
           setHoverT(null);
           setSelection(null);
+          setDragEdge(null);
           gesture.current = null;
           pointers.current.clear();
         }}
@@ -709,6 +742,21 @@ export function StackedStreamChart({
             stroke="var(--ember)"
             strokeWidth={1}
           />
+        )}
+
+        {dragEdge !== null && (
+          <g clipPath="url(#stack-plot)" data-testid="resize-preview">
+            {/* Where the dragged edge is under the pointer right now, and - if the pointer is let
+                go here - where it will be saved. */}
+            <line
+              x1={windowXOf(dragEdge.time)}
+              x2={windowXOf(dragEdge.time)}
+              y1={STACK_TOP}
+              y2={STACK_BOTTOM}
+              stroke="var(--ember)"
+              strokeDasharray="2,2"
+            />
+          </g>
         )}
       </svg>
     </Card>

@@ -394,7 +394,94 @@ describe("StackedStreamChart", () => {
 
     expect(onWindowChange).not.toHaveBeenCalled();
     expect(onAddRegion).not.toHaveBeenCalled();
+    expect(onResizeRegion).toHaveBeenCalledTimes(1);
     expect(onResizeRegion).toHaveBeenCalledWith("r1", "end", expect.closeTo(435.3, 0));
+  });
+
+  it("commits an edge drag once, on release, and only where the pointer was let go", () => {
+    chartBox();
+    const onResizeRegion = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart
+        series={series()}
+        window={{ from: 0, to: 599 }}
+        onWindowChange={vi.fn()}
+        regions={[region("r1", 200, 400)]}
+        onResizeRegion={onResizeRegion}
+      />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // The overshoot that used to be the bug: x 250 is about 136 s, which put the dragged end
+    // edge before the region's own start, and the region was deleted mid-drag - one frame of
+    // pointer jitter away from a deliberate edit. Coming back to x 380 (~222 s, still inside
+    // the region) then resized a region that was no longer there. What the release point is,
+    // is the only edit the drag makes.
+    fireEvent.pointerDown(chart, { clientX: 649, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 250, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 380, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 380, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(onResizeRegion).toHaveBeenCalledTimes(1);
+    expect(onResizeRegion).toHaveBeenCalledWith("r1", "end", expect.closeTo(222.3, 0));
+  });
+
+  it("does not resize on a jittery press that barely moves", () => {
+    chartBox();
+    const onResizeRegion = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart
+        series={series()}
+        window={{ from: 0, to: 599 }}
+        onWindowChange={vi.fn()}
+        regions={[region("r1", 200, 400)]}
+        onResizeRegion={onResizeRegion}
+      />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // A click meant for the middle of the region, or anywhere, that lands inside the handle
+    // band and wobbles 3 px: under the old no-threshold rule that snapped the edge to the
+    // pointer - up to 30 seconds of the recording when fully zoomed out.
+    fireEvent.pointerDown(chart, { clientX: 649, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 652, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    // The preview line follows the drag, which is how the release point gets aimed at.
+    expect(screen.getByTestId("resize-preview")).toBeInTheDocument();
+    fireEvent.pointerUp(chart, { clientX: 652, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(screen.queryByTestId("resize-preview")).not.toBeInTheDocument();
+    expect(onResizeRegion).not.toHaveBeenCalled();
+  });
+
+  it("does not grab an edge that is off the visible plot", () => {
+    chartBox();
+    const onWindowChange = vi.fn();
+    const onResizeRegion = vi.fn();
+
+    renderWithProviders(
+      <StackedStreamChart
+        series={series(1200)}
+        window={{ from: 400, to: 900 }}
+        onWindowChange={onWindowChange}
+        regions={[region("offL", 395, 500), region("offR", 600, 903.2)]}
+        onResizeRegion={onResizeRegion}
+      />,
+    );
+
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // Zoomed to 400-900 s: offL's start edge draws at x 37 and offR's end at x 952, both
+    // outside the plot column - there is no line or handle on screen to aim at - yet both
+    // presses sit inside the 8-unit handle band of one of them. Neither may grab.
+    fireEvent.pointerDown(chart, { clientX: 44, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 45, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 45, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerDown(chart, { clientX: 945, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 944, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 944, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    expect(onResizeRegion).not.toHaveBeenCalled();
   });
 
   it("shades regions across the stack and skips the ones off the visible window", () => {

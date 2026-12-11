@@ -186,10 +186,39 @@ describe("StreamEditorScreen", () => {
     await screen.findByRole("img", { name: /stacked on one time axis/ });
     fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
 
-    // 3,664 s of regions (the 4,500 s end is clamped to the 4,164 s recording): over the
-    // per-apply budget, so the count says so before any Apply exists to be refused.
-    expect(await screen.findByTestId("regions-total")).toHaveTextContent("3,664 s of 3,600 s per apply");
+    // 3,666 s of regions, both end seconds counted (2,001 + 1,665; the 4,500 s end is clamped
+    // to the 4,164 s recording). That is exactly what the server sums against its 3,600 s cap
+    // - spans instead would under-count by a second per region. Over budget either way, so the
+    // count says so before any Apply exists to be refused.
+    expect(await screen.findByTestId("regions-total")).toHaveTextContent("3,666 s of 3,600 s per apply");
     expect(screen.getByText(/will be refused/)).toBeInTheDocument();
+  });
+
+  it("keeps a region intact while its End box is being typed in, and applies the box on blur", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const end = await screen.findByLabelText("End for region 15:49");
+    // Someone typing 960 into 950 passes through 9, which is before the region's own start.
+    // While the box committed on every keystroke, the region died at the "9" and the rest of
+    // the typing was spent on a region that no longer existed.
+    fireEvent.change(end, { target: { value: "9" } });
+    expect(screen.getByTestId("region-row")).toBeInTheDocument();
+    expect(screen.getByText("19 s")).toBeInTheDocument();
+
+    fireEvent.change(end, { target: { value: "960" } });
+    fireEvent.blur(end);
+
+    // 931-960 now: the whole number that was typed, applied once, on blur.
+    expect(await screen.findByText("30 s")).toBeInTheDocument();
+    expect(screen.queryByText("19 s")).not.toBeInTheDocument();
   });
 
   it("refuses a multisport session and points at each leg instead", async () => {

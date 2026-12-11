@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Card } from "../../../components/Card";
 import { FlagControls, ModelSummary } from "../FlagControls";
 import { kindLabel } from "../flagControlsModel";
@@ -42,6 +43,14 @@ const ROW_STYLE: React.CSSProperties = {
   borderRadius: 8,
 };
 
+const EDGE_LABEL_STYLE: React.CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 3,
+  fontSize: 11,
+  color: "var(--ink3)",
+};
+
 const EDGE_INPUT_STYLE: React.CSSProperties = {
   width: 72,
   fontSize: 12,
@@ -65,6 +74,110 @@ const SMALL_BUTTON: React.CSSProperties = {
 
 function secondsValue(value: number): string {
   return String(Math.round(value));
+}
+
+/** One region of the list, including its Start / End boxes.
+ *
+ * The boxes deliberately do not act per keystroke. Someone typing 960 into 950 passes through
+ * "9", and a box that committed that put the End before the Start and deleted the region
+ * mid-typing; a cleared box read as 0 and merged everything to its left. They commit on blur
+ * or Enter, and each box is keyed on the seconds it shows plus a revision stamp, so after any
+ * commit - one that went through or one the box only meant - the box is rebuilt showing the
+ * region's real seconds rather than whatever was left in it. */
+function RegionRow({
+  region,
+  conflict,
+  onRegionChange,
+  duration,
+}: {
+  region: EditorRegion;
+  conflict: [number, number][] | undefined;
+  onRegionChange: (action: RegionAction) => void;
+  duration: number;
+}) {
+  const [revision, bumpRevision] = useState(0);
+
+  const commit = (edge: "start" | "end", current: number, raw: string) => {
+    const value = Number(raw);
+    // An empty or unparseable box is "I typed nothing", not "the edge is zero"; and a box nobody
+    // edited commits nothing either - tabbing through must not churn the region list.
+    if (raw.trim() !== "" && Number.isFinite(value) && value !== current) {
+      onRegionChange({ type: "resize", id: region.id, edge, time: value, duration });
+    }
+    // Through or refused, the box stops showing what was being typed: a fresh key rebuilds it
+    // from the region's own seconds, which is what the user is entitled to see next.
+    bumpRevision((r) => r + 1);
+  };
+
+  const edgeBox = (edge: "start" | "end", value: number) => (
+    <label style={EDGE_LABEL_STYLE}>
+      {edge === "start" ? "Start" : "End"}
+      <input
+        key={`${edge}-${value}-${revision}`}
+        type="number"
+        step={1}
+        aria-label={`${edge === "start" ? "Start" : "End"} for region ${formatClock(value)}`}
+        defaultValue={secondsValue(value)}
+        onBlur={(e) => commit(edge, Math.round(value), e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.currentTarget.blur(); // which commits, via onBlur
+          }
+        }}
+        style={EDGE_INPUT_STYLE}
+      />
+    </label>
+  );
+
+  const dot = region.origin === "manual" ? REGION_MANUAL_COLOR : REGION_DETECTED_COLOR;
+  // Whole seconds, both counted: what a repair of this stretch would rewrite.
+  const span = Math.round(region.endT - region.startT + 1);
+
+  return (
+    <div
+      data-testid="region-row"
+      style={{
+        ...ROW_STYLE,
+        ...(conflict ? { border: "1px solid var(--danger, #c0392b)" } : {}),
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span
+          aria-hidden
+          style={{ width: 8, height: 8, borderRadius: 4, background: conflict ? "var(--danger, #c0392b)" : dot }}
+        />
+        <span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>
+          {formatClock(region.startT)}&ndash;{formatClock(region.endT)}
+        </span>
+        <span style={{ fontSize: 11, color: "var(--ink3)" }}>
+          {region.origin === "detected" ? "detected" : "added by hand"}
+        </span>
+        <div style={{ flex: 1 }} />
+        <button type="button" style={SMALL_BUTTON} onClick={() => onRegionChange({ type: "remove", id: region.id })}>
+          Remove
+        </button>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        {edgeBox("start", region.startT)}
+        {edgeBox("end", region.endT)}
+        <span className="mono" style={{ fontSize: 11, color: "var(--ink3)" }}>
+          {span} s
+        </span>
+      </div>
+
+      {region.kinds.length > 0 && (
+        <div style={{ fontSize: 11, color: "var(--ink3)" }}>{region.kinds.map((kind) => kindLabel(kind)).join(" · ")}</div>
+      )}
+
+      {conflict && (
+        <div style={{ fontSize: 12, color: "var(--danger, #c0392b)", lineHeight: 1.45 }}>
+          Overlaps an applied fix ({conflict.map(([from, to]) => `${formatClock(from)}–${formatClock(to)}`).join(", ")}).
+          Undo that fix first to change this stretch.
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function RegionPanel({ detection, regions, conflicts, onRegionChange, duration }: Props) {
@@ -92,101 +205,29 @@ export function RegionPanel({ detection, regions, conflicts, onRegionChange, dur
         <div style={HEAD_STYLE}>REGIONS &middot; {regions.length}</div>
         {regions.length === 0 ? (
           <div style={{ fontSize: 12, color: "var(--ink3)", lineHeight: 1.5 }}>
-            Nothing marked yet. Switch the toolbar to Add region and drag across the panels, or
-            run a check above to seed this list from what it finds.
+            Nothing marked yet. Switch the toolbar to Add region and drag across the panels, or run a check above to
+            seed this list from what it finds.
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            {regions.map((region) => {
-              const conflict = conflicts[region.id];
-              const span = Math.round(region.endT - region.startT);
-              const dot = region.origin === "manual" ? REGION_MANUAL_COLOR : REGION_DETECTED_COLOR;
-              return (
-                <div
-                  key={region.id}
-                  data-testid="region-row"
-                  style={{
-                    ...ROW_STYLE,
-                    ...(conflict ? { border: "1px solid var(--danger, #c0392b)" } : {}),
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span aria-hidden style={{ width: 8, height: 8, borderRadius: 4, background: conflict ? "var(--danger, #c0392b)" : dot }} />
-                    <span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>
-                      {formatClock(region.startT)}&ndash;{formatClock(region.endT)}
-                    </span>
-                    <span style={{ fontSize: 11, color: "var(--ink3)" }}>
-                      {region.origin === "detected" ? "detected" : "added by hand"}
-                    </span>
-                    <div style={{ flex: 1 }} />
-                    <button
-                      type="button"
-                      style={SMALL_BUTTON}
-                      onClick={() => onRegionChange({ type: "remove", id: region.id })}
-                    >
-                      Remove
-                    </button>
-                  </div>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                    <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11, color: "var(--ink3)" }}>
-                      Start
-                      <input
-                        type="number"
-                        step={1}
-                        aria-label={`Start for region ${formatClock(region.startT)}`}
-                        value={secondsValue(region.startT)}
-                        onChange={(e) => {
-                          const value = Number(e.target.value);
-                          if (Number.isFinite(value)) {
-                            onRegionChange({ type: "resize", id: region.id, edge: "start", time: value, duration });
-                          }
-                        }}
-                        style={EDGE_INPUT_STYLE}
-                      />
-                    </label>
-                    <label style={{ display: "flex", flexDirection: "column", gap: 3, fontSize: 11, color: "var(--ink3)" }}>
-                      End
-                      <input
-                        type="number"
-                        step={1}
-                        aria-label={`End for region ${formatClock(region.endT)}`}
-                        value={secondsValue(region.endT)}
-                        onChange={(e) => {
-                          const value = Number(e.target.value);
-                          if (Number.isFinite(value)) {
-                            onRegionChange({ type: "resize", id: region.id, edge: "end", time: value, duration });
-                          }
-                        }}
-                        style={EDGE_INPUT_STYLE}
-                      />
-                    </label>
-                    <span className="mono" style={{ fontSize: 11, color: "var(--ink3)" }}>
-                      {span} s
-                    </span>
-                  </div>
-
-                  {region.kinds.length > 0 && (
-                    <div style={{ fontSize: 11, color: "var(--ink3)" }}>
-                      {region.kinds.map((kind) => kindLabel(kind)).join(" · ")}
-                    </div>
-                  )}
-
-                  {conflict && (
-                    <div style={{ fontSize: 12, color: "var(--danger, #c0392b)", lineHeight: 1.45 }}>
-                      Overlaps an applied fix ({conflict.map(([from, to]) => `${formatClock(from)}–${formatClock(to)}`).join(", ")}).
-                      Undo that fix first to change this stretch.
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {regions.map((region) => (
+              /* Keyed on geometry, not just id: a resize (chart drag or box) replaces the row, so
+                 the boxes can never keep showing a value the region no longer has. */
+              <RegionRow
+                key={`${region.id}:${region.startT}:${region.endT}:${region.origin}`}
+                region={region}
+                conflict={conflicts[region.id]}
+                onRegionChange={onRegionChange}
+                duration={duration}
+              />
+            ))}
             <div
               data-testid="regions-total"
               className="mono"
               style={{ fontSize: 11, color: over ? "var(--danger, #c0392b)" : "var(--ink3)" }}
             >
-              {Math.round(total).toLocaleString("en-US")} s of {REPAIR_TOTAL_LIMIT_S.toLocaleString("en-US")} s per apply
+              {Math.round(total).toLocaleString("en-US")} s of {REPAIR_TOTAL_LIMIT_S.toLocaleString("en-US")} s per
+              apply
               {over ? " - a repair covering all of this will be refused until some is removed." : ""}
             </div>
           </div>

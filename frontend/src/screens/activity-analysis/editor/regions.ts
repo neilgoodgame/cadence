@@ -9,17 +9,25 @@ import type { StreamFlagDetector, StreamFlagSegment, StreamPatchSummary, StreamC
  * rules directly instead of through six pointer events.
  *
  * Invariants after every action:
- * - regions are sorted by startT and never overlap - a dragged or seeded region that lands on a
- *   neighbour merges into it rather than stacking;
- * - nothing lies outside the recording (edges are clamped, degenerate leftovers dropped: a
- *   region under a second is a stray tap, not a stretch);
- * - `origin` is where the region came from, and it is *sticky*: a merge involving a hand-drawn
- *   region yields a manual region, so re-detecting cannot wipe out an edit a person made around
- *   a detected stretch. */
+ * - edges are whole seconds. A repair rewrites 1 Hz samples and the wire format carries whole
+ *   numbers only (ActivityStreamPatchService.parseSegments), so a fractional edge would show one
+ *   time in the panel and write another; rounding happens here, once, and every later check
+ *   (budget, conflict, merge) works on what an apply would actually send;
+ * - spans are inclusive at both ends, like the server's segments: 100 to 200 is 101 seconds.
+ *   That is the server's own budget arithmetic (`endT - startT + 1` per segment, validateSegments);
+ *   counting spans instead would wave through sets that run a second over per region;
+ * - regions are sorted and keep at least a full uncovered second between them. Two stretches with
+ *   nothing between them are one repair run, and the proposal endpoint refuses an apply set whose
+ *   segments share a second ("Segments must not overlap", inclusive);
+ * - a resize yields a manual region: an edge a person moved is a hand decision, so re-detecting
+ *   cannot silently pull a stretched region back to the detector's shape;
+ * - `origin` is otherwise where the region came from, and it is *sticky*: a merge involving a
+ *   hand-drawn region yields a manual region, so re-detecting cannot wipe out an edit a person
+ *   made around a detected stretch. */
 
 export interface EditorRegion {
   id: string;
-  /** Seconds from the first sample, inclusive. */
+  /** Whole seconds from the first sample, both included: 100-200 is 101 seconds of repair. */
   startT: number;
   endT: number;
   /** Which checks flagged this stretch; empty for a hand-drawn one, union after a merge. */
@@ -47,23 +55,32 @@ export type RegionAction =
 
 export const emptyRegionState = (): RegionState => ({ regions: [], nextId: 1 });
 
-/** A stretch under a second cannot be judged or repaired; it is a stray tap or a handle dragged
- * over its partner. Dropping it keeps every other rule (merge, clamp) working on sane widths. */
-const MIN_REGION_S = 1;
+/** The shortest drag that counts as marking a stretch rather than as a stray tap. Anything under
+ * a second rounds to a region too thin to judge or repair anyway. */
+const MIN_DRAG_S = 1;
+
+/** Snap one edge to a whole second, after keeping it inside the recording. */
+function edge(value: number, duration: number): number {
+  return Math.round(Math.min(Math.max(0, value), duration));
+}
 
 function normalize(regions: EditorRegion[], duration: number): EditorRegion[] {
   const out: EditorRegion[] = [];
   for (const region of [...regions].sort((a, b) => a.startT - b.startT || a.endT - b.endT)) {
-    const startT = Math.min(Math.max(0, region.startT), duration);
-    const endT = Math.min(Math.max(0, region.endT), duration);
-    if (endT - startT < MIN_REGION_S) {
+    const startT = edge(region.startT, duration);
+    const endT = edge(region.endT, duration);
+    if (endT <= startT) {
+      // Nothing left once the edges are whole seconds: either the drag never cleared the add
+      // guard or an edge was squashed onto its partner (a shrink-to-delete), and a region under
+      // two whole seconds is a sub-pixel smudge no one can aim at or judge. Dropping it keeps
+      // merge and clamp working on sane widths.
       continue;
     }
     const previous = out[out.length - 1];
-    // Strict overlap only: two regions that merely touch end-to-start stay two regions, so
-    // "add 931-949" next to a detected 25-913 stays the separately-deletable region the
-    // manual end-to-end check wants, as in the wireframe.
-    if (previous && startT < previous.endT) {
+    // Touching merges: `+ 1` because seconds are inclusive, so a region starting the second after
+    // the previous one ends leaves no second uncovered, and the server would refuse the pair (an
+    // edge dragged through a neighbour is a merge the person meant).
+    if (previous && startT <= previous.endT + 1) {
       previous.endT = Math.max(previous.endT, endT);
       previous.kinds = [...new Set([...previous.kinds, ...region.kinds])];
       if (region.origin === "manual") {
@@ -85,7 +102,7 @@ export function regionsReducer(state: RegionState, action: RegionAction): Region
     case "add": {
       const startT = Math.min(action.startT, action.endT);
       const endT = Math.max(action.startT, action.endT);
-      if (endT - startT < MIN_REGION_S) {
+      if (endT - startT < MIN_DRAG_S) {
         return state;
       }
       const id = `r${state.nextId}`;
@@ -104,10 +121,14 @@ export function regionsReducer(state: RegionState, action: RegionAction): Region
         return state;
       }
       const others = state.regions.filter((r) => r.id !== action.id);
-      const resized =
-        action.edge === "start"
-          ? { ...target, startT: action.time }
-          : { ...target, endT: action.time };
+      // An edge moved by hand is a hand decision even when it started detected: kept "detected",
+      // the next Detect would replace the whole stretch and the person's edit would vanish under
+      // a button press that only said "check again".
+      const resized = {
+        ...target,
+        origin: "manual" as const,
+        ...(action.edge === "start" ? { startT: action.time } : { endT: action.time }),
+      };
       return stateOf(normalize([...others, resized], action.duration), state.nextId);
     }
     case "remove": {
@@ -147,11 +168,13 @@ export function regionsReducer(state: RegionState, action: RegionAction): Region
 }
 
 /** The whole point of the 3,600 s limit: the total repair surface of one apply, in seconds.
- * Regions are disjoint after normalize, so a plain sum is the right measure. */
+ * Counted the way the server counts it - both ends of a region included, which is what a repair
+ * actually rewrites - and regions keep a full uncovered second between them, so a plain sum
+ * neither double-counts a second nor under-counts a span. */
 export const REPAIR_TOTAL_LIMIT_S = 3600;
 
 export function totalSeconds(regions: EditorRegion[]): number {
-  return regions.reduce((sum, region) => sum + (region.endT - region.startT), 0);
+  return regions.reduce((sum, region) => sum + (region.endT - region.startT + 1), 0);
 }
 
 /** Which seconds an earlier patch has already written for this field: they are the ones a new
