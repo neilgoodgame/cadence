@@ -1,10 +1,25 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderWithProviders } from "../../../test/renderWithProviders";
 import { StreamEditorScreen } from "./StreamEditorScreen";
-import { detectStreamFlags, getActivity, getStreams, listStreamPatches } from "../../../api/activities";
-import type { Activity, StreamFlags, StreamPatchSummary, StreamsResponse } from "../../../api/types";
+import {
+  cleanStream,
+  detectStreamFlags,
+  getActivity,
+  getStreams,
+  listStreamPatches,
+  proposeStreamRepair,
+  unpatchStream,
+} from "../../../api/activities";
+import type {
+  Activity,
+  RepairProposal,
+  RepairProposalSegment,
+  StreamFlags,
+  StreamPatchSummary,
+  StreamsResponse,
+} from "../../../api/types";
 
 vi.mock("../../../api/activities");
 
@@ -67,11 +82,39 @@ function ride() {
   vi.mocked(getStreams).mockResolvedValue(streams(4165));
 }
 
+/** No background rebuild: the shared write hook only starts watching a job the response names,
+ * so this keeps the rebuild poller out of every test here. */
+const REBUILDLESS = { threshold_rebuild: "not_needed", threshold_rebuild_job_id: null } as const;
+
+/** The proposal the editor would show for one stretch before any Apply; the same stats ride
+ * back to the server in the clean body, which is what makes a stale review a 409. */
+function proposalSegment(startT: number, endT: number): RepairProposalSegment {
+  return {
+    start_t: startT,
+    end_t: endT,
+    method_used: "interpolate",
+    fallback: null,
+    anchors: { left: 130, right: 131 },
+    t: [],
+    original: [],
+    proposed: [],
+    stats: { mean_delta: -2, max_abs_delta: 7 },
+  };
+}
+
+function proposal(segments: RepairProposalSegment[]): RepairProposal {
+  return { field: "heartrate", method: "auto", model: null, segments };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   // The editor always asks what has already been patched, to warn about overlaps. Tests that
   // care override this.
   vi.mocked(listStreamPatches).mockResolvedValue({ data: [] });
+  // The repair preview is live whenever regions exist and nothing blocks them; without a
+  // default answer the auto-mock's undefined resolves as a query error on every test that has
+  // regions. Tests making an actual preview override it with a real segment.
+  vi.mocked(proposeStreamRepair).mockResolvedValue(proposal([]));
 });
 
 describe("StreamEditorScreen", () => {
@@ -170,6 +213,10 @@ describe("StreamEditorScreen", () => {
     expect(await screen.findByTestId("region-row")).toBeInTheDocument();
     expect(await screen.findByText(/Overlaps an applied fix \(1:40–3:20\)/)).toBeInTheDocument();
     expect(screen.getByText(/Undo that fix first/)).toBeInTheDocument();
+    // The refusal is up-front: a set the deployed server would answer 409 never reaches it, so
+    // the editor asks for no preview of it and offers no Apply for it either.
+    expect(screen.queryByRole("button", { name: /Apply repair/ })).not.toBeInTheDocument();
+    expect(proposeStreamRepair).not.toHaveBeenCalled();
   });
 
   it("flags regions that run over the 3,600 s per-apply budget", async () => {
@@ -192,6 +239,110 @@ describe("StreamEditorScreen", () => {
     // count says so before any Apply exists to be refused.
     expect(await screen.findByTestId("regions-total")).toHaveTextContent("3,666 s of 3,600 s per apply");
     expect(screen.getByText(/will be refused/)).toBeInTheDocument();
+    // Same up-front refusal as an overlap: no preview fetch, no Apply, for a set the server's
+    // per-apply budget would reject.
+    expect(screen.queryByRole("button", { name: /Apply repair/ })).not.toBeInTheDocument();
+    expect(proposeStreamRepair).not.toHaveBeenCalled();
+  });
+
+  it("previews the marked stretches, applies exactly what it showed, and keeps the result undable", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal([proposalSegment(931, 949)]));
+    vi.mocked(cleanStream).mockResolvedValue({
+      patch_id: "pat_7",
+      field: "heartrate",
+      mode: "interpolate",
+      detected_kind: null,
+      exclude_from_hr_metrics: false,
+      segments: [
+        { start_t: 931, end_t: 949, method_used: "interpolate", fallback: null, stats: { mean_delta: -2, max_abs_delta: 7 } },
+      ],
+      ...REBUILDLESS,
+    });
+    vi.mocked(unpatchStream).mockResolvedValue({
+      patch_id: "pat_1",
+      undone_at: "2026-12-11T10:00:00Z",
+      ...REBUILDLESS,
+    });
+    // One read of the patch list, twice: nothing applied at first; the refetch the write
+    // triggers answers with the patch it just made, which is what the APPLIED list and the
+    // chart's grey shading - and the next conflict check - read from.
+    let patchesRead = 0;
+    vi.mocked(listStreamPatches).mockImplementation(async () => {
+      patchesRead += 1;
+      return { data: patchesRead > 1 ? [patch([[931, 949]])] : [] };
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    // The preview arrives for the drawn set: the editor asked for a repair proposal over exactly
+    // the region on screen, and what it got back is on screen twice - as the stats card and as
+    // the dashed line across the heart-rate panel, which is how a bad fill gets caught.
+    const preview = await screen.findByTestId("repair-preview");
+    expect(preview).toHaveTextContent("Proposed: straight line");
+    expect(preview).toHaveTextContent("Nothing has been changed yet.");
+    expect(screen.getAllByTestId("preview-line")).toHaveLength(1);
+    expect(proposeStreamRepair).toHaveBeenCalledWith("act_1", {
+      field: "heartrate",
+      segments: [[931, 949]],
+      method: "auto",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply repair (1)" }));
+
+    // The write carries exactly the set on screen, plus the reviewed proposal's stats - which
+    // is what makes a stale review a 409 rather than a blind overwrite.
+    await waitFor(() =>
+      expect(cleanStream).toHaveBeenCalledWith("act_1", {
+        field: "heartrate",
+        segments: [[931, 949]],
+        method: "auto",
+        proposal_stats: [{ mean_delta: -2, max_abs_delta: 7 }],
+        preview: false,
+      }),
+    );
+
+    // Applying consumes the marks: 931-949 stops being a drawn region and becomes a patch with
+    // its own Undo. The preview goes with it - no stale dashed line over seconds that are now
+    // fact - while the grey applied-band takes over (the chart test covers that one).
+    const applied = await screen.findByTestId("applied-row");
+    expect(applied).toHaveTextContent(/15:31.15:49/);
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(screen.queryAllByTestId("preview-line")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(confirm).toHaveBeenCalledWith("Undo this repair? The original readings come back.");
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
+  });
+
+  it("keeps the marks and says so when the server refuses the write", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal([proposalSegment(931, 949)]));
+    vi.mocked(cleanStream).mockRejectedValue(new Error("the proposal is stale"));
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    await screen.findByTestId("repair-preview");
+    fireEvent.click(screen.getByRole("button", { name: "Apply repair (1)" }));
+
+    // A refused write must not eat the work: the regions stay marked and reviewable, and the
+    // reason is on screen instead of a vanished list.
+    expect(await screen.findByText(/Something went wrong/)).toBeInTheDocument();
+    expect(screen.getByTestId("region-row")).toBeInTheDocument();
+    expect(screen.queryByTestId("applied-row")).not.toBeInTheDocument();
   });
 
   it("keeps a region intact while its End box is being typed in, and applies the box on blur", async () => {
