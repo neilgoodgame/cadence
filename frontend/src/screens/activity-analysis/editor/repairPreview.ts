@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { proposeStreamRepair } from "../../../api/activities";
 import type { RepairMethod, RepairProposal } from "../../../api/types";
 import { REPAIR_TOTAL_LIMIT_S, totalSeconds } from "./regions";
@@ -19,7 +19,10 @@ export interface RepairPreview {
   /** Why the whole set cannot be applied - the per-apply checks (budget, overlap) that the
    * server would answer 409 with; null means it can, subject to a fresh proposal. */
   blocked: string | null;
-  /** Fetched for the current set only; undefined while loading or blocked. */
+  /** What to draw and review. Right after a re-mark this may still be the previous set's
+   * fill, held one fetch over so the line does not blink; it is never a fill for a blocked or
+   * failed set. While a fresh one is loading the card shows "Working out…" instead of stats and
+   * Apply, so a held-over fill can only be looked at, never applied from. */
   data?: RepairProposal;
   pending: boolean;
   /** The proposal fetch's failure, null when there is none. */
@@ -48,9 +51,20 @@ export function useRepairPreview(
     queryFn: () => proposeStreamRepair(activityId, { field: field as "heartrate" | "power", segments, method }),
     // A set the server would refuse never becomes a request either.
     enabled: regions.length > 0 && blocked === null,
+    // Re-marking is editing, not reloading: while the new set's preview is in the air, the
+    // previous fill stays on the chart instead of blinking out between the drag and the answer.
+    placeholderData: keepPreviousData,
   });
 
-  return { method, setMethod, blocked, data: query.data, pending: query.isFetching, error: query.error };
+  // But a carried-over proposal is only acceptable while the fresh one is on its way: the fill
+  // is advice about the set on screen. Once the preview for that set is NOT coming - blocked
+  // (a patch arrived under it), failed, or simply no longer wanted because Apply consumed the
+  // regions and the query went disabled - the carried line stops being a preview of anything
+  // and has to go; the APPLIED band and the conflict warning take over from it.
+  const carried = query.isPlaceholderData && !query.isFetching;
+  const data = blocked !== null || query.error !== null || carried ? undefined : query.data;
+
+  return { method, setMethod, blocked, data, pending: query.isFetching, error: query.error };
 }
 
 /** One stretch's proposed fill, for the chart: [absolute-second, proposed value] pairs.

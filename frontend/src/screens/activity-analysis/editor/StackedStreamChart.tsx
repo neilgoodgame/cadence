@@ -207,7 +207,9 @@ interface Props {
   conflictedRegionIds?: ReadonlySet<string>;
   /** The proposed fill for the set under review (PR 4): one dashed line per stretch, on the
    * panel of the field being repaired, drawn on top of that panel's real trace. A repair is
-   * only reviewable if you can see the line, not just its stats. */
+   * only reviewable if you can see the line, not just its stats. While a re-marked set is
+   * being re-previewed the caller holds the previous fill over, so the line tracks the editing
+   * instead of blinking with each drag. */
   previewFill?: PreviewLine[];
   onAddRegion?: (fromT: number, toT: number) => void;
   onResizeRegion?: (id: string, edge: "start" | "end", time: number) => void;
