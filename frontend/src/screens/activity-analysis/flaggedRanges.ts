@@ -1,7 +1,7 @@
-import type { RepairProposalSegment } from "../../api/types";
-
-/** Flagged stretches ([startT, endT] seconds, inclusive) per stream the data-quality cards check. */
-export type FlaggedSegments = Partial<Record<"heartrate" | "power", [number, number][]>>;
+/** Chart x-mapping helpers for stretched time ranges. Since #671 PR 5 the only producer of such
+ * ranges is the applied-patch shading on the main chart (and the comparison panel's highlight of
+ * flagged stretches); the data-quality cards' live detection + proposal plumbing is gone, so the
+ * per-field `FlaggedSegments` / `ProposedSegments` shapes went with it. */
 
 /** The chart x (seconds or distance) at second t, interpolating between downsampled samples.
  * times must be ascending and the same length as xs. */
@@ -17,6 +17,3 @@ export function segmentToX(segment: [number, number], times: number[], xs: numbe
   // endT is inclusive, so the stretch runs to the end of that second.
   return [timeToX(segment[0], times, xs), timeToX(segment[1] + 1, times, xs)];
 }
-
-/** The proposed replacement for each flagged stretch of a stream, drawn dashed over the original. */
-export type ProposedSegments = Partial<Record<"heartrate" | "power", RepairProposalSegment[]>>;
