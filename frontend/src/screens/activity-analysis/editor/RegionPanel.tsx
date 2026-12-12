@@ -81,10 +81,17 @@ function secondsValue(value: number): string {
  * The boxes deliberately do not act per keystroke. Someone typing 960 into 950 passes through
  * "9", and a box that committed that put the End before the Start and deleted the region
  * mid-typing; a cleared box read as 0 and merged everything to its left. They commit on blur
- * or Enter instead, and only a refused commit rebuilds the boxes: a commit that took effect
- * changes the seconds written into its box's key, which rebuilds that box - and only that box -
- * on its own. The first cut rebuilt on every blur, which threw away the End box while a Tab
- * was moving focus into it, so editing a region's two edges in one go cost two clicks. */
+ * or Enter instead, and what happens then follows one rule: the box must end up showing what
+ * the region actually holds. A commit that took effect changes the seconds written into its
+ * box's key, which rebuilds that box on its own; a refused or rounded commit (an End typed at
+ * or before the Start, junk, or "949.4" over a 949 second) bumps that box's rebuild counter so
+ * its text snaps back to the region. Both counters are per-edge and both rebuilds touch only
+ * the committed box - the first cut rebuilt every box on every blur, which threw away the End
+ * box while a Tab was moving focus into it, so editing a region's two edges in one go cost two
+ * clicks.
+ *
+ * A reversed pair is refused, not applied: typed reversal deletes nothing, because deleting a
+ * stretch is what Remove is for, where it reads as a deletion. */
 function RegionRow({
   region,
   conflict,
@@ -96,21 +103,44 @@ function RegionRow({
   onRegionChange: (action: RegionAction) => void;
   duration: number;
 }) {
-  const [revision, bumpRevision] = useState(0);
+  const [revision, setRevision] = useState<Record<"start" | "end", number>>({ start: 0, end: 0 });
+  const [notice, setNotice] = useState<Record<"start" | "end", string | null>>({ start: null, end: null });
+
+  const rebuild = (edge: "start" | "end") => setRevision((r) => ({ ...r, [edge]: r[edge] + 1 }));
 
   const commit = (edge: "start" | "end", current: number, raw: string) => {
-    const value = Number(raw);
-    if (raw.trim() === "" || !Number.isFinite(value)) {
+    const parsed = Number(raw);
+    if (raw.trim() === "" || !Number.isFinite(parsed)) {
       // A cleared or junk box is "I typed nothing", not "the edge is zero" - but its text is
       // wrong now, and only a rebuild puts the region's own seconds back.
-      bumpRevision((r) => r + 1);
+      setNotice({ start: null, end: null });
+      rebuild(edge);
       return;
     }
-    // A real number needs no rebuild of anything, and bumping the revision here would rebuild
-    // the *other* box too - the one a Tab has just landed in. An unchanged number (tabbing
-    // through) commits nothing either.
+    // Whole seconds, because that is what a region holds and what a repair writes: commit the
+    // rounded value, so a box never goes on advertising a fraction the region does not have.
+    // The reversed check reads the rounded number too - a 931.4 End really means 931, i.e.
+    // no stretch left.
+    const value = Math.round(parsed);
+    const reversed = edge === "end" ? value <= region.startT : value >= region.endT;
+    if (reversed) {
+      setNotice((n) => ({
+        ...n,
+        [edge]:
+          edge === "end"
+            ? "End must be later than the start - use Remove to delete the stretch."
+            : "Start must be earlier than the end - use Remove to delete the stretch.",
+      }));
+      rebuild(edge);
+      return;
+    }
+    setNotice({ start: null, end: null });
     if (value !== current) {
       onRegionChange({ type: "resize", id: region.id, edge, time: value, duration });
+    } else if (String(value) !== raw.trim()) {
+      // Nothing to write (949.4 is 949, which the region already is), but the typed text is
+      // not the region's second - rebuild so the box tells the truth again.
+      rebuild(edge);
     }
   };
 
@@ -118,7 +148,7 @@ function RegionRow({
     <label style={EDGE_LABEL_STYLE}>
       {edge === "start" ? "Start" : "End"}
       <input
-        key={`${edge}-${value}-${revision}`}
+        key={`${edge}-${value}-${revision[edge]}`}
         type="number"
         step={1}
         aria-label={`${edge === "start" ? "Start" : "End"} for region ${formatClock(value)}`}
@@ -131,6 +161,7 @@ function RegionRow({
         }}
         style={EDGE_INPUT_STYLE}
       />
+      {notice[edge] && <span style={{ color: "var(--danger, #c0392b)" }}>{notice[edge]}</span>}
     </label>
   );
 

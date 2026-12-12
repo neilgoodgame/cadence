@@ -400,6 +400,77 @@ describe("StreamEditorScreen", () => {
     expect(await screen.findByText("50 s")).toBeInTheDocument();
   });
 
+  it("refuses an End typed at or before the Start instead of deleting the region", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const end = await screen.findByLabelText("End for region 15:49");
+    // An End at or before the Start used to mean deletion: the resize reached the reducer, the
+    // reducer's normalize read end<=start as a shrink-to-delete, and a mistyped number ate the
+    // region without a trace. The row now stays, with the reason where the mistyping happened -
+    // deleting a stretch is Remove's job, where it reads as one.
+    fireEvent.change(end, { target: { value: "800" } });
+    fireEvent.blur(end);
+
+    expect(await screen.findByText(/End must be later than the start - use Remove/)).toBeInTheDocument();
+    expect(screen.getByTestId("region-row")).toBeInTheDocument();
+    expect(screen.getByText("19 s")).toBeInTheDocument();
+    // And the box shows the region's own end second again, not the 800 that was refused.
+    expect(screen.getByLabelText("End for region 15:49")).toHaveValue(949);
+  });
+
+  it("refuses a Start typed at or after the End, the same way", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const start = await screen.findByLabelText("Start for region 15:31");
+    // Dragged edges clamp and merge, but a typed reversal is not a merge someone meant.
+    fireEvent.change(start, { target: { value: "960" } });
+    fireEvent.blur(start);
+
+    expect(await screen.findByText(/Start must be earlier than the end - use Remove/)).toBeInTheDocument();
+    expect(screen.getByTestId("region-row")).toBeInTheDocument();
+    expect(screen.getByText("19 s")).toBeInTheDocument();
+    expect(screen.getByLabelText("Start for region 15:31")).toHaveValue(931);
+  });
+
+  it("shows the whole second a fractional entry rounds to, not the fraction", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const end = await screen.findByLabelText("End for region 15:49");
+    // 949.4 rounds to 949, which is where the region already ends, so nothing needs writing.
+    // The bug was in what stayed visible, not what was written: the box went on showing 949.4,
+    // advertising a fraction the region (and the whole-second wire format) cannot have.
+    fireEvent.change(end, { target: { value: "949.4" } });
+    fireEvent.blur(end);
+
+    expect(await screen.findByTestId("region-row")).toBeInTheDocument();
+    expect(screen.getByText("19 s")).toBeInTheDocument();
+    expect(screen.getByLabelText("End for region 15:49")).toHaveValue(949);
+  });
+
   it("refuses a multisport session and points at each leg instead", async () => {
     vi.mocked(getActivity).mockImplementation(async (id: string) => {
       if (id === "act_1") {

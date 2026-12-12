@@ -3,11 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { extent, max } from "d3-array";
 import { scaleLinear } from "d3-scale";
 import { area, line } from "d3-shape";
-import { getStreams } from "../../api/activities";
+import { getStreams, listStreamPatches } from "../../api/activities";
 import type { Activity } from "../../api/types";
 import { editorFieldFor, type ChartMetric } from "./chartMetric";
 import { EditDataLink } from "./EditDataLink";
-import { segmentToX, timeToX, type FlaggedSegments, type ProposedSegments } from "./flaggedRanges";
+import { segmentToX } from "./flaggedRanges";
 
 type Metric = ChartMetric;
 
@@ -30,15 +30,12 @@ interface Sample {
   altitude: number | null;
 }
 
-export function StreamChart({
-  activity,
-  flagged,
-  proposed,
-}: {
-  activity: Activity;
-  flagged?: FlaggedSegments;
-  proposed?: ProposedSegments;
-}) {
+/** The activity page's read-only glance chart (issue #671 PR 5). It shows what *is* - the stream
+ * itself and the seconds an applied patch has already rewritten - and no longer paints live
+ * detection results or in-review proposals: those belonged to a workbench, and the workbench is
+ * the stream editor now. Which keeps this honest: nothing here triggers a check or a write, so
+ * the chart cannot age out of sync with what a repair changed underneath it. */
+export function StreamChart({ activity }: { activity: Activity }) {
   const [metric, setMetric] = useState<Metric>(activity.avg_power ? "power" : "heartrate");
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -46,6 +43,13 @@ export function StreamChart({
   const { data } = useQuery({
     queryKey: ["activity-streams-chart", activity.id],
     queryFn: () => getStreams(activity.id, ["time", "power", "heartrate", "cadence", "altitude", "distance"], "medium"),
+  });
+
+  // What has already been repaired on this activity, one fetch for all three streams (the same
+  // prefix key the writes invalidate, so applying in the editor refreshes this page too).
+  const patchesQuery = useQuery({
+    queryKey: ["stream-patches", activity.id],
+    queryFn: () => listStreamPatches(activity.id),
   });
 
   const samples: Sample[] = useMemo(() => {
@@ -74,9 +78,7 @@ export function StreamChart({
       .range([0, innerWidth]);
 
     const metricValues = samples.map((s) => s[metric]).filter((v): v is number => v != null);
-    // A proposed fill (e.g. clamped near max HR) can sit above anything in the stream, so it sets the scale too.
-    const proposedValues = (metric !== "cadence" ? (proposed?.[metric] ?? []) : []).flatMap((p) => p.proposed);
-    const yMax = max([...metricValues, ...proposedValues]) ?? 1;
+    const yMax = max(metricValues) ?? 1;
     const y = scaleLinear().domain([0, yMax * 1.1]).range([innerHeight, 0]);
 
     const altitudeValues = samples.map((s) => s.altitude).filter((v): v is number => v != null);
@@ -96,7 +98,7 @@ export function StreamChart({
       .y1((s) => yAlt(s.altitude as number));
 
     return { innerWidth, innerHeight, x, y, metricLine, elevationArea, ticks: y.ticks(4) };
-  }, [samples, metric, proposed]);
+  }, [samples, metric]);
 
   function handleMouseMove(event: React.MouseEvent<SVGSVGElement>) {
     if (!chart || !svgRef.current) return;
@@ -124,10 +126,13 @@ export function StreamChart({
   // decide whether an edit is on offer at all.
   const editorField = editorFieldFor(metric);
   const editable = samples.some((sample) => sample[editorField] != null);
-  const segments = (metric !== "cadence" && flagged?.[metric]) || [];
+  // The seconds a patch has already rewritten on the stream on screen, whatever wrote it (the
+  // editor, this page while it had quality cards, or an MCP call). The chart only shows them.
+  const repaired = (patchesQuery.data?.data ?? [])
+    .filter((patch) => patch.field === metric && patch.undone_at == null)
+    .flatMap((patch) => patch.segments);
   const times = samples.map((s) => s.t);
   const xs = samples.map((s) => s.x);
-  const proposals = (metric !== "cadence" && proposed?.[metric]) || [];
   const hovered = hoverIndex != null ? samples[hoverIndex] : null;
 
   return (
@@ -175,34 +180,23 @@ export function StreamChart({
           ))}
 
           <path d={chart.elevationArea(samples) ?? ""} fill="var(--line)" opacity={0.5} />
-          {segments.map((segment) => {
+          {repaired.map((segment) => {
             const [from, to] = segmentToX(segment, times, xs).map((v) => chart.x(v));
             return (
               <rect
                 key={segment.join("-")}
-                data-testid="flagged-range"
+                data-testid="repaired-range"
                 x={from}
                 y={0}
-                // A spike of a few seconds would otherwise be too thin to see.
+                // A repair of a few seconds would otherwise be too thin to see.
                 width={Math.max(to - from, 2)}
                 height={chart.innerHeight}
-                fill="var(--ember)"
-                opacity={0.18}
+                fill="var(--ink3)"
+                opacity={0.22}
               />
             );
           })}
           <path d={chart.metricLine(samples) ?? ""} fill="none" stroke={activeMetric.color} strokeWidth={2} />
-          {proposals.map((proposal) => (
-            <path
-              key={proposal.start_t}
-              data-testid="proposed-fill"
-              d={proposal.t.map((t, i) => `${i === 0 ? "M" : "L"}${chart.x(timeToX(t, times, xs))},${chart.y(proposal.proposed[i])}`).join("")}
-              fill="none"
-              stroke={activeMetric.color}
-              strokeWidth={2}
-              strokeDasharray="5,3"
-            />
-          ))}
 
           {hovered && (
             <g>
@@ -213,9 +207,10 @@ export function StreamChart({
         </g>
       </svg>
 
-      {segments.length > 0 && (
+      {repaired.length > 0 && (
         <div style={{ fontSize: 11, color: "var(--ink3)" }}>
-          Shaded: flagged by the data quality check.{proposals.length > 0 && " Dashed: proposed replacement (nothing changed yet)."}
+          Shaded: repaired by a patch - &quot;Edit data&quot; above opens the stream editor, where a repair can be
+          reviewed or undone.
         </div>
       )}
 
