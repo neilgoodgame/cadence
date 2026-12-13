@@ -1,6 +1,5 @@
-import type { RepairProposalSegment } from "../../api/types";
-import type { FlaggedSegments, ProposedSegments } from "./flaggedRanges";
-import { useCallback, useState } from "react";
+import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getStreamComparison, listActivitySources, setActivityPrimarySource } from "../../api/activities";
 import type { Activity, ActivitySourceSummary, StreamComparisonField } from "../../api/types";
@@ -219,61 +218,60 @@ function FieldSourcesCard({
   );
 }
 
-/** Issue #636 (part 1): reference-free data-quality checks on the activity's own heart rate and
- * power - shown whether or not any alternate source exists, since single-source (watch-only)
- * activities are exactly the ones with nothing to compare against. Detection only; patching
- * from a second source stays in each field's comparison panel below. */
-function DataQualityCard({
-  activityId,
-  athleteId,
-  onFlagged,
-  onProposed,
-}: {
-  activityId: string;
-  athleteId: string;
-  onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
-  onProposed?: (field: keyof ProposedSegments, segments: RepairProposalSegment[]) => void;
-}) {
-  // Stable, because StreamFlagsCard reports from an effect keyed on the callback.
-  const onHeartrate = useCallback((s: [number, number][]) => onFlagged?.("heartrate", s), [onFlagged]);
-  const onPower = useCallback((s: [number, number][]) => onFlagged?.("power", s), [onFlagged]);
-  const onHeartrateProposal = useCallback((s: RepairProposalSegment[]) => onProposed?.("heartrate", s), [onProposed]);
-  const onPowerProposal = useCallback((s: RepairProposalSegment[]) => onProposed?.("power", s), [onProposed]);
+/** Issue #671 PR 5: the entry to the stream editor, replacing the reference-free DATA QUALITY
+ * cards that ran detection here and offered repair inline. The editor does both closer to what
+ * they change, at full resolution and per-field; this card only has to say where they went and
+ * get you there. Streams with no recorded readings are left out - the editor refuses them too,
+ * and a link whose landing is "this activity recorded no power" is two clicks to nowhere. */
+function EditorEntryCard({ activity }: { activity: Activity }) {
+  const fields = (["heartrate", "power"] as const).filter((field) =>
+    field === "heartrate" ? activity.avg_hr != null : activity.avg_power != null,
+  );
+  if (fields.length === 0) {
+    return null;
+  }
 
   return (
-    <div style={{ background: "var(--card)", border: "1px solid var(--line)", borderRadius: 14, padding: "6px 22px 20px" }}>
-      <StreamFlagsCard
-        activityId={activityId}
-        athleteId={athleteId}
-        field="heartrate"
-        title="HEART RATE QUALITY"
-        onSegmentsChange={onHeartrate}
-        onProposalChange={onHeartrateProposal}
-      />
-      <StreamFlagsCard
-        activityId={activityId}
-        athleteId={athleteId}
-        field="power"
-        title="POWER QUALITY"
-        onSegmentsChange={onPower}
-        onProposalChange={onPowerProposal}
-      />
+    <div style={{ background: "var(--card)", border: "1px solid var(--line)", borderRadius: 14, padding: "20px 22px" }}>
+      <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", letterSpacing: "0.08em", marginBottom: 14 }}>
+        DATA QUALITY
+      </div>
+      <p style={{ fontSize: 13, color: "var(--ink2)", lineHeight: 1.5, margin: "0 0 14px", maxWidth: 640 }}>
+        Spot a stretch where the trace lies? Check it - and fix it - in the stream editor: it reads
+        the whole recording at one sample per second, previews what a repair would write, and
+        nothing is written until you apply it. Repairs stay undoable there.
+      </p>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {fields.map((field) => (
+          <Link
+            key={field}
+            to={`/activities/${activity.id}/edit/${field}`}
+            title="Open the stream editor"
+            style={{
+              border: "1px solid var(--ember)",
+              borderRadius: 9,
+              padding: "8px 14px",
+              fontSize: 13,
+              fontWeight: 700,
+              textDecoration: "none",
+              color: "var(--ember)",
+              background: "var(--ember-soft)",
+            }}
+          >
+            {field === "heartrate" ? "Edit heart rate data" : "Edit power data"} &rarr;
+          </Link>
+        ))}
+      </div>
     </div>
   );
 }
 
 /** Issue #503 (phase 4): per-field source selector (phases 1-3 built list/set-primary, but never
  * a frontend consumer for them) plus, once a non-primary source is picked, its agreement
- * comparison against the activity's current primary. */
-export function SourcesTab({
-  activity,
-  onFlagged,
-  onProposed,
-}: {
-  activity: Activity;
-  onFlagged?: (field: keyof FlaggedSegments, segments: [number, number][]) => void;
-  onProposed?: (field: keyof ProposedSegments, segments: RepairProposalSegment[]) => void;
-}) {
+ * comparison against the activity's current primary. The StreamFlagsCard inside the comparison
+ * panel is what #671 left here: the flag list and the patch-from-reference flow, for athletes
+ * with a second recording - repairing from the activity's own data lives in the editor now. */
+export function SourcesTab({ activity }: { activity: Activity }) {
   const sourcesQuery = useQuery({
     queryKey: ["activity-sources", activity.id],
     queryFn: () => listActivitySources(activity.id),
@@ -286,12 +284,7 @@ export function SourcesTab({
   if (sources.length === 0) {
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-        <DataQualityCard
-          activityId={activity.id}
-          athleteId={activity.athlete_id}
-          onFlagged={onFlagged}
-          onProposed={onProposed}
-        />
+        <EditorEntryCard activity={activity} />
         <div style={{ color: "var(--ink3)", fontSize: 13 }}>
           No alternate sensor streams stored for this activity - nothing has been attached onto it from another
           activity, and no second power candidate was found at parse time.
@@ -302,12 +295,7 @@ export function SourcesTab({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <DataQualityCard
-        activityId={activity.id}
-        athleteId={activity.athlete_id}
-        onFlagged={onFlagged}
-        onProposed={onProposed}
-      />
+      <EditorEntryCard activity={activity} />
       {FIELDS.map((f) => (
         <FieldSourcesCard
           key={f.key}

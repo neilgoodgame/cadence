@@ -400,6 +400,146 @@ describe("StreamEditorScreen", () => {
     expect(await screen.findByText("50 s")).toBeInTheDocument();
   });
 
+  it("refuses an End typed at or before the Start instead of deleting the region", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const end = await screen.findByLabelText("End for region 15:49");
+    // An End at or before the Start used to mean deletion: the resize reached the reducer, the
+    // reducer's normalize read end<=start as a shrink-to-delete, and a mistyped number ate the
+    // region without a trace. The row now stays, with the reason where the mistyping happened -
+    // deleting a stretch is Remove's job, where it reads as one.
+    fireEvent.change(end, { target: { value: "800" } });
+    fireEvent.blur(end);
+
+    expect(await screen.findByText(/End must be later than the start - use Remove/)).toBeInTheDocument();
+    expect(screen.getByTestId("region-row")).toBeInTheDocument();
+    expect(screen.getByText("19 s")).toBeInTheDocument();
+    // And the box shows the region's own end second again, not the 800 that was refused.
+    expect(screen.getByLabelText("End for region 15:49")).toHaveValue(949);
+  });
+
+  it("refuses a Start typed at or after the End, the same way", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const start = await screen.findByLabelText("Start for region 15:31");
+    // Dragged edges clamp and merge, but a typed reversal is not a merge someone meant.
+    fireEvent.change(start, { target: { value: "960" } });
+    fireEvent.blur(start);
+
+    expect(await screen.findByText(/Start must be earlier than the end - use Remove/)).toBeInTheDocument();
+    expect(screen.getByTestId("region-row")).toBeInTheDocument();
+    expect(screen.getByText("19 s")).toBeInTheDocument();
+    expect(screen.getByLabelText("Start for region 15:31")).toHaveValue(931);
+  });
+
+  it("shows the whole second a fractional entry rounds to, not the fraction", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const end = await screen.findByLabelText("End for region 15:49");
+    // 949.4 rounds to 949, which is where the region already ends, so nothing needs writing.
+    // The bug was in what stayed visible, not what was written: the box went on showing 949.4,
+    // advertising a fraction the region (and the whole-second wire format) cannot have.
+    fireEvent.change(end, { target: { value: "949.4" } });
+    fireEvent.blur(end);
+
+    expect(await screen.findByTestId("region-row")).toBeInTheDocument();
+    expect(screen.getByText("19 s")).toBeInTheDocument();
+    expect(screen.getByLabelText("End for region 15:49")).toHaveValue(949);
+  });
+
+  it("echoes the clamped second back when a typed entry cannot land where it says", async () => {
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 0, end_t: 4164, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    // A region over the whole recording: its edges sit at the two clamp bounds already.
+    const start = await screen.findByLabelText("Start for region 0:00");
+    // -5 clamps to 0, where the Start already sat. The edit "went through" and changed nothing
+    // - the box must not keep advertising -5, which is not a second this activity has.
+    fireEvent.change(start, { target: { value: "-5" } });
+    fireEvent.blur(start);
+    expect(screen.getByLabelText("Start for region 0:00")).toHaveValue(0);
+    expect(screen.getByText("4165 s")).toBeInTheDocument();
+
+    const end = screen.getByLabelText("End for region 69:24");
+    fireEvent.change(end, { target: { value: "99999" } });
+    fireEvent.blur(end);
+    expect(screen.getByLabelText("End for region 69:24")).toHaveValue(4164);
+    expect(screen.getByText("4165 s")).toBeInTheDocument();
+  });
+
+  it("drops the reversal notice when a chart-edge drag changes the stretch instead", async () => {
+    // The panel is 960x400 by viewBox, so with a same-sized box a client coordinate is a
+    // viewBox one (same trick StackedStreamChart.test.tsx uses; jsdom's default zero box reads
+    // as "nowhere to draw" and the chart would ignore every pointer event).
+    const box = { left: 0, top: 0, width: 960, height: 400, bottom: 0, right: 960, x: 0, y: 0, toJSON: () => ({}) };
+    const rectSpy = vi.spyOn(SVGElement.prototype, "getBoundingClientRect").mockReturnValue(box as unknown as DOMRect);
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const end = await screen.findByLabelText("End for region 15:49");
+    fireEvent.change(end, { target: { value: "800" } });
+    fireEvent.blur(end);
+    expect(await screen.findByText(/End must be later than the start/)).toBeInTheDocument();
+
+    // The notice complained about a second pair that no longer exists. The chart is on its full
+    // 0-4164 s window here, and a press at x 252 lands in the 16-unit-wide handle band around
+    // the region's drawn end edge (x ~250 at 949 s; verified by debug run: off-band presses
+    // zoom instead, nothing moves), so the drag reads as "move this end edge" - and releasing
+    // at x 270 commits the second under the pointer, ~1036, well past the 6-unit threshold.
+    // That is the region changing with no typing involved - the one way a stale notice could
+    // otherwise survive under a box that is fine now.
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.pointerDown(chart, { clientX: 252, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 262, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 270, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    // Proof it landed: the row re-headed to a new pair (and says "added by hand" - a resize
+    // makes the region manual), the End box rebuilt at the new second...
+    expect(await screen.findByTestId("region-row")).toHaveTextContent(/15:31–17:16/);
+    expect(screen.getByLabelText("End for region 17:16")).toBeInTheDocument();
+    // ...and the reversal notice is gone with the pair it complained about.
+    expect(screen.queryByText(/End must be later than the start/)).not.toBeInTheDocument();
+    rectSpy.mockRestore();
+  });
+
   it("refuses a multisport session and points at each leg instead", async () => {
     vi.mocked(getActivity).mockImplementation(async (id: string) => {
       if (id === "act_1") {

@@ -1,16 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { listStreamPatches, patchStream, proposeStreamRepair } from "../../api/activities";
+import { listStreamPatches, patchStream } from "../../api/activities";
 import {
-  type RepairMethod,
-  type RepairProposalSegment,
   type StreamComparisonField,
   type StreamFlagDetector,
   type StreamPatchMode,
 } from "../../api/types";
 import { FlagControls, ModelSummary } from "./FlagControls";
-import { errorMessage, METHOD_LABELS } from "./repairModel";
-import { ProposalPanel } from "./ProposalPanel";
+import { errorMessage } from "./repairModel";
 import { kindLabel, useFlagControls } from "./flagControlsModel";
 import { markStreamsChanged, streamKeys, useStreamWrites } from "./streamWrites";
 
@@ -70,24 +67,26 @@ interface Row {
   appliedExcludedFromHr: boolean;
 }
 
-/** Issues #540 (phase 6) / #636: detect -> propose a fix -> apply -> undo for one field's bad
- * stretches. With a reference source a stretch can also be patched from it (preview -> patch);
- * without one, "Propose fix" fills it by interpolation or from the power model (#636 part 2) and
- * "Apply" writes exactly that (part 3).
+/** Issues #540 (phase 6) / #636, narrowed by #671 PR 5. In the Sources tab's comparison panel
+ * this is the second-source story for one field: what the reference corroborates as wrong, and
+ * the "Patch from {reference}" preview/apply that copies its trusted values across. The inline
+ * "Propose fix" repair (interpolation / power model) is gone from here - the stream editor runs
+ * that same repair over the whole recording at full resolution, with a drawn preview, closer to
+ * where the mistake is actually visible.
  *
- * What is applied comes from GET .../streams/patches, not session state, so an applied patch
- * (and its Undo) is still there after a reload, and patches made elsewhere (e.g. by an MCP
- * client) show up too. Undo always passes the patch id, so it never depends on how many patches
- * are active on the activity. */
+ * What is applied still comes from GET .../streams/patches, not session state, so an applied
+ * patch (and its Undo) is still there after a reload, and patches made elsewhere - the editor,
+ * an MCP client - show up here too, repairs included: any patch stays undoable wherever it is
+ * visible, not only where it was written. Undo always passes the patch id, so it never depends
+ * on how many patches are active on the activity. */
 export function StreamFlagsCard({
   activityId,
   athleteId,
   field,
   referenceSourceId,
   referenceLabel,
-  title = "DATA QUALITY",
+  title = "FLAGS & PATCHES FROM REFERENCE",
   onSegmentsChange,
-  onProposalChange,
 }: {
   activityId: string;
   /** For following the threshold/TSS rebuild a write queues (issue #652), so the athlete-wide
@@ -98,17 +97,10 @@ export function StreamFlagsCard({
   referenceLabel?: string;
   title?: string;
   onSegmentsChange?: (segments: [number, number][]) => void;
-  /** The proposed replacement for the segment being reviewed (empty when none is). Same
-   * stable-callback requirement as onSegmentsChange. */
-  onProposalChange?: (segments: RepairProposalSegment[]) => void;
 }) {
   const queryClient = useQueryClient();
   const flags = useFlagControls(activityId, field, referenceSourceId);
   const [previewingKey, setPreviewingKey] = useState<string | null>(null);
-  // The segment whose proposed fix is open, and how it's being filled. Only one at a time.
-  const [proposing, setProposing] = useState<{ key: string; method: RepairMethod } | null>(null);
-  // Whether Apply keeps the repaired seconds out of HR-based stats (heart rate only).
-  const [excludeFromHr, setExcludeFromHr] = useState(false);
   // Applied patches for this field, from the server - keyed by segmentKey below so an applied
   // patch keeps rendering (see Row's own docstring) even once flagsQuery no longer reports it.
   const patchesQuery = useQuery({
@@ -184,23 +176,6 @@ export function StreamFlagsCard({
     enabled: previewingRow != null && referenceSourceId != null,
   });
 
-  const proposingRow = rows.find((r) => r.key === proposing?.key) ?? null;
-  const proposalQuery = useQuery({
-    queryKey: ["stream-repair-proposal", activityId, field, proposing?.key, proposing?.method],
-    queryFn: () =>
-      proposeStreamRepair(activityId, {
-        field: field as "heartrate" | "power",
-        segments: [[proposingRow!.startT, proposingRow!.endT]],
-        method: proposing!.method,
-      }),
-    enabled: proposingRow != null && (field === "heartrate" || field === "power"),
-  });
-  const proposalSegments = proposalQuery.data?.segments;
-
-  useEffect(() => {
-    onProposalChange?.(proposingRow ? (proposalSegments ?? []) : []);
-  }, [proposingRow, proposalSegments, onProposalChange]);
-
   // Everything derived from the stream, from one shared list (streamWrites): a write here must
   // refresh the same views the editor's would, including the editor's own chart data, or the
   // two views drift into showing different numbers for one stream.
@@ -216,7 +191,6 @@ export function StreamFlagsCard({
       }),
     onSuccess: (patched) => {
       setPreviewingKey(null);
-      setProposing(null);
       markStreamsChanged(queryClient, athleteId, patched, streamKeys(activityId, field));
     },
   });
@@ -286,93 +260,14 @@ export function StreamFlagsCard({
                       </button>
                     </>
                   ) : (
-                    <>
-                      {(field === "heartrate" || field === "power") && proposing?.key !== row.key && (
-                        <button style={SMALL_BUTTON} onClick={() => setProposing({ key: row.key, method: "auto" })}>
-                          Propose fix
-                        </button>
-                      )}
-                      {!isPreviewing && referenceSourceId != null && (
-                        <button style={SMALL_BUTTON} onClick={() => setPreviewingKey(row.key)}>
-                          Patch from {referenceLabel ?? "reference"}
-                        </button>
-                      )}
-                    </>
+                    !isPreviewing &&
+                    referenceSourceId != null && (
+                      <button style={SMALL_BUTTON} onClick={() => setPreviewingKey(row.key)}>
+                        Patch from {referenceLabel ?? "reference"}
+                      </button>
+                    )
                   )}
                 </div>
-
-                {proposing?.key === row.key && !row.appliedPatchId && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 11 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <label style={{ color: "var(--ink3)" }}>
-                        Fill{" "}
-                        <select
-                          value={proposing.method}
-                          onChange={(e) => setProposing({ key: row.key, method: e.target.value as RepairMethod })}
-                          style={{ fontSize: 11, padding: "2px 4px", background: "var(--card)", color: "var(--ink)" }}
-                        >
-                          {(Object.keys(METHOD_LABELS) as RepairMethod[])
-                            .filter((m) => m !== "model" || field === "heartrate")
-                            .map((m) => (
-                              <option key={m} value={m}>
-                                {METHOD_LABELS[m]}
-                              </option>
-                            ))}
-                        </select>
-                      </label>
-                      <div style={{ flex: 1 }} />
-                      {field === "heartrate" && (
-                        <label style={{ color: "var(--ink3)", display: "flex", alignItems: "center", gap: 4 }}>
-                          <input
-                            type="checkbox"
-                            checked={excludeFromHr}
-                            onChange={(e) => setExcludeFromHr(e.target.checked)}
-                          />
-                          Exclude from HR metrics
-                        </label>
-                      )}
-                      <button style={SMALL_BUTTON} onClick={() => setProposing(null)}>
-                        Close
-                      </button>
-                      <button
-                        style={SMALL_PRIMARY_BUTTON}
-                        disabled={!proposalSegments?.[0] || proposalQuery.isFetching || writes.apply.isPending}
-                        onClick={() =>
-                          writes.apply.mutate(
-                            {
-                              field: field as "heartrate" | "power",
-                              segments: [[row.startT, row.endT]],
-                              method: proposing!.method,
-                              proposal_stats: proposalSegments?.map((s) => s.stats),
-                              preview: false,
-                              ...(field === "heartrate" && excludeFromHr ? { exclude_from_hr_metrics: true } : {}),
-                            },
-                            // The panel showed what the server proposed; once applied, start fresh.
-                            {
-                              onSuccess: () => {
-                                setProposing(null);
-                                setExcludeFromHr(false);
-                              },
-                            },
-                          )
-                        }
-                      >
-                        {writes.apply.isPending ? "Applying…" : "Apply"}
-                      </button>
-                    </div>
-                    {proposalQuery.isLoading && <span style={{ color: "var(--ink3)" }}>Working out a fix…</span>}
-                    {proposalQuery.isError && (
-                      <span style={{ color: "var(--danger, #c0392b)" }}>{errorMessage(proposalQuery.error)}</span>
-                    )}
-                    {proposalSegments?.[0] && (
-                      <ProposalPanel
-                        segment={proposalSegments[0]}
-                        unit={field === "power" ? "W" : "bpm"}
-                        modelRmse={proposalQuery.data?.model?.rmse_bpm ?? null}
-                      />
-                    )}
-                  </div>
-                )}
 
                 {isPreviewing && !row.appliedPatchId && (
                   <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 11 }}>
@@ -397,9 +292,6 @@ export function StreamFlagsCard({
                       {patchMutation.isPending ? "Applying…" : "Apply patch"}
                     </button>
                   </div>
-                )}
-                {writes.apply.isError && proposing?.key === row.key && (
-                  <div style={{ fontSize: 11, color: "var(--danger, #c0392b)" }}>{errorMessage(writes.apply.error)}</div>
                 )}
                 {patchMutation.isError && patchMutation.variables?.key === row.key && (
                   <div style={{ fontSize: 11, color: "var(--danger, #c0392b)" }}>{errorMessage(patchMutation.error)}</div>

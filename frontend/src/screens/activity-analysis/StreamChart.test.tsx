@@ -1,27 +1,29 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderWithProviders } from "../../test/renderWithProviders";
 import { StreamChart } from "./StreamChart";
-import { getStreams } from "../../api/activities";
-import type { Activity, RepairProposalSegment } from "../../api/types";
+import { getStreams, listStreamPatches } from "../../api/activities";
+import type { Activity, StreamPatchSummary } from "../../api/types";
 
 vi.mock("../../api/activities");
 
 const ACTIVITY = { id: "act_1", has_gps: false, avg_power: null } as unknown as Activity;
 
-const PROPOSAL: RepairProposalSegment = {
-  start_t: 20,
-  end_t: 29,
-  method_used: "interpolate",
-  fallback: null,
-  anchors: { left: 130, right: 130 },
-  t: [20, 21, 22],
-  original: [178, 178, 178],
-  proposed: [130, 130, 130],
-  stats: { mean_delta: -48, max_abs_delta: 48 },
-};
+function patch(overrides: Partial<StreamPatchSummary> = {}): StreamPatchSummary {
+  return {
+    id: "pat_1",
+    field: "heartrate",
+    mode: "from_source",
+    detected_kind: null,
+    exclude_from_hr_metrics: false,
+    segments: [[20, 29]],
+    created_at: "2026-12-06T10:00:00Z",
+    undone_at: null,
+    ...overrides,
+  };
+}
 
 function mockStreams(fields?: Partial<Record<string, (number | null)[]>>) {
   const time = Array.from({ length: 60 }, (_, i) => i);
@@ -38,30 +40,60 @@ function mockStreams(fields?: Partial<Record<string, (number | null)[]>>) {
   });
 }
 
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockStreams();
+  vi.mocked(listStreamPatches).mockResolvedValue({ data: [] });
+});
+
 describe("StreamChart", () => {
-  it("shades flagged stretches and draws the proposed fill dashed over them", async () => {
-    mockStreams();
-    renderWithProviders(
-      <StreamChart activity={ACTIVITY} flagged={{ heartrate: [[20, 29]] }} proposed={{ heartrate: [PROPOSAL] }} />,
-    );
-
-    expect(await screen.findAllByTestId("flagged-range")).toHaveLength(1);
-    expect(screen.getAllByTestId("proposed-fill")).toHaveLength(1);
-    expect(screen.getByText(/Dashed: proposed replacement/)).toBeInTheDocument();
-  });
-
-  it("draws neither when nothing is flagged or proposed", async () => {
-    mockStreams();
+  it("shades the seconds an applied patch rewrote, and only for the stream on screen", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listStreamPatches).mockResolvedValue({
+      data: [patch({ field: "power", mode: "interpolate", segments: [[20, 29]] })],
+    });
+    // Heart rate is on screen first; the patch sits on the power stream.
     renderWithProviders(<StreamChart activity={ACTIVITY} />);
 
     await screen.findByRole("img", { name: "Activity stream chart" });
-    expect(screen.queryByTestId("flagged-range")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("proposed-fill")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("repaired-range")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Shaded: repaired by a patch/)).not.toBeInTheDocument();
+
+    // Switch to Power: the repaired stretch belongs to this stream now, so it shows, with the
+    // legend that says where to review or undo it.
+    await user.click(screen.getByRole("button", { name: "Power" }));
+
+    expect(await screen.findAllByTestId("repaired-range")).toHaveLength(1);
+    expect(screen.getByText(/Shaded: repaired by a patch/)).toBeInTheDocument();
+    // One fetch for all fields - the chart filters locally rather than refetching per metric.
+    expect(listStreamPatches).toHaveBeenCalledTimes(1);
+    expect(listStreamPatches).toHaveBeenCalledWith("act_1");
+  });
+
+  it("shades neither undone patches nor another field's", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listStreamPatches).mockResolvedValue({
+      data: [
+        patch({ id: "pat_1", field: "power", segments: [[30, 39]], undone_at: "2026-12-06T11:00:00Z" }),
+        patch({ id: "pat_2", field: "power", segments: [[45, 49]] }),
+        patch({ id: "pat_3", field: "heartrate", segments: [[10, 19]] }),
+      ],
+    });
+    // Power is on screen; its only *active* patch is pat_2, so exactly one stretch shades.
+    renderWithProviders(<StreamChart activity={{ ...ACTIVITY, avg_power: 250 }} />);
+
+    expect(await screen.findAllByTestId("repaired-range")).toHaveLength(1);
+
+    // On heart rate only the (active) heart-rate patch shades - the two power ones do not, and
+    // the undone power patch would not even on its own field.
+    await user.click(screen.getByRole("button", { name: "Heart Rate" }));
+
+    expect(await screen.findAllByTestId("repaired-range")).toHaveLength(1);
+    expect(screen.getByText(/Shaded: repaired by a patch/)).toBeInTheDocument();
   });
 
   it("links Edit data to the editor for the stream on screen", async () => {
     const user = userEvent.setup();
-    mockStreams();
     renderWithProviders(<StreamChart activity={{ ...ACTIVITY, avg_power: 250 }} />);
 
     await screen.findByRole("img", { name: "Activity stream chart" });

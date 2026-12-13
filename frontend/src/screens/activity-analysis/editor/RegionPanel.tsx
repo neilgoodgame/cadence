@@ -81,10 +81,19 @@ function secondsValue(value: number): string {
  * The boxes deliberately do not act per keystroke. Someone typing 960 into 950 passes through
  * "9", and a box that committed that put the End before the Start and deleted the region
  * mid-typing; a cleared box read as 0 and merged everything to its left. They commit on blur
- * or Enter instead, and only a refused commit rebuilds the boxes: a commit that took effect
- * changes the seconds written into its box's key, which rebuilds that box - and only that box -
- * on its own. The first cut rebuilt on every blur, which threw away the End box while a Tab
- * was moving focus into it, so editing a region's two edges in one go cost two clicks. */
+ * or Enter instead, and what happens then follows one rule: the box must end up showing what
+ * the region actually holds. A commit that took effect changes the seconds written into its
+ * box's key, which rebuilds that box on its own; a refused commit, and any typed number that
+ * clamps or rounds back to the second the edge already sits on ("949.4" over 949, 99999 at the
+ * end of the recording, "-5" at the start), bumps that box's rebuild counter so its text snaps
+ * back to the region. Both counters are per-edge and both rebuilds touch only the committed
+ * box - the first cut rebuilt every box on every blur, which threw away the End box while a
+ * Tab was moving focus into it, so editing a region's two edges in one go cost two clicks.
+ *
+ * A reversed pair is refused, not applied: typed reversal deletes nothing, because deleting a
+ * stretch is what Remove is for, where it reads as a deletion. A notice about one is dropped
+ * as soon as the region's seconds move (a chart-edge drag or a re-detect changes what the box
+ * sits on without any typing), so it never sits under a box that is fine now. */
 function RegionRow({
   region,
   conflict,
@@ -96,21 +105,56 @@ function RegionRow({
   onRegionChange: (action: RegionAction) => void;
   duration: number;
 }) {
-  const [revision, bumpRevision] = useState(0);
+  const [revision, setRevision] = useState<Record<"start" | "end", number>>({ start: 0, end: 0 });
+  const [notice, setNotice] = useState<Record<"start" | "end", string | null>>({ start: null, end: null });
+
+  // A notice belongs to the second pair it was typed against. When the region's seconds move
+  // without any typing - a chart-edge drag, a re-detect reshaping the stretch - the complaint
+  // no longer describes what is under it, so it is dropped on that render rather than waiting
+  // for the box to be typed in again. (Adjust-state-during-render: React reruns this component
+  // immediately with the cleared state.)
+  const [shownSeconds, setShownSeconds] = useState({ startT: region.startT, endT: region.endT });
+  if (shownSeconds.startT !== region.startT || shownSeconds.endT !== region.endT) {
+    setShownSeconds({ startT: region.startT, endT: region.endT });
+    setNotice({ start: null, end: null });
+  }
+
+  const rebuild = (edge: "start" | "end") => setRevision((r) => ({ ...r, [edge]: r[edge] + 1 }));
 
   const commit = (edge: "start" | "end", current: number, raw: string) => {
-    const value = Number(raw);
-    if (raw.trim() === "" || !Number.isFinite(value)) {
+    const parsed = Number(raw);
+    if (raw.trim() === "" || !Number.isFinite(parsed)) {
       // A cleared or junk box is "I typed nothing", not "the edge is zero" - but its text is
       // wrong now, and only a rebuild puts the region's own seconds back.
-      bumpRevision((r) => r + 1);
+      setNotice({ start: null, end: null });
+      rebuild(edge);
       return;
     }
-    // A real number needs no rebuild of anything, and bumping the revision here would rebuild
-    // the *other* box too - the one a Tab has just landed in. An unchanged number (tabbing
-    // through) commits nothing either.
-    if (value !== current) {
-      onRegionChange({ type: "resize", id: region.id, edge, time: value, duration });
+    // Whole seconds inside the recording - the reducer's clamp and rounding, done here too so
+    // the box can tell the truth afterwards whatever the number was. The reversed check reads
+    // the clamped number: a 931.4 End really means 931, i.e. no stretch left.
+    const typed = Math.round(parsed);
+    const clamped = Math.min(Math.max(0, typed), duration);
+    const reversed = edge === "end" ? clamped <= region.startT : clamped >= region.endT;
+    if (reversed) {
+      setNotice((n) => ({
+        ...n,
+        [edge]:
+          edge === "end"
+            ? "End must be later than the start - use Remove to delete the stretch."
+            : "Start must be earlier than the end - use Remove to delete the stretch.",
+      }));
+      rebuild(edge);
+      return;
+    }
+    setNotice({ start: null, end: null });
+    if (clamped !== current) {
+      onRegionChange({ type: "resize", id: region.id, edge, time: clamped, duration });
+    } else if (String(clamped) !== raw.trim()) {
+      // The typed number landed on the second this edge already sits at (949.4 over 949,
+      // 99999 at the end of the recording, -5 at 0): nothing to write, but the text must not
+      // go on advertising a second the region cannot have.
+      rebuild(edge);
     }
   };
 
@@ -118,7 +162,7 @@ function RegionRow({
     <label style={EDGE_LABEL_STYLE}>
       {edge === "start" ? "Start" : "End"}
       <input
-        key={`${edge}-${value}-${revision}`}
+        key={`${edge}-${value}-${revision[edge]}`}
         type="number"
         step={1}
         aria-label={`${edge === "start" ? "Start" : "End"} for region ${formatClock(value)}`}
@@ -131,6 +175,7 @@ function RegionRow({
         }}
         style={EDGE_INPUT_STYLE}
       />
+      {notice[edge] && <span style={{ color: "var(--danger, #c0392b)" }}>{notice[edge]}</span>}
     </label>
   );
 

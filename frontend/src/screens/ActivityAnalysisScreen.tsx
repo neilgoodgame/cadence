@@ -1,8 +1,7 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { getActivity } from "../api/activities";
-import type { RepairProposalSegment } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { SECTION_SPORTS } from "../lib/courseSections";
 import { ActivityBestEffortsCard } from "./activity-analysis/ActivityBestEffortsCard";
@@ -10,7 +9,6 @@ import { ActivitySectionsCard } from "./activity-analysis/ActivitySectionsCard";
 import { CommentsSection } from "./activity-analysis/CommentsSection";
 import { CurvesTab } from "./activity-analysis/CurvesTab";
 import { DuplicateBanner, DuplicatesCard } from "./activity-analysis/DuplicatesCard";
-import type { FlaggedSegments, ProposedSegments } from "./activity-analysis/flaggedRanges";
 import { Header } from "./activity-analysis/Header";
 import { HydrationBlock } from "./activity-analysis/HydrationBlock";
 import { LapsTab } from "./activity-analysis/LapsTab";
@@ -39,20 +37,10 @@ export function ActivityAnalysisScreen() {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
   const [tab, setTab] = useState<Tab>("stats");
-  // What the Sources tab's data-quality cards currently flag, for shading on the stream chart.
-  // Tagged with its activity so another activity's chart never shows it.
-  const [flagged, setFlagged] = useState<{ id?: string; segments: FlaggedSegments }>({ segments: {} });
-  const [proposed, setProposed] = useState<{ id?: string; segments: ProposedSegments }>({ segments: {} });
-  const onProposed = useCallback(
-    (field: keyof ProposedSegments, segments: RepairProposalSegment[]) =>
-      setProposed((prev) => ({ id, segments: { ...(prev.id === id ? prev.segments : {}), [field]: segments } })),
-    [id],
-  );
-  const onFlagged = useCallback(
-    (field: keyof FlaggedSegments, segments: [number, number][]) =>
-      setFlagged((prev) => ({ id, segments: { ...(prev.id === id ? prev.segments : {}), [field]: segments } })),
-    [id],
-  );
+  // The stream chart is read-only since #671 PR 5: it shades applied patches and offers the
+  // editor, but runs no detection and holds no proposal state. Detecting here (on every view
+  // of every activity, to shade something a third of athletes will never act on) is what the
+  // workbench moved away from; the editor runs checks when asked.
 
   const { data: activity, isLoading } = useQuery({
     queryKey: ["activity", id],
@@ -97,11 +85,7 @@ export function ActivityAnalysisScreen() {
           {activity.sport === "multisport" ? (
             <MultisportStreamChart activity={activity} />
           ) : (
-            <StreamChart
-              activity={activity}
-              flagged={tab === "sources" && flagged.id === id ? flagged.segments : undefined}
-              proposed={tab === "sources" && proposed.id === id ? proposed.segments : undefined}
-            />
+            <StreamChart activity={activity} />
           )}
         </div>
         <ActivityRouteMap activity={activity} />
@@ -137,7 +121,7 @@ export function ActivityAnalysisScreen() {
         {tab === "laps" && <LapsTab activityId={activity.id} sport={activity.sport} workoutId={activity.workout_id} athlete={user} />}
         {tab === "zones" && <ZonesTab activity={activity} athleteId={user.id} />}
         {tab === "curves" && <CurvesTab activityId={activity.id} />}
-        {tab === "sources" && <SourcesTab activity={activity} onFlagged={onFlagged} onProposed={onProposed} />}
+        {tab === "sources" && <SourcesTab activity={activity} />}
       </div>
 
       <CommentsSection activityId={activity.id} />
