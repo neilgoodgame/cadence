@@ -25,7 +25,13 @@ import org.springframework.boot.test.context.SpringBootTest;
  * writes, where the count would jump by ~900, not to police a handful of extra reads.
  *
  * <p>{@code hibernate.generate_statistics=true} lives here rather than on the shared
- * {@link IntegrationTest} base so the flag only ever applies to this one-test class.
+ * {@link IntegrationTest} base so the flag only ever applies to this one-test class. Note this
+ * class would NOT have caught the timezone bug found in review - an undo whose bulk UPDATE matches
+ * zero rows is cheap too - correctness under a non-UTC JVM zone is the value-asserting tests'
+ * job in {@link StreamPatchServiceIntegrationTest}, which are red for that bug. Run them
+ * non-UTC with
+ * {@code TZ=Europe/London JAVA_TOOL_OPTIONS="-Duser.timezone=Europe/London" ./gradlew
+ * integrationTest --rerun} (TZ alone is not enough: the JDBC driver reads the JVM default zone).
  */
 @SpringBootTest(properties = {
 		"cadence.garmin.encryption-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
@@ -87,7 +93,10 @@ class UnpatchRoundTripIntegrationTest extends IntegrationTest {
 		patch = streamPatchRepository.saveAndFlush(patch);
 
 		Statistics statistics = entityManagerFactory.unwrap(SessionFactoryImplementor.class).getStatistics();
-		statistics.setStatisticsEnabled(true);
+		// The spring.jpa property above is what turns counting on; assert that rather than
+		// forcing it here, so the cap below can never vacuously pass over disabled statistics
+		// (a disabled getPrepareStatementCount() answers 0, which is below any cap).
+		assertThat(statistics.isStatisticsEnabled()).as("hibernate.generate_statistics").isTrue();
 		statistics.clear();
 
 		streamPatchService.unpatchStream(activity.getId(), patch.getId());

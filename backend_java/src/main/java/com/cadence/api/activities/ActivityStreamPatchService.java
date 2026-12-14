@@ -13,8 +13,9 @@ import com.cadence.api.common.error.ValidationException;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.Query;
-import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -369,9 +370,29 @@ public class ActivityStreamPatchService {
 	 * as {@code coerceToInteger(null)} always returned). The {@code ts = v.ts} join condition
 	 * is not decoration: record is partitioned on ts, and without a ts predicate the UPDATE
 	 * fans out across all ~126 monthly partitions (see RecordRepository's own warnings). A
-	 * second's hr_excluded flag is cleared whenever its value is rewritten or the patch asked
-	 * for its seconds kept out of HR stats - the same rule {@code setRecordFieldValue} applied
-	 * field-wide, just evaluated in the WHERE clause. */
+	 * second's hr_excluded flag is cleared whenever the old per-row loop would have rewritten
+	 * it: on any rewritten value (what {@code setRecordFieldValue} did field-wide) and, for a
+	 * flagged patch, on every second it covered.
+	 *
+	 * <p>The ts values travel as UTC {@code OffsetDateTime}s under an explicit
+	 * {@code CAST(... AS timestamptz)}. Both halves matter. Without the cast, Postgres infers the
+	 * VALUES column as plain {@code text} from the untyped parameter and the join fails outright
+	 * ({@code operator does not exist: timestamp with time zone = text}); without the
+	 * offset-carrying binding, the wall-clock text a {@code java.sql.Timestamp} serializes to is
+	 * read back in the session's time zone (pgjdbc sets it from the JVM default), and the whole
+	 * restore silently matches zero rows on any non-UTC JVM - caught in the PR review, reproduced
+	 * under Europe/London, where it left the stream unrepaired while {@code undone_at} was
+	 * stamped. {@code OffsetDateTime.toString()} always carries the offset, so the comparison
+	 * resolves to the same instant under every zone; the value-asserting tests in
+	 * StreamPatchServiceIntegrationTest fail if that ever regresses, given a non-UTC test run:
+	 * {@code TZ=Europe/London JAVA_TOOL_OPTIONS="-Duser.timezone=Europe/London" ./gradlew
+	 * integrationTest --tests ... --rerun}.
+	 *
+	 * <p>No zero-restore guard: the obvious one (count the pending rows with the same WHERE, then
+	 * fail if the UPDATE changed fewer) is self-referential - a join that silently matches nothing
+	 * reports zero rows as "pending" too, so it cannot tell "nothing to restore" apart from
+	 * "restore broken", and it costs a round-trip per chunk. The zone bug this class just had is
+	 * caught by those tests under all three zones instead. */
 	@Transactional
 	public StreamPatch unpatchStream(String activityId, String patchId) {
 		StreamPatch patch = activePatch(activityId, patchId);
@@ -412,8 +433,10 @@ public class ActivityStreamPatchService {
 		if (restores.isEmpty()) {
 			return;
 		}
-		boolean clearHrExcluded = "heartrate".equals(patch.getField()) || patch.isExcludeFromHrMetrics();
-
+		// The old loop cleared the flag on rewritten values (setRecordFieldValue did that
+		// field-wide for heartrate) and, additionally for a flagged patch, on every covered
+		// second - the OR keeps that extra arm, so this stays the old rule exactly.
+		boolean clearHr = "heartrate".equals(patch.getField()) || patch.isExcludeFromHrMetrics();
 		for (int from = 0; from < restores.size(); from += RESTORE_CHUNK_SECONDS) {
 			List<Object[]> chunk = restores.subList(from, Math.min(from + RESTORE_CHUNK_SECONDS, restores.size()));
 			StringBuilder tuples = new StringBuilder();
@@ -425,13 +448,15 @@ public class ActivityStreamPatchService {
 				// nulls are literals here only because there are few and they have no injection
 				// surface; real values go through parameters.
 				String valueSql = value == null ? "NULL" : ":v" + i;
-				tuples.append("(CAST(:t").append(i).append(" AS integer), CAST(:ts").append(i).append(" AS timestamp), ")
-						.append("CAST(").append(valueSql).append(" AS integer))");
+				// The timestamptz cast types the VALUES column for the r.ts = v.ts join (see the
+				// unpatchStream Javadoc); the OffsetDateTime binding below keeps the instant exact.
+				tuples.append("(CAST(:t").append(i).append(" AS integer), CAST(:ts").append(i)
+						.append(" AS timestamptz), CAST(").append(valueSql).append(" AS integer))");
 			}
-			String sql = "UPDATE record r SET " + column + " = v.val" + (clearHrExcluded ? ", hr_excluded = false" : "")
+			String match = "(r." + column + " IS DISTINCT FROM v.val" + (clearHr ? " OR r.hr_excluded" : "") + ")";
+			String sql = "UPDATE record r SET " + column + " = v.val" + (clearHr ? ", hr_excluded = false" : "")
 					+ " FROM (VALUES " + tuples + ") v(t, ts, val)"
-					+ " WHERE r.activity_id = :aid AND r.ts = v.ts AND r.t = v.t AND (r." + column
-					+ " IS DISTINCT FROM v.val" + (clearHrExcluded ? " OR r.hr_excluded" : "") + ")";
+					+ " WHERE r.activity_id = :aid AND r.ts = v.ts AND r.t = v.t AND " + match;
 
 			Query query = entityManager.createNativeQuery(sql);
 			query.setParameter("aid", activityId);
@@ -439,7 +464,7 @@ public class ActivityStreamPatchService {
 				Object[] row = chunk.get(i);
 				Integer value = (Integer) row[2];
 				query.setParameter("t" + i, (Integer) row[0]);
-				query.setParameter("ts" + i, Timestamp.from((Instant) row[1]));
+				query.setParameter("ts" + i, OffsetDateTime.ofInstant((Instant) row[1], ZoneOffset.UTC));
 				if (value != null) {
 					query.setParameter("v" + i, value);
 				}
