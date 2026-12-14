@@ -12,6 +12,8 @@ import com.cadence.api.common.error.UnprocessableEntityException;
 import com.cadence.api.common.error.ValidationException;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.Query;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -335,47 +337,114 @@ public class ActivityStreamPatchService {
 		throw new IllegalStateException("Expected a number in previousValues, got " + value.getClass());
 	}
 
+	/** Seconds restored per bulk UPDATE statement (issue #687). Only sizing matters: 500 rows is
+	 * 1500 parameters, far under Postgres' 65535-parameter limit, while an 889-second Undo - the
+	 * size that took 13.5 s on staging as 889 individual UPDATEs - becomes two statements. */
+	private static final int RESTORE_CHUNK_SECONDS = 500;
+
+	/** The Record columns a patch can name (patchStream validates fields against the same
+	 * whitelist at patch time; unpatch reads the field back from a stored row, so it re-checks).
+	 * Column names double as SQL text below - they come from this closed set, never from input,
+	 * so there is no injection path. All three columns are integer-typed. */
+	private static final Map<String, String> UNPATCHABLE_COLUMNS = Map.of(
+			"power", "power",
+			"heartrate", "heartrate",
+			"cadence", "cadence");
+
 	/** Restores {@link Record}'s field values at the patch's segments from previousValues, sets
 	 * undoneAt, and re-runs the recompute cascade. The {@link StreamPatch} row itself is kept
 	 * (not deleted) - see {@link StreamPatch}'s own "accepted consequence" note on why this
-	 * leaves fromSource permanently blocked from deletion even after undo. */
+	 * leaves fromSource permanently blocked from deletion even after undo.
+	 *
+	 * <p>Issue #687: the restore is one bulk UPDATE per chunk of seconds rather than one UPDATE
+	 * per row. The staging trace behind that issue measured a 13.5 s Undo whose transaction
+	 * serialized ~1000 database round-trips, 889 of them single-row UPDATEs issued by
+	 * {@code saveAll} with no JDBC batching configured; on staging's RDS latency and
+	 * memory-capped box every one of them waited for its own answer. The bulk shape matches
+	 * what Django's unpatch_stream has always done ({@code Record.objects.bulk_update}), and it
+	 * also stops hydrating 889 Record entities that nothing downstream would read - the
+	 * recompute services query scalar projections. Seconds whose stored value already equals
+	 * the original are skipped in the SQL ({@code IS DISTINCT FROM}), same net effect as the
+	 * old per-row {@code Objects.equals} check; a null original restores a gap (set directly,
+	 * as {@code coerceToInteger(null)} always returned). The {@code ts = v.ts} join condition
+	 * is not decoration: record is partitioned on ts, and without a ts predicate the UPDATE
+	 * fans out across all ~126 monthly partitions (see RecordRepository's own warnings). A
+	 * second's hr_excluded flag is cleared whenever its value is rewritten or the patch asked
+	 * for its seconds kept out of HR stats - the same rule {@code setRecordFieldValue} applied
+	 * field-wide, just evaluated in the WHERE clause. */
 	@Transactional
 	public StreamPatch unpatchStream(String activityId, String patchId) {
 		StreamPatch patch = activePatch(activityId, patchId);
-		List<Integer> patchedTs = patch.getPreviousValues().keySet().stream().map(Integer::parseInt).toList();
-		Map<Integer, Record> rowsByT = new HashMap<>();
-		for (Record row : recordRepository.findByActivityIdAndTIn(activityId, patchedTs)) {
-			rowsByT.put(row.getT(), row);
-		}
-
-		List<Record> changedRows = new ArrayList<>();
-		for (Map.Entry<String, Object> entry : patch.getPreviousValues().entrySet()) {
-			int t = Integer.parseInt(entry.getKey());
-			Record row = rowsByT.get(t);
-			if (row == null) {
-				continue;
-			}
-			Integer originalValue = coerceToInteger(entry.getValue());
-			boolean changed = false;
-			if (!Objects.equals(ActivityMergeApplyService.getRecordFieldValue(row, patch.getField()), originalValue)) {
-				ActivityMergeApplyService.setRecordFieldValue(row, patch.getField(), originalValue);
-				changed = true;
-			}
-			if (patch.isExcludeFromHrMetrics() && row.isHrExcluded()) {
-				// Issue #636 part 3b. The overlap rule means no other active patch can hold these seconds.
-				row.setHrExcluded(false);
-				changed = true;
-			}
-			if (changed) {
-				changedRows.add(row);
-			}
-		}
-		if (!changedRows.isEmpty()) {
-			recordRepository.saveAll(changedRows);
-		}
+		restorePreviousValues(activityId, patch);
 		patch.setUndoneAt(Instant.now());
 		patch = streamPatchRepository.save(patch);
 		postProcessingService.recomputeAfterMerge(activityId);
 		return patch;
+	}
+
+	private void restorePreviousValues(String activityId, StreamPatch patch) {
+		String column = UNPATCHABLE_COLUMNS.get(patch.getField());
+		if (column == null) {
+			throw new IllegalStateException("Unpatch does not know how to restore field " + patch.getField() + ".");
+		}
+		List<Integer> patchedTs = patch.getPreviousValues().keySet().stream().map(Integer::parseInt).toList();
+		if (patchedTs.isEmpty()) {
+			return;
+		}
+		Map<Integer, Instant> tsByT = new HashMap<>();
+		for (RecordRepository.StreamSecond second : recordRepository.findStreamSecondsByActivityIdAndTIn(activityId,
+				patchedTs)) {
+			tsByT.put(second.getT(), second.getTs());
+		}
+
+		// One (t, ts, originalValue) per second that still exists, and only values this service
+		// can type-check. Seconds missing from Record are skipped, as the per-row loop always
+		// did; a non-numeric previousValue on an existing second still fails loudly.
+		List<Object[]> restores = new ArrayList<>();
+		for (Map.Entry<String, Object> entry : patch.getPreviousValues().entrySet()) {
+			int t = Integer.parseInt(entry.getKey());
+			Instant ts = tsByT.get(t);
+			if (ts == null) {
+				continue;
+			}
+			restores.add(new Object[] { t, ts, coerceToInteger(entry.getValue()) });
+		}
+		if (restores.isEmpty()) {
+			return;
+		}
+		boolean clearHrExcluded = "heartrate".equals(patch.getField()) || patch.isExcludeFromHrMetrics();
+
+		for (int from = 0; from < restores.size(); from += RESTORE_CHUNK_SECONDS) {
+			List<Object[]> chunk = restores.subList(from, Math.min(from + RESTORE_CHUNK_SECONDS, restores.size()));
+			StringBuilder tuples = new StringBuilder();
+			for (int i = 0; i < chunk.size(); i++) {
+				if (i > 0) {
+					tuples.append(", ");
+				}
+				Integer value = (Integer) chunk.get(i)[2];
+				// nulls are literals here only because there are few and they have no injection
+				// surface; real values go through parameters.
+				String valueSql = value == null ? "NULL" : ":v" + i;
+				tuples.append("(CAST(:t").append(i).append(" AS integer), CAST(:ts").append(i).append(" AS timestamp), ")
+						.append("CAST(").append(valueSql).append(" AS integer))");
+			}
+			String sql = "UPDATE record r SET " + column + " = v.val" + (clearHrExcluded ? ", hr_excluded = false" : "")
+					+ " FROM (VALUES " + tuples + ") v(t, ts, val)"
+					+ " WHERE r.activity_id = :aid AND r.ts = v.ts AND r.t = v.t AND (r." + column
+					+ " IS DISTINCT FROM v.val" + (clearHrExcluded ? " OR r.hr_excluded" : "") + ")";
+
+			Query query = entityManager.createNativeQuery(sql);
+			query.setParameter("aid", activityId);
+			for (int i = 0; i < chunk.size(); i++) {
+				Object[] row = chunk.get(i);
+				Integer value = (Integer) row[2];
+				query.setParameter("t" + i, (Integer) row[0]);
+				query.setParameter("ts" + i, Timestamp.from((Instant) row[1]));
+				if (value != null) {
+					query.setParameter("v" + i, value);
+				}
+			}
+			query.executeUpdate();
+		}
 	}
 }

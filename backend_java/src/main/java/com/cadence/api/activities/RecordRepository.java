@@ -34,6 +34,20 @@ public interface RecordRepository extends JpaRepository<Record, RecordId> {
 	@Query("select r from Record r where r.id.activityId = :activityId and r.t in :ts")
 	List<Record> findByActivityIdAndTIn(@Param("activityId") String activityId, @Param("ts") Collection<Integer> ts);
 
+	/** Issue #687: the same seconds as scalars rather than entities, for
+	 * ActivityStreamPatchService.unpatchStream's bulk restore - it needs each second's own {@code ts}
+	 * only to steer the bulk UPDATE onto the right partition (record is partitioned on ts, and the
+	 * join below prunes by it), not the field values, which the UPDATE compares in-database. */
+	interface StreamSecond {
+		int getT();
+
+		Instant getTs();
+	}
+
+	@Query("select r.t as t, r.id.ts as ts from Record r where r.id.activityId = :activityId and r.t in :ts")
+	List<StreamSecond> findStreamSecondsByActivityIdAndTIn(@Param("activityId") String activityId,
+			@Param("ts") Collection<Integer> ts);
+
 	/** Just (t, distance_km), as scalars rather than managed Record entities - for callers that
 	 * scan many activities' streams inside one transaction, where every entity a full
 	 * findByActivityIdOrderByT loads stays in the persistence context until the transaction ends.
