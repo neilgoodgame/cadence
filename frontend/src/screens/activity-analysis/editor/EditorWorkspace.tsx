@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { listStreamPatches } from "../../../api/activities";
-import type { Sport, StreamFlags } from "../../../api/types";
+import type { Sport } from "../../../api/types";
 import { Card } from "../../../components/Card";
 import { useFlagControls } from "../flagControlsModel";
 import { ApplyCard } from "./ApplyCard";
@@ -150,32 +150,36 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
     queryFn: () => listStreamPatches(activityId, field),
   });
 
-  // Issue #683, second cut after the PR review. The check's result seeds the region list only
-  // while it describes the stream as it now stands, and "as it now stands" needs the request,
-  // not the object: React Query reuses the data object when a re-check comes back deep-equal,
-  // and after an Undo the old answer is the current truth - a guard on identity swallows a
-  // Re-detect the person actually asked for, and cannot tell a switch-back to another
-  // detector's cached pre-write answer apart from a fresh one either.
+  // Issue #683, third cut. The check's result seeds the region list only while it describes the
+  // stream as it now stands, and "as it now stands" needs the request AND freshness: React
+  // Query reuses the data object when a re-check comes back deep-equal (identity cannot
+  // distinguish the press-time cache from an answer to the press - dataUpdatedAt can, it
+  // advances on every successful fetch, shared object or not), and the query cache outlives
+  // both writes and visits, so "data present" alone cannot be trusted even for the very first
+  // press.
   //
   // The gate: state, adjusted during render (the RegionRow pattern) rather than a ref, which
-  // the react-hooks/refs rule - and honest rerenders - prefer. Its `stale` field mirrors
-  // checksStale, so any render where the two disagree IS a transition: a write locks the seed,
-  // a check-on-request re-arms it around a snapshot of the cache held at that moment. The
-  // writes and requests are exactly those transitions (ApplyCard marks stale; Detect,
-  // Re-detect and a detector change clear it, and all three start a fetch). Seeding skips data
-  // matching the snapshot, so what is refused is the press-time cache - which predates the
-  // write - never a fresh answer that merely looks like it: dataUpdatedAt advances on every
-  // successful fetch, shared object or not. And a mount never seeds at all: detection starts
-  // switched off (detectEnabled), which is also the condition under which an unrequested
-  // result - the 5-minute query cache carrying a pre-write check from an earlier visit, or
-  // a mid-write remount - must not pour into the regions before anyone asked.
-  const [gate, setGate] = useState<{ stale: boolean; stamp: number; data: StreamFlags | undefined }>({
-    stale: false,
-    stamp: -1,
-    data: undefined,
-  });
-  if (detection.checksStale !== gate.stale) {
-    setGate({ stale: detection.checksStale, stamp: detection.dataUpdatedAt, data: detection.data });
+  // the react-hooks/refs rule - and honest rerenders - prefer. Its snapshot holds the check
+  // result that was merely SAVED when the current request began; seeding skips data matching
+  // it. Snapshots exist from the first render (a 5-minute-cache result from an earlier visit
+  // is pre-write data, whoever pressed), and are re-taken on the transitions that begin a
+  // fresh look: a write (locks via stale), a check-on-request (clears stale), or a detector
+  // switch (a switch-back to another detector's saved pre-write answer must not paint either,
+  // and mid-write it stays locked - switching is not a request). A press over a snapshot
+  // shows nothing until the answer arrives; if that fails, nothing stale stays behind.
+  const [gate, setGate] = useState(() => ({
+    stale: detection.checksStale,
+    kind: detection.kind,
+    stamp: detection.dataUpdatedAt,
+    data: detection.data,
+  }));
+  if (detection.checksStale !== gate.stale || detection.kind !== gate.kind) {
+    setGate({
+      stale: detection.checksStale,
+      kind: detection.kind,
+      stamp: detection.dataUpdatedAt,
+      data: detection.data,
+    });
   }
   useEffect(() => {
     if (!detection.data || !detection.detectEnabled || gate.stale) {

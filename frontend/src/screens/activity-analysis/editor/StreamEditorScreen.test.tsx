@@ -907,6 +907,89 @@ describe("StreamEditorScreen", () => {
     expect(await screen.findByTestId("region-row")).toBeInTheDocument();
   });
 
+  // Leftover from the second PR review: pressing Detect must not paint the SAVED result of an
+  // earlier visit while the new check runs (and must not keep it if the check fails). The
+  // 150 ms mocks keep the window open; the 40 ms probes catch the flash that fast mocks skip.
+
+  it("does not paint a saved check's stretches while the new check is running", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "all", undefined, {}], flags([
+      { start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    ride();
+    vi.mocked(detectStreamFlags).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return flags([{ start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null }]);
+    });
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    expect(screen.queryByText("15:31–15:49")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // 40 ms in: the check is mid-flight and the saved 15:31-15:49 must not be on the list.
+    expect(screen.queryByText("15:31–15:49")).not.toBeInTheDocument();
+
+    // 150 ms in: the fresh answer arrives, and THAT is what shows.
+    expect(await screen.findByText("33:20–34:59")).toBeInTheDocument();
+  });
+
+  it("keeps the list empty when a re-check on a saved result fails", async () => {
+    // The lasting half of the leftover: a flash is ugly, but a FAILED check would leave the old
+    // stretches in place indefinitely - possibly predating a repair made since they were found.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "all", undefined, {}], flags([
+      { start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    ride();
+    vi.mocked(detectStreamFlags).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      throw new Error("the check failed");
+    });
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    await settle(250);
+
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not paint a switched detector's saved result either", async () => {
+    // Same hole, second flavour: the person ran two detectors earlier, switches to the cached
+    // one now, and presses Detect - neither the switch nor the press may fill the list from
+    // what was saved before the write that happens to be in that detector's cache.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "all", undefined, {}], flags([
+      { start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "spike", undefined, {}], flags([
+      { start_t: 25, end_t: 913, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    ride();
+    vi.mocked(detectStreamFlags).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return flags([{ start_t: 3000, end_t: 3050, reference_confirmed: false, kinds: ["spike"], multiplier: null }]);
+    });
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Spikes" }));
+    expect(screen.queryByText("0:25–15:13")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(screen.queryByText("0:25–15:13")).not.toBeInTheDocument();
+
+    expect(await screen.findByText("50:00–50:50")).toBeInTheDocument();
+  });
+
   it("refuses a multisport session and points at each leg instead", async () => {
     vi.mocked(getActivity).mockImplementation(async (id: string) => {
       if (id === "act_1") {
