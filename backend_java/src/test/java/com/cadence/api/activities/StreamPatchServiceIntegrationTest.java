@@ -15,6 +15,7 @@ import com.cadence.api.users.User;
 import com.cadence.api.users.UserRepository;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
@@ -249,6 +250,98 @@ class StreamPatchServiceIntegrationTest extends IntegrationTest {
 
 		assertThatThrownBy(() -> streamPatchService.unpatchStream(fixture.target().getId(), "pat_doesnotexist"))
 				.isInstanceOf(UnprocessableEntityException.class);
+	}
+
+	/** Issue #687: the restore became one bulk UPDATE per 500 seconds instead of one UPDATE per
+	 * row (889 per-row UPDATEs were the staging Undo's 13.5 s). 1200 seconds exercises all
+	 * three chunks and both boundaries, and every second must come back - a chunk that skipped,
+	 * duplicated, or wrote the wrong second would show up in this sweep. */
+	@Test
+	void unpatchRestoresEverySecondAcrossTheChunkBoundary() {
+		User athlete = newAthlete("java-patch-bulk-undo@example.cc");
+		Activity target = newActivity(athlete, "Bulk undo", "Edge 530");
+		Activity source = newActivity(athlete, "Bulk source", "FR24");
+		addRecordsWith(target, 1200, (record, t) -> record.setPower(t % 2 == 0 ? 200 : 210));
+		addConstant(source, 1200, "power", 220);
+		var attach = sourceService.attachStream(target.getId(), source.getId(), "power", 0, false, null);
+
+		StreamPatchResult applied = streamPatchService.patchStream(target.getId(), "power", attach.sourceId(),
+				List.of(new Segment(0, 1199)), null, null, false);
+
+		// The patch itself must have rewritten the whole range, or the undo asserts nothing.
+		assertThat(recordRepository.findByActivityIdOrderByT(target.getId()))
+				.allSatisfy(record -> assertThat(record.getPower()).isEqualTo(220));
+
+		streamPatchService.unpatchStream(target.getId(), applied.patchId());
+
+		assertThat(recordRepository.findByActivityIdOrderByT(target.getId())).hasSize(1200)
+				.allSatisfy(record -> assertThat(record.getPower())
+						.isEqualTo(record.getT() % 2 == 0 ? 200 : 210));
+	}
+
+	/** Issue #687 + #636 part 3b. The old per-row loop cleared hr_excluded on a second whose
+	 * value it rewrote and, when the patch was flagged, on every second it covered; the bulk
+	 * UPDATE's WHERE clause reproduces that (`IS DISTINCT FROM ... OR hr_excluded`). Seconds
+	 * 20..29 exist for exactly that flag-only case: the value already equals the original, so
+	 * only the flag changes. 40..49 must not be touched at all (no value difference, no flag
+	 * set), and only the patch's own seconds 10..49 are in play. */
+	@Test
+	void unpatchRestoresHeartRateAndClearsTheHrExcludedFlagOnItsSeconds() {
+		Activity activity = newActivity(newAthlete("java-patch-hr-undo@example.cc"), "Hr undo", "H10");
+		addRecordsWith(activity, 50, (record, t) -> {
+			if (t >= 10) {
+				record.setHeartrate(t < 20 ? 150 : t < 40 ? (t >= 30 ? 160 : 140) : 140);
+				record.setHrExcluded(t < 30);
+			}
+		});
+		Map<String, Object> previousValues = new LinkedHashMap<>();
+		for (int t = 10; t < 50; t++) {
+			previousValues.put(String.valueOf(t), 140);
+		}
+		StreamPatch patch = new StreamPatch();
+		patch.setActivity(activity);
+		patch.setField("heartrate");
+		patch.setMode("interpolate");
+		patch.setExcludeFromHrMetrics(true);
+		patch.setSegments(List.of(List.of(10, 49)));
+		patch.setPreviousValues(previousValues);
+		patch = streamPatchRepository.saveAndFlush(patch);
+
+		streamPatchService.unpatchStream(activity.getId(), patch.getId());
+
+		List<Record> records = recordRepository.findByActivityIdOrderByT(activity.getId());
+		for (int t = 10; t < 50; t++) {
+			assertThat(records.get(t).getHeartrate()).as("restored at t=" + t).isEqualTo(140);
+			assertThat(records.get(t).isHrExcluded()).as("flag cleared at t=" + t).isFalse();
+		}
+		assertThat(records.get(9).getHeartrate()).isNull(); // the patch's seconds start at 10
+		assertThat(records.get(9).isHrExcluded()).isFalse();
+	}
+
+	/** A null in previousValues is a recorded absence, not junk: the per-row loop restored it
+	 * via the setter (coerceToInteger(null) == null), and the bulk form must keep restoring the
+	 * gap - a repaired second whose original was empty comes back empty. */
+	@Test
+	void unpatchRestoresNullOriginalsAsGaps() {
+		Activity activity = newActivity(newAthlete("java-patch-null-undo@example.cc"), "Null undo", "H10");
+		addRecordsWith(activity, 10, (record, t) -> record.setHeartrate(170 + t));
+		Map<String, Object> previousValues = new LinkedHashMap<>();
+		previousValues.put("3", null);
+		previousValues.put("4", 141);
+		StreamPatch patch = new StreamPatch();
+		patch.setActivity(activity);
+		patch.setField("heartrate");
+		patch.setMode("interpolate");
+		patch.setSegments(List.of(List.of(3, 4)));
+		patch.setPreviousValues(previousValues);
+		patch = streamPatchRepository.saveAndFlush(patch);
+
+		streamPatchService.unpatchStream(activity.getId(), patch.getId());
+
+		List<Record> records = recordRepository.findByActivityIdOrderByT(activity.getId());
+		assertThat(records.get(3).getHeartrate()).isNull();
+		assertThat(records.get(4).getHeartrate()).isEqualTo(141);
+		assertThat(records.get(5).getHeartrate()).isEqualTo(175); // untouched
 	}
 
 	/** Code review finding: segments="flagged" skipped the sanity cap entirely on the theory
