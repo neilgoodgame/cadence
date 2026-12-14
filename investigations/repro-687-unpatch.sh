@@ -16,8 +16,10 @@
 # activity-wide recompute (which runs over the whole stream either way); the
 # concurrent run asks whether read slowness reproduces without staging's constraints.
 #
-# Usage (from repo root): infra/scripts/repro-687-unpatch.sh <seed|measure> [args]
+# Usage (from repo root): investigations/repro-687-unpatch.sh <seed|measure> [args]
 # Env overrides: DB_CONTAINER, BACKEND_CONTAINER, NET, HELPER (curl image), API_HOST
+# Warning: STATE caches a live bearer token as plaintext under /tmp (local dev token
+# only - this harness never runs against staging). Delete the file when done.
 set -eu
 
 DB_CONTAINER="${DB_CONTAINER:-backend_java-db-1}"
@@ -97,7 +99,7 @@ VALUES ('pat_repro687', 'act_repro687', 'heartrate', 'interpolate', false,
 measure() {
 	MODE="${1:-solo}"
 	. "$STATE"
-	echo "== warm cache with one unauthenticated-but-authorized read =="
+	echo "== warm cache with one authorized read (the harness sends the bearer token) =="
 	http GET "/v1/activities/$ACTIVITY_ID" > /dev/null
 	sql "ALTER SYSTEM SET log_min_duration_statement = '0'" > /dev/null
 	sql "SELECT pg_reload_conf()" > /dev/null
