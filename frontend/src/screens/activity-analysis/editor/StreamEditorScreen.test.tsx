@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderWithProviders } from "../../../test/renderWithProviders";
 import { StreamEditorScreen } from "./StreamEditorScreen";
@@ -48,8 +49,8 @@ function streams(length = 60): StreamsResponse {
   };
 }
 
-function renderEditor(route: string) {
-  return renderWithProviders(<StreamEditorScreen />, { route, path: ROUTE_PATH });
+function renderEditor(route: string, client?: QueryClient) {
+  return renderWithProviders(<StreamEditorScreen />, { route, path: ROUTE_PATH, client });
 }
 
 function flags(segments: StreamFlags["segments"]): StreamFlags {
@@ -538,6 +539,455 @@ describe("StreamEditorScreen", () => {
     // ...and the reversal notice is gone with the pair it complained about.
     expect(screen.queryByText(/End must be later than the start/)).not.toBeInTheDocument();
     rectSpy.mockRestore();
+  });
+
+  // Issue #683: after a write the check that seeded the regions describes a stream that no
+  // longer exists, and re-running it - let alone re-seeding from it - is not "checks when
+  // asked". Each test below waits a beat after the write before asserting, so the wrong chain
+  // (invalidate -> refetch -> re-seed -> second Apply) gets its full chance to fire first.
+
+  function applyWriteMocks() {
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal([proposalSegment(931, 949)]));
+    vi.mocked(cleanStream).mockResolvedValue({
+      patch_id: "pat_7",
+      field: "heartrate",
+      mode: "interpolate",
+      detected_kind: null,
+      exclude_from_hr_metrics: false,
+      segments: [
+        { start_t: 931, end_t: 949, method_used: "interpolate", fallback: null, stats: { mean_delta: -2, max_abs_delta: 7 } },
+      ],
+      ...REBUILDLESS,
+    });
+    let patchesRead = 0;
+    vi.mocked(listStreamPatches).mockImplementation(async () => {
+      patchesRead += 1;
+      return { data: patchesRead > 1 ? [patch([[931, 949]])] : [] };
+    });
+  }
+
+  const settle = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("does not re-run detection or re-seed regions after Apply", async () => {
+    ride();
+    // If a write does re-run the check, it comes back different - it is fitting the model to a
+    // stream the repair just changed. Same-object answers would hide the bug behind React Query
+    // handing the effect an unchanged data reference.
+    vi.mocked(detectStreamFlags)
+      .mockResolvedValueOnce(
+        flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+      )
+      .mockResolvedValue(
+        flags([
+          { start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+          { start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+        ]),
+      );
+    applyWriteMocks();
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+
+    // Apply consumed the marked stretches; nothing may hand them back. And the only detection
+    // call is still the user's Detect - the write runs no check of its own, so no model gets
+    // refitted on data the repair just invented.
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Apply repair/ })).not.toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+    // The summary says what it is: a result from before the write, not a current fact.
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+  });
+
+  it("seeds regions from an explicit Re-detect after Apply, against the changed stream", async () => {
+    ride();
+    vi.mocked(detectStreamFlags)
+      .mockResolvedValueOnce(
+        flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+      )
+      .mockResolvedValue(
+        flags([
+          { start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+          { start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+        ]),
+      );
+    applyWriteMocks();
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+
+    // The same fresh result becomes legitimate the moment the person asks for a check: Re-detect
+    // after the write runs against the stream as it now stands, and seeds what it finds.
+    fireEvent.click(screen.getByRole("button", { name: "Re-detect" }));
+
+    expect(await screen.findByText("0:25–15:13")).toBeInTheDocument();
+    expect(screen.getByText("33:20–34:59")).toBeInTheDocument();
+    await waitFor(() => expect(detectStreamFlags).toHaveBeenCalledTimes(2));
+    expect(detectStreamFlags).toHaveBeenLastCalledWith("act_1", "heartrate", "all", undefined);
+  });
+
+  it("leaves the marked set alone after an Undo, and runs no detection for it", async () => {
+    ride();
+    vi.mocked(listStreamPatches).mockResolvedValue({ data: [patch([[1500, 1600]])] });
+    vi.mocked(detectStreamFlags)
+      .mockResolvedValueOnce(
+        flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+      )
+      .mockResolvedValue(
+        flags([
+          { start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+          { start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+        ]),
+      );
+    vi.mocked(unpatchStream).mockResolvedValue({
+      patch_id: "pat_1",
+      undone_at: "2026-12-11T10:00:00Z",
+      ...REBUILDLESS,
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    await screen.findByTestId("region-row");
+
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    fireEvent.click(undo);
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
+    await settle();
+
+    // The undo restored the original values under the marked stretch, but the marks are what
+    // the person made, from their own Detect - they stay until Re-detect or Remove changes
+    // them. And no second detection ran behind the undo.
+    expect(screen.getAllByTestId("region-row")).toHaveLength(1);
+    expect(screen.getByText("15:31–15:49")).toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+  });
+
+  it("leaves a region drawn by hand after Apply alone", async () => {
+    const box = { left: 0, top: 0, width: 960, height: 400, bottom: 0, right: 960, x: 0, y: 0, toJSON: () => ({}) };
+    const rectSpy = vi.spyOn(SVGElement.prototype, "getBoundingClientRect").mockReturnValue(box as unknown as DOMRect);
+    ride();
+    vi.mocked(detectStreamFlags)
+      .mockResolvedValueOnce(
+        flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+      )
+      .mockResolvedValue(
+        flags([
+          { start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+          { start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+        ]),
+      );
+    applyWriteMocks();
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add region" }));
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // x 500-700 over the full 0-4164 s window: about 2169 s to 3036 s, nowhere near the
+    // repaired 931-949 - nothing for a re-seed to merge with, if a re-seed came.
+    fireEvent.pointerDown(chart, { clientX: 500, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 600, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 700, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    // The one region is the hand-drawn one; nothing re-seeded itself alongside it.
+    expect(await screen.findAllByTestId("region-row")).toHaveLength(1);
+    expect(screen.getByText(/added by hand/)).toBeInTheDocument();
+    expect(screen.queryByText("detected")).not.toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+    rectSpy.mockRestore();
+  });
+
+  it("re-seeds when a Re-detect confirms the old answer against the changed stream", async () => {
+    // The PR-review case: every detectStreamFlags call resolves to the SAME object, so React
+    // Query's structural sharing hands the effect a data reference that never changed. A seed
+    // guard keyed on that identity reads the honest post-write re-check as already-seeded and
+    // swallows it - and after Undo the restored stream means the old answer is the current
+    // truth, so there is nothing left to bring the region back.
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    applyWriteMocks();
+    vi.mocked(unpatchStream).mockResolvedValue({
+      patch_id: "pat_1",
+      undone_at: "2026-12-11T10:00:00Z",
+      ...REBUILDLESS,
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    expect(await screen.findByTestId("region-row")).toHaveTextContent("15:31–15:49");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+
+    // Undo restores the original readings under the stretch. It is not a request for a check,
+    // so nothing re-runs or re-seeds here.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
+    await settle();
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+
+    // Now the person asks again. The answer is deep-equal to the cached pre-write run, but it
+    // was fetched against the restored stream: it must seed, not read as already-seeded.
+    fireEvent.click(screen.getByRole("button", { name: "Re-detect" }));
+
+    expect(await screen.findByTestId("region-row")).toHaveTextContent("15:31–15:49");
+    expect(detectStreamFlags).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops the chart frames a write makes stale, so no view repaints them", async () => {
+    // Part 2 of #683, from the staging capture: invalidating the chart keys only marks them
+    // stale while the editor is open, and the page's remount then draws that pre-write frame
+    // for as long as the refetch takes (4.6 s measured, 13 s behind a slow Undo). The editor's
+    // write now CLEARS them instead: seeded here as the activity page's cache would be after
+    // an earlier visit, and checked as the page would find it after navigating back.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const staleChart = streams(4165); // the page's "medium" frame of the pre-repair stream
+    const stalePatches = { data: [patch([[2000, 2099]])] }; // its band list, pre-repair too
+    client.setQueryData(["activity-streams-chart", "act_1"], staleChart);
+    client.setQueryData(["stream-patches", "act_1"], stalePatches);
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    applyWriteMocks();
+    vi.mocked(unpatchStream).mockResolvedValue({
+      patch_id: "pat_1",
+      undone_at: "2026-12-11T10:00:00Z",
+      ...REBUILDLESS,
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+
+    // After Apply: the page-only frames (unwatched while the editor is open) are GONE, not
+    // just marked - so navigating back cannot repaint them. The editor's own open reads stay
+    // mounted and refetch in place: its series key still holds data (never torn down), and
+    // its patch read is a deeper key than the cleared page one.
+    expect(client.getQueryData(["activity-streams-chart", "act_1"])).toBeUndefined();
+    expect(client.getQueryData(["stream-patches", "act_1"])).toBeUndefined();
+    expect(client.getQueryData(["activity-streams-editor", "act_1"])).toBeDefined();
+
+    // Undo clears them again - it moves the data just as much as Apply does, and this is the
+    // write the capture measured at 13.5 s with 5-10 s stale reads inside it.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
+    await settle();
+    expect(client.getQueryData(["activity-streams-chart", "act_1"])).toBeUndefined();
+    expect(client.getQueryData(["stream-patches", "act_1"])).toBeUndefined();
+  });
+
+  // PR-review follow-up: the clearing pass must not tear the editor down. React Query
+  // notifies on a timer, so fast-resolving mocks hide the loading window; these mocks keep
+  // the stream (and unpatch) in flight long enough that any unmount-and-remount would show.
+
+  it("survives a slow stream refetch after Apply without losing the session", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["activity-streams-chart", "act_1"], streams(4165));
+    ride();
+    vi.mocked(getStreams).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return streams(4165);
+    });
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    applyWriteMocks();
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await waitFor(() => expect(cleanStream).toHaveBeenCalled());
+    await settle(250); // the 80 ms refetch, twice over: the teardown window must have passed
+
+    // The editor kept its session: detection still on (Re-detect, not Detect issues), the
+    // write still marked stale, and Apply consumed the marks WITHOUT handing them back over
+    // the seconds it just repaired.
+    expect(screen.getByRole("button", { name: "Re-detect" })).toBeInTheDocument();
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Apply repair/ })).not.toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+  });
+
+  it("survives a slow stream refetch after Undo with the marked set intact", async () => {
+    ride();
+    vi.mocked(getStreams).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return streams(4165);
+    });
+    vi.mocked(listStreamPatches).mockResolvedValue({ data: [patch([[1500, 1600]])] });
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    vi.mocked(unpatchStream).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return { patch_id: "pat_1", undone_at: "2026-12-11T10:00:00Z", ...REBUILDLESS };
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    fireEvent.click(undo);
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
+    await settle(250);
+
+    // The marked stretch was the person's, made from their own Detect: the Undo restores
+    // values under it, it does not restart the editor session.
+    expect(screen.getByRole("button", { name: "Re-detect" })).toBeInTheDocument();
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+    expect(screen.getAllByTestId("region-row")).toHaveLength(1);
+    expect(screen.getByText("15:31–15:49")).toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fill the regions from a cached detection the user did not ask for on this visit", async () => {
+    // A detection result can still be sitting in the 5-minute query cache from an earlier
+    // visit - possibly from BEFORE a write done elsewhere. Opening the editor must not pour
+    // it into the regions before anyone asked for a check.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "all", undefined, {}], flags([
+      { start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+
+    // Cached answer visible, but no press, no seed.
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+
+    // And the same result seeds the moment it is asked for.
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    expect(await screen.findByTestId("region-row")).toBeInTheDocument();
+  });
+
+  // Leftover from the second PR review: pressing Detect must not paint the SAVED result of an
+  // earlier visit while the new check runs (and must not keep it if the check fails). The
+  // 150 ms mocks keep the window open; the 40 ms probes catch the flash that fast mocks skip.
+
+  it("does not paint a saved check's stretches while the new check is running", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "all", undefined, {}], flags([
+      { start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    ride();
+    vi.mocked(detectStreamFlags).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return flags([{ start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null }]);
+    });
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    expect(screen.queryByText("15:31–15:49")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // 40 ms in: the check is mid-flight and the saved 15:31-15:49 must not be on the list.
+    expect(screen.queryByText("15:31–15:49")).not.toBeInTheDocument();
+
+    // 150 ms in: the fresh answer arrives, and THAT is what shows.
+    expect(await screen.findByText("33:20–34:59")).toBeInTheDocument();
+  });
+
+  it("keeps the list empty when a re-check on a saved result fails", async () => {
+    // The lasting half of the leftover: a flash is ugly, but a FAILED check would leave the old
+    // stretches in place indefinitely - possibly predating a repair made since they were found.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "all", undefined, {}], flags([
+      { start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    ride();
+    vi.mocked(detectStreamFlags).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      throw new Error("the check failed");
+    });
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    await settle(250);
+
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not paint a switched detector's saved result either", async () => {
+    // Same hole, second flavour: the person ran two detectors earlier, switches to the cached
+    // one now, and presses Detect - neither the switch nor the press may fill the list from
+    // what was saved before the write that happens to be in that detector's cache.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "all", undefined, {}], flags([
+      { start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "spike", undefined, {}], flags([
+      { start_t: 25, end_t: 913, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    ride();
+    vi.mocked(detectStreamFlags).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return flags([{ start_t: 3000, end_t: 3050, reference_confirmed: false, kinds: ["spike"], multiplier: null }]);
+    });
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Spikes" }));
+    expect(screen.queryByText("0:25–15:13")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(screen.queryByText("0:25–15:13")).not.toBeInTheDocument();
+
+    expect(await screen.findByText("50:00–50:50")).toBeInTheDocument();
   });
 
   it("refuses a multisport session and points at each leg instead", async () => {

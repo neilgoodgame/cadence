@@ -240,14 +240,25 @@ export function RegionPanel({ detection, regions, conflicts, onRegionChange, dur
       <Card>
         <FlagControls title="DETECT" model={detection} />
         {detection.detectEnabled && detection.data && (
-          <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 10 }}>
-            {segments === 0
-              ? "No issues detected."
-              : `${segments} ${segments === 1 ? "stretch" : "stretches"} found${
-                  detection.data.model ? ` · RMSE ${detection.data.model.rmse_bpm.toFixed(1)} bpm` : ""
-                }`}
-            <ModelSummary data={detection.data} />
-          </div>
+          /* After a write the cached check describes a stream that no longer exists - and after
+             an Apply it may even describe values the repair invented. Neither the summary nor a
+             silent re-seed gets to present it as current; the line says what it is, and only a
+             Re-detect makes it a fact again (issue #683). */
+          detection.checksStale ? (
+            <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 10 }}>
+              Out of date - this check ran before the last write. Re-detect to check the stream
+              as it is now.
+            </div>
+          ) : (
+            <div className="mono" style={{ fontSize: 11, color: "var(--ink3)", marginTop: 10 }}>
+              {segments === 0
+                ? "No issues detected."
+                : `${segments} ${segments === 1 ? "stretch" : "stretches"} found${
+                    detection.data.model ? ` · RMSE ${detection.data.model.rmse_bpm.toFixed(1)} bpm` : ""
+                  }`}
+              <ModelSummary data={detection.data} />
+            </div>
+          )
         )}
       </Card>
 

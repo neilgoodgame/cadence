@@ -150,11 +150,46 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
     queryFn: () => listStreamPatches(activityId, field),
   });
 
+  // Issue #683, third cut. The check's result seeds the region list only while it describes the
+  // stream as it now stands, and "as it now stands" needs the request AND freshness: React
+  // Query reuses the data object when a re-check comes back deep-equal (identity cannot
+  // distinguish the press-time cache from an answer to the press - dataUpdatedAt can, it
+  // advances on every successful fetch, shared object or not), and the query cache outlives
+  // both writes and visits, so "data present" alone cannot be trusted even for the very first
+  // press.
+  //
+  // The gate: state, adjusted during render (the RegionRow pattern) rather than a ref, which
+  // the react-hooks/refs rule - and honest rerenders - prefer. Its snapshot holds the check
+  // result that was merely SAVED when the current request began; seeding skips data matching
+  // it. Snapshots exist from the first render (a 5-minute-cache result from an earlier visit
+  // is pre-write data, whoever pressed), and are re-taken on the transitions that begin a
+  // fresh look: a write (locks via stale), a check-on-request (clears stale), or a detector
+  // switch (a switch-back to another detector's saved pre-write answer must not paint either,
+  // and mid-write it stays locked - switching is not a request). A press over a snapshot
+  // shows nothing until the answer arrives; if that fails, nothing stale stays behind.
+  const [gate, setGate] = useState(() => ({
+    stale: detection.checksStale,
+    kind: detection.kind,
+    stamp: detection.dataUpdatedAt,
+    data: detection.data,
+  }));
+  if (detection.checksStale !== gate.stale || detection.kind !== gate.kind) {
+    setGate({
+      stale: detection.checksStale,
+      kind: detection.kind,
+      stamp: detection.dataUpdatedAt,
+      data: detection.data,
+    });
+  }
   useEffect(() => {
-    if (detection.data) {
-      dispatchRegion({ type: "replaceDetected", segments: detection.data.segments, duration: series.duration });
+    if (!detection.data || !detection.detectEnabled || gate.stale) {
+      return;
     }
-  }, [detection.data, series.duration]);
+    if (gate.stamp === detection.dataUpdatedAt && gate.data === detection.data) {
+      return; // the cache the request was made against, not an answer to it
+    }
+    dispatchRegion({ type: "replaceDetected", segments: detection.data.segments, duration: series.duration });
+  }, [detection.data, detection.dataUpdatedAt, detection.detectEnabled, detection.checksStale, gate, series.duration]);
 
   // What has already been written on this field: it shades the chart, blocks regions drawn
   // over it, and lists the Undos. One read, two uses (PR 4).
@@ -211,7 +246,15 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
           regions={regions}
           preview={preview}
           patches={patchesQuery.data?.data ?? []}
-          onApplied={() => dispatchRegion({ type: "clear" })}
+          onWritten={(write) => {
+            // Both writes move the data the top check was run against, so it stops describing
+            // the stream. Only Apply also consumes the marked stretches; an Undo restores values
+            // under them and the marks the person made stay exactly where they made them.
+            detection.markChecksStale();
+            if (write === "apply") {
+              dispatchRegion({ type: "clear" });
+            }
+          }}
         />
       </div>
     </div>

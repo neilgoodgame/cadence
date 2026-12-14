@@ -3,7 +3,7 @@ import type { RepairMethod, StreamPatchSummary } from "../../../api/types";
 import { Card } from "../../../components/Card";
 import { ProposalPanel } from "../ProposalPanel";
 import { errorMessage, METHOD_LABELS } from "../repairModel";
-import { streamKeys, useStreamWrites } from "../streamWrites";
+import { editorWriteClears, editorWriteKeys, useStreamWrites } from "../streamWrites";
 import { totalSeconds } from "./regions";
 import type { EditorRegion } from "./regions";
 import { formatClock } from "./timeWindow";
@@ -33,8 +33,10 @@ interface Props {
    * that set can be applied at all. */
   preview: RepairPreview;
   patches: StreamPatchSummary[];
-  /** After a successful apply: the drawn regions have become a patch. */
-  onApplied: () => void;
+  /** After a successful write, apply or undo. Apply consumes the drawn regions (they became a
+   * patch); either way the check on top was run against a stream that no longer exists, and
+   * the workspace decides what that means for the region list (issue #683). */
+  onWritten: (write: "apply" | "undo") => void;
 }
 
 const HEAD_STYLE: React.CSSProperties = {
@@ -65,7 +67,7 @@ const APPLY_BUTTON: React.CSSProperties = {
   padding: "3px 14px",
 };
 
-export function ApplyCard({ activityId, athleteId, field, regions, preview, patches, onApplied }: Props) {
+export function ApplyCard({ activityId, athleteId, field, regions, preview, patches, onWritten }: Props) {
   // Only the write's own options live here; the preview state is the workspace's, so the chart
   // line and this card can never describe different sets.
   const [excludeFromHr, setExcludeFromHr] = useState(false);
@@ -77,9 +79,13 @@ export function ApplyCard({ activityId, athleteId, field, regions, preview, patc
   const writes = useStreamWrites({
     activityId,
     athleteId,
-    // One shared list for both writers (streamWrites): everything the stream feeds, in either
-    // view - the editor's own chart data and patch read included.
-    invalidateKeys: () => streamKeys(activityId, field),
+    // Everything the stream feeds, in either view - except the editor's own detection query,
+    // whose refresh here would be an unrequested re-run (editorWriteKeys, issue #683).
+    invalidateKeys: () => editorWriteKeys(activityId, field),
+    // The chart caches additionally lose their unwatched copies, so no view repaints a frame
+    // of the stream the write just changed - while the editor's own open reads stay mounted
+    // and refetch in place (editorWriteClears, issue #683 part 2).
+    clearInactiveKeys: () => editorWriteClears(activityId),
   });
 
   const unit = field === "power" ? "W" : "bpm";
@@ -164,7 +170,7 @@ export function ApplyCard({ activityId, athleteId, field, regions, preview, patc
                         {
                           onSuccess: () => {
                             setExcludeFromHr(false);
-                            onApplied(); // the drawn stretches became a patch; the list starts fresh
+                            onWritten("apply"); // the drawn stretches became a patch; the list starts fresh
                           },
                         },
                       )
@@ -208,7 +214,7 @@ export function ApplyCard({ activityId, athleteId, field, regions, preview, patc
                   disabled={writes.undo.isPending}
                   onClick={() => {
                     if (window.confirm("Undo this repair? The original readings come back.")) {
-                      writes.undo.mutate(patch.id);
+                      writes.undo.mutate(patch.id, { onSuccess: () => onWritten("undo") });
                     }
                   }}
                 >
