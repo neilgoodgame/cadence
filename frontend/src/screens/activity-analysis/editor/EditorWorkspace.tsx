@@ -165,9 +165,10 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
   // Re-detect and a detector change clear it, and all three start a fetch). Seeding skips data
   // matching the snapshot, so what is refused is the press-time cache - which predates the
   // write - never a fresh answer that merely looks like it: dataUpdatedAt advances on every
-  // successful fetch, shared object or not. Nothing reaches this effect unasked anyway
-  // (editorWriteKeys skips the detection key; the query's own focus/reconnect refetch is
-  // off), so an unlocked gate only ever means someone asked.
+  // successful fetch, shared object or not. And a mount never seeds at all: detection starts
+  // switched off (detectEnabled), which is also the condition under which an unrequested
+  // result - the 5-minute query cache carrying a pre-write check from an earlier visit, or
+  // a mid-write remount - must not pour into the regions before anyone asked.
   const [gate, setGate] = useState<{ stale: boolean; stamp: number; data: StreamFlags | undefined }>({
     stale: false,
     stamp: -1,
@@ -177,14 +178,14 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
     setGate({ stale: detection.checksStale, stamp: detection.dataUpdatedAt, data: detection.data });
   }
   useEffect(() => {
-    if (!detection.data || gate.stale) {
+    if (!detection.data || !detection.detectEnabled || gate.stale) {
       return;
     }
     if (gate.stamp === detection.dataUpdatedAt && gate.data === detection.data) {
       return; // the cache the request was made against, not an answer to it
     }
     dispatchRegion({ type: "replaceDetected", segments: detection.data.segments, duration: series.duration });
-  }, [detection.data, detection.dataUpdatedAt, detection.checksStale, gate, series.duration]);
+  }, [detection.data, detection.dataUpdatedAt, detection.detectEnabled, detection.checksStale, gate, series.duration]);
 
   // What has already been written on this field: it shades the chart, blocks regions drawn
   // over it, and lists the Undos. One read, two uses (PR 4).

@@ -566,7 +566,7 @@ describe("StreamEditorScreen", () => {
     });
   }
 
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+  const settle = (ms = 50) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it("does not re-run detection or re-seed regions after Apply", async () => {
     ride();
@@ -794,12 +794,13 @@ describe("StreamEditorScreen", () => {
     await screen.findByTestId("applied-row");
     await settle();
 
-    // After Apply: nothing on either chart's data path still holds a pre-write frame. The
-    // page-only chart read stays empty (nobody on the editor page reads it); the patch read
-    // restarts fresh, so it is either refetched or nothing yet - never the seeded frame.
+    // After Apply: the page-only frames (unwatched while the editor is open) are GONE, not
+    // just marked - so navigating back cannot repaint them. The editor's own open reads stay
+    // mounted and refetch in place: its series key still holds data (never torn down), and
+    // its patch read is a deeper key than the cleared page one.
     expect(client.getQueryData(["activity-streams-chart", "act_1"])).toBeUndefined();
-    expect(client.getQueryData(["stream-patches", "act_1"])).not.toBe(stalePatches);
-    expect(client.getQueryData(["activity-streams-editor", "act_1"])).not.toBe(staleChart);
+    expect(client.getQueryData(["stream-patches", "act_1"])).toBeUndefined();
+    expect(client.getQueryData(["activity-streams-editor", "act_1"])).toBeDefined();
 
     // Undo clears them again - it moves the data just as much as Apply does, and this is the
     // write the capture measured at 13.5 s with 5-10 s stale reads inside it.
@@ -807,7 +808,103 @@ describe("StreamEditorScreen", () => {
     await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
     await settle();
     expect(client.getQueryData(["activity-streams-chart", "act_1"])).toBeUndefined();
-    expect(client.getQueryData(["stream-patches", "act_1"])).not.toBe(stalePatches);
+    expect(client.getQueryData(["stream-patches", "act_1"])).toBeUndefined();
+  });
+
+  // PR-review follow-up: the clearing pass must not tear the editor down. React Query
+  // notifies on a timer, so fast-resolving mocks hide the loading window; these mocks keep
+  // the stream (and unpatch) in flight long enough that any unmount-and-remount would show.
+
+  it("survives a slow stream refetch after Apply without losing the session", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["activity-streams-chart", "act_1"], streams(4165));
+    ride();
+    vi.mocked(getStreams).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return streams(4165);
+    });
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    applyWriteMocks();
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await waitFor(() => expect(cleanStream).toHaveBeenCalled());
+    await settle(250); // the 80 ms refetch, twice over: the teardown window must have passed
+
+    // The editor kept its session: detection still on (Re-detect, not Detect issues), the
+    // write still marked stale, and Apply consumed the marks WITHOUT handing them back over
+    // the seconds it just repaired.
+    expect(screen.getByRole("button", { name: "Re-detect" })).toBeInTheDocument();
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Apply repair/ })).not.toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+  });
+
+  it("survives a slow stream refetch after Undo with the marked set intact", async () => {
+    ride();
+    vi.mocked(getStreams).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return streams(4165);
+    });
+    vi.mocked(listStreamPatches).mockResolvedValue({ data: [patch([[1500, 1600]])] });
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    vi.mocked(unpatchStream).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return { patch_id: "pat_1", undone_at: "2026-12-11T10:00:00Z", ...REBUILDLESS };
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    fireEvent.click(undo);
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
+    await settle(250);
+
+    // The marked stretch was the person's, made from their own Detect: the Undo restores
+    // values under it, it does not restart the editor session.
+    expect(screen.getByRole("button", { name: "Re-detect" })).toBeInTheDocument();
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+    expect(screen.getAllByTestId("region-row")).toHaveLength(1);
+    expect(screen.getByText("15:31–15:49")).toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fill the regions from a cached detection the user did not ask for on this visit", async () => {
+    // A detection result can still be sitting in the 5-minute query cache from an earlier
+    // visit - possibly from BEFORE a write done elsewhere. Opening the editor must not pour
+    // it into the regions before anyone asked for a check.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["stream-flags", "act_1", "heartrate", "all", undefined, {}], flags([
+      { start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+    ]));
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+
+    // Cached answer visible, but no press, no seed.
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+
+    // And the same result seeds the moment it is asked for.
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    expect(await screen.findByTestId("region-row")).toBeInTheDocument();
   });
 
   it("refuses a multisport session and points at each leg instead", async () => {
