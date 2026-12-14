@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useReducer, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { listStreamPatches } from "../../../api/activities";
-import type { Sport } from "../../../api/types";
+import type { Sport, StreamFlags } from "../../../api/types";
 import { Card } from "../../../components/Card";
 import { useFlagControls } from "../flagControlsModel";
 import { ApplyCard } from "./ApplyCard";
@@ -150,11 +150,22 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
     queryFn: () => listStreamPatches(activityId, field),
   });
 
+  // Issue #683: the check's result seeds the region list only while it describes the stream as
+  // it now stands. A write marks it stale (ApplyCard's onWritten) and no write refreshes this
+  // query anymore (editorWriteKeys); the one data path left - a focus or reconnect refetch -
+  // lands against a stale flag and is not seeded. The lastSeeded guard is what makes the
+  // Re-detect-after-write honest: clearing the flag re-renders with the old cached answer
+  // still in hand, and re-seeding *that* would put pre-write segments back on the chart; only
+  // an answer that is not yet the one already seeded - a fresh run against the current stream -
+  // seeds. Without a write, every fetch is fresh, so behaviour there is unchanged.
+  const lastSeededRef = useRef<StreamFlags | null>(null);
   useEffect(() => {
-    if (detection.data) {
-      dispatchRegion({ type: "replaceDetected", segments: detection.data.segments, duration: series.duration });
+    if (detection.checksStale || !detection.data || detection.data === lastSeededRef.current) {
+      return;
     }
-  }, [detection.data, series.duration]);
+    lastSeededRef.current = detection.data;
+    dispatchRegion({ type: "replaceDetected", segments: detection.data.segments, duration: series.duration });
+  }, [detection.data, detection.checksStale, series.duration]);
 
   // What has already been written on this field: it shades the chart, blocks regions drawn
   // over it, and lists the Undos. One read, two uses (PR 4).
@@ -211,7 +222,15 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
           regions={regions}
           preview={preview}
           patches={patchesQuery.data?.data ?? []}
-          onApplied={() => dispatchRegion({ type: "clear" })}
+          onWritten={(write) => {
+            // Both writes move the data the top check was run against, so it stops describing
+            // the stream. Only Apply also consumes the marked stretches; an Undo restores values
+            // under them and the marks the person made stay exactly where they made them.
+            detection.markChecksStale();
+            if (write === "apply") {
+              dispatchRegion({ type: "clear" });
+            }
+          }}
         />
       </div>
     </div>

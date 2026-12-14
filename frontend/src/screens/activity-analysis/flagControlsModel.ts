@@ -89,6 +89,11 @@ export interface FlagControlsModel {
   /** First press commits the typed thresholds and turns detection on; a later press with nothing
    * changed refetches the same query (a "check again", not a cache hit). */
   detect: () => void;
+  /** True from a stream write on this field until the next Detect / Re-detect or detector
+   * change: what `data` describes is a stream that no longer exists (issue #683). The editor's
+   * region list stops trusting it, and its summary says so, until a check is actually re-run. */
+  checksStale: boolean;
+  markChecksStale: () => void;
 }
 
 export function useFlagControls(
@@ -98,20 +103,25 @@ export function useFlagControls(
   ready = true,
 ): FlagControlsModel {
   const kindOptions = kindsFor(field, reference != null);
-  const [kind, setKind] = useState<StreamFlagKind>(kindOptions[0]);
+  const [kindState, setKindState] = useState<StreamFlagKind>(kindOptions[0]);
   const [detectEnabled, setDetectEnabled] = useState(false);
   const [showThresholds, setShowThresholds] = useState(false);
   const [thresholds, setThresholds] = useState<Partial<StreamFlagParams>>({});
   // What detection actually runs with: the typed thresholds, taken on Detect / Re-detect, so a
   // half-typed number is never sent.
   const [applied, setApplied] = useState<Partial<StreamFlagParams>>({});
+  // Issue #683: a detection is a check on request. A write must not hand the editor a re-run it
+  // never asked for - the editorWriteKeys carve-out stops the invalidate-triggered one - and
+  // this flag covers the paths a key list cannot (a window-focus or reconnect refetch landing
+  // after the write): while it is set, neither the seed effect nor the summary trusts the cache.
+  const [checksStale, setChecksStale] = useState(false);
 
-  const detectors = activeDetectors(kind, field);
+  const detectors = activeDetectors(kindState, field);
   const visibleThresholds = THRESHOLDS.filter(
     (t) =>
       t.kinds.some((k) => detectors.includes(k)) &&
       !(t.heartrateOnly && field !== "heartrate") &&
-      !(t.allOnly && kind !== "all"),
+      !(t.allOnly && kindState !== "all"),
   );
   // Only the inputs shown for this kind are sent.
   const visibleOnly = (values: Partial<StreamFlagParams>): Partial<StreamFlagParams> =>
@@ -119,16 +129,22 @@ export function useFlagControls(
   const sent = visibleOnly(applied);
 
   const flagsQuery = useQuery({
-    queryKey: ["stream-flags", activityId, field, kind, reference, sent],
+    queryKey: ["stream-flags", activityId, field, kindState, reference, sent],
     queryFn: () =>
       Object.keys(sent).length > 0
-        ? detectStreamFlags(activityId, field, kind, reference, sent)
-        : detectStreamFlags(activityId, field, kind, reference),
+        ? detectStreamFlags(activityId, field, kindState, reference, sent)
+        : detectStreamFlags(activityId, field, kindState, reference),
     enabled: detectEnabled && ready,
+    // Checks run on request; a tab-switch or a reconnect is not a request. Defaults elsewhere
+    // keep refetching content on focus - this query is a run, not content (issue #683).
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
   function detect() {
     const unchanged = JSON.stringify(visibleOnly(thresholds)) === JSON.stringify(sent);
+    // Any press is a fresh check against the stream as it now stands, stale flag gone with it.
+    setChecksStale(false);
     setApplied(thresholds);
     if (!detectEnabled) {
       setDetectEnabled(true);
@@ -139,9 +155,14 @@ export function useFlagControls(
 
   return {
     field,
-    kind,
+    kind: kindState,
     kindOptions,
-    setKind,
+    // Changing detector is another check-on-request: the fresh run it triggers seeds again, so
+    // it clears the stale flag the same way a Detect press does.
+    setKind: (kind: StreamFlagKind) => {
+      setChecksStale(false);
+      setKindState(kind);
+    },
     showThresholds,
     toggleThresholds: () => setShowThresholds((v) => !v),
     thresholds,
@@ -163,5 +184,7 @@ export function useFlagControls(
     data: flagsQuery.data,
     defaults: flagsQuery.data?.params,
     detect,
+    checksStale,
+    markChecksStale: () => setChecksStale(true),
   };
 }

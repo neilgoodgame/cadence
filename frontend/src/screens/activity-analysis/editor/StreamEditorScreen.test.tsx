@@ -540,6 +540,183 @@ describe("StreamEditorScreen", () => {
     rectSpy.mockRestore();
   });
 
+  // Issue #683: after a write the check that seeded the regions describes a stream that no
+  // longer exists, and re-running it - let alone re-seeding from it - is not "checks when
+  // asked". Each test below waits a beat after the write before asserting, so the wrong chain
+  // (invalidate -> refetch -> re-seed -> second Apply) gets its full chance to fire first.
+
+  function applyWriteMocks() {
+    vi.mocked(proposeStreamRepair).mockResolvedValue(proposal([proposalSegment(931, 949)]));
+    vi.mocked(cleanStream).mockResolvedValue({
+      patch_id: "pat_7",
+      field: "heartrate",
+      mode: "interpolate",
+      detected_kind: null,
+      exclude_from_hr_metrics: false,
+      segments: [
+        { start_t: 931, end_t: 949, method_used: "interpolate", fallback: null, stats: { mean_delta: -2, max_abs_delta: 7 } },
+      ],
+      ...REBUILDLESS,
+    });
+    let patchesRead = 0;
+    vi.mocked(listStreamPatches).mockImplementation(async () => {
+      patchesRead += 1;
+      return { data: patchesRead > 1 ? [patch([[931, 949]])] : [] };
+    });
+  }
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  it("does not re-run detection or re-seed regions after Apply", async () => {
+    ride();
+    // If a write does re-run the check, it comes back different - it is fitting the model to a
+    // stream the repair just changed. Same-object answers would hide the bug behind React Query
+    // handing the effect an unchanged data reference.
+    vi.mocked(detectStreamFlags)
+      .mockResolvedValueOnce(
+        flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+      )
+      .mockResolvedValue(
+        flags([
+          { start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+          { start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+        ]),
+      );
+    applyWriteMocks();
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+
+    // Apply consumed the marked stretches; nothing may hand them back. And the only detection
+    // call is still the user's Detect - the write runs no check of its own, so no model gets
+    // refitted on data the repair just invented.
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Apply repair/ })).not.toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+    // The summary says what it is: a result from before the write, not a current fact.
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+  });
+
+  it("seeds regions from an explicit Re-detect after Apply, against the changed stream", async () => {
+    ride();
+    vi.mocked(detectStreamFlags)
+      .mockResolvedValueOnce(
+        flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+      )
+      .mockResolvedValue(
+        flags([
+          { start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+          { start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+        ]),
+      );
+    applyWriteMocks();
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+
+    // The same fresh result becomes legitimate the moment the person asks for a check: Re-detect
+    // after the write runs against the stream as it now stands, and seeds what it finds.
+    fireEvent.click(screen.getByRole("button", { name: "Re-detect" }));
+
+    expect(await screen.findByText("0:25–15:13")).toBeInTheDocument();
+    expect(screen.getByText("33:20–34:59")).toBeInTheDocument();
+    await waitFor(() => expect(detectStreamFlags).toHaveBeenCalledTimes(2));
+    expect(detectStreamFlags).toHaveBeenLastCalledWith("act_1", "heartrate", "all", undefined);
+  });
+
+  it("leaves the marked set alone after an Undo, and runs no detection for it", async () => {
+    ride();
+    vi.mocked(listStreamPatches).mockResolvedValue({ data: [patch([[1500, 1600]])] });
+    vi.mocked(detectStreamFlags)
+      .mockResolvedValueOnce(
+        flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+      )
+      .mockResolvedValue(
+        flags([
+          { start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+          { start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+        ]),
+      );
+    vi.mocked(unpatchStream).mockResolvedValue({
+      patch_id: "pat_1",
+      undone_at: "2026-12-11T10:00:00Z",
+      ...REBUILDLESS,
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    await screen.findByTestId("region-row");
+
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    fireEvent.click(undo);
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
+    await settle();
+
+    // The undo restored the original values under the marked stretch, but the marks are what
+    // the person made, from their own Detect - they stay until Re-detect or Remove changes
+    // them. And no second detection ran behind the undo.
+    expect(screen.getAllByTestId("region-row")).toHaveLength(1);
+    expect(screen.getByText("15:31–15:49")).toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+  });
+
+  it("leaves a region drawn by hand after Apply alone", async () => {
+    const box = { left: 0, top: 0, width: 960, height: 400, bottom: 0, right: 960, x: 0, y: 0, toJSON: () => ({}) };
+    const rectSpy = vi.spyOn(SVGElement.prototype, "getBoundingClientRect").mockReturnValue(box as unknown as DOMRect);
+    ride();
+    vi.mocked(detectStreamFlags)
+      .mockResolvedValueOnce(
+        flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+      )
+      .mockResolvedValue(
+        flags([
+          { start_t: 25, end_t: 913, reference_confirmed: true, kinds: ["cadence_lock"], multiplier: 2 },
+          { start_t: 2000, end_t: 2099, reference_confirmed: false, kinds: ["spike"], multiplier: null },
+        ]),
+      );
+    applyWriteMocks();
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add region" }));
+    const chart = screen.getByRole("img", { name: /stacked on one time axis/ });
+    // x 500-700 over the full 0-4164 s window: about 2169 s to 3036 s, nowhere near the
+    // repaired 931-949 - nothing for a re-seed to merge with, if a re-seed came.
+    fireEvent.pointerDown(chart, { clientX: 500, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(chart, { clientX: 600, clientY: 100, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(chart, { clientX: 700, clientY: 100, pointerId: 1, pointerType: "mouse" });
+
+    // The one region is the hand-drawn one; nothing re-seeded itself alongside it.
+    expect(await screen.findAllByTestId("region-row")).toHaveLength(1);
+    expect(screen.getByText(/added by hand/)).toBeInTheDocument();
+    expect(screen.queryByText("detected")).not.toBeInTheDocument();
+    expect(detectStreamFlags).toHaveBeenCalledTimes(1);
+    rectSpy.mockRestore();
+  });
+
   it("refuses a multisport session and points at each leg instead", async () => {
     vi.mocked(getActivity).mockImplementation(async (id: string) => {
       if (id === "act_1") {

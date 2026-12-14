@@ -25,7 +25,10 @@ import { followQueuedRebuild } from "./watchThresholdRebuild";
  * so repairing a spike there left Best Efforts and the activity page showing figures from the
  * spiky data, and a re-run of the detection re-seeded regions over the seconds just repaired -
  * the exact half-the-app-refreshes drift this module exists to prevent. Prefix keys, so each
- * entry matches however deep its own key goes. */
+ * entry matches however deep its own key goes.
+ *
+ * The one consumer that deliberately opts out is the editor's detection query - see
+ * editorWriteKeys. Do not fold that carve-out back in here without re-reading issue #683. */
 export function streamKeys(activityId: string, field: StreamComparisonField): QueryKey[] {
   return [
     ["stream-comparison", activityId, field],
@@ -39,6 +42,20 @@ export function streamKeys(activityId: string, field: StreamComparisonField): Qu
     ["activity-sections"],
     ["best-efforts"],
   ];
+}
+
+/** What an editor write refreshes: streamKeys minus the flag-detection prefix (issue #683).
+ *
+ * Everywhere else a check's result is content to refresh. In the editor it is also the *seed*
+ * of the region list: invalidating that key on Apply made the mounted detection query refetch,
+ * the workspace re-seeded regions from the answer, and a second Apply re-armed over seconds
+ * whose proposal had just been written - while the refit itself partly relearned the model on
+ * values the repair had just invented. One key, two meanings; the editor's write refreshes every
+ * other consumer and skips this one. A Re-detect click still runs the check against the changed
+ * stream (that is the "checks when asked" half), and the flags card - where the result really
+ * is content - keeps the full streamKeys list. */
+export function editorWriteKeys(activityId: string, field: StreamComparisonField): QueryKey[] {
+  return streamKeys(activityId, field).filter((key) => key[0] !== "stream-flags");
 }
 
 /** Refresh every view derived from the stream, then start following the rebuild the write
