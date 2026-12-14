@@ -717,6 +717,50 @@ describe("StreamEditorScreen", () => {
     rectSpy.mockRestore();
   });
 
+  it("re-seeds when a Re-detect confirms the old answer against the changed stream", async () => {
+    // The PR-review case: every detectStreamFlags call resolves to the SAME object, so React
+    // Query's structural sharing hands the effect a data reference that never changed. A seed
+    // guard keyed on that identity reads the honest post-write re-check as already-seeded and
+    // swallows it - and after Undo the restored stream means the old answer is the current
+    // truth, so there is nothing left to bring the region back.
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    applyWriteMocks();
+    vi.mocked(unpatchStream).mockResolvedValue({
+      patch_id: "pat_1",
+      undone_at: "2026-12-11T10:00:00Z",
+      ...REBUILDLESS,
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderEditor("/activities/act_1/edit/heartrate");
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+    expect(await screen.findByTestId("region-row")).toHaveTextContent("15:31–15:49");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+
+    // Undo restores the original readings under the stretch. It is not a request for a check,
+    // so nothing re-runs or re-seeds here.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
+    await settle();
+    expect(screen.queryByTestId("region-row")).not.toBeInTheDocument();
+    expect(screen.getByText(/before the last write/)).toBeInTheDocument();
+
+    // Now the person asks again. The answer is deep-equal to the cached pre-write run, but it
+    // was fetched against the restored stream: it must seed, not read as already-seeded.
+    fireEvent.click(screen.getByRole("button", { name: "Re-detect" }));
+
+    expect(await screen.findByTestId("region-row")).toHaveTextContent("15:31–15:49");
+    expect(detectStreamFlags).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses a multisport session and points at each leg instead", async () => {
     vi.mocked(getActivity).mockImplementation(async (id: string) => {
       if (id === "act_1") {

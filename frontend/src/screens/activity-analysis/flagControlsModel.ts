@@ -94,6 +94,11 @@ export interface FlagControlsModel {
    * region list stops trusting it, and its summary says so, until a check is actually re-run. */
   checksStale: boolean;
   markChecksStale: () => void;
+  /** When `data` was last fetched (React Query's own marker; advances on every successful
+   * fetch, even one whose answer was deep-equal and kept its object identity). Together with
+   * checksStale it lets the editor tell a re-run's fresh answer from the cache it was
+   * replaced by - data identity cannot tell them apart (issue #683 review). */
+  dataUpdatedAt: number;
 }
 
 export function useFlagControls(
@@ -186,5 +191,6 @@ export function useFlagControls(
     detect,
     checksStale,
     markChecksStale: () => setChecksStale(true),
+    dataUpdatedAt: flagsQuery.dataUpdatedAt,
   };
 }

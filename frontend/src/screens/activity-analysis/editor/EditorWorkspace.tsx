@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { listStreamPatches } from "../../../api/activities";
 import type { Sport, StreamFlags } from "../../../api/types";
@@ -150,22 +150,41 @@ export function EditorWorkspace({ activityId, athleteId, field, sport, series, w
     queryFn: () => listStreamPatches(activityId, field),
   });
 
-  // Issue #683: the check's result seeds the region list only while it describes the stream as
-  // it now stands. A write marks it stale (ApplyCard's onWritten) and no write refreshes this
-  // query anymore (editorWriteKeys); the one data path left - a focus or reconnect refetch -
-  // lands against a stale flag and is not seeded. The lastSeeded guard is what makes the
-  // Re-detect-after-write honest: clearing the flag re-renders with the old cached answer
-  // still in hand, and re-seeding *that* would put pre-write segments back on the chart; only
-  // an answer that is not yet the one already seeded - a fresh run against the current stream -
-  // seeds. Without a write, every fetch is fresh, so behaviour there is unchanged.
-  const lastSeededRef = useRef<StreamFlags | null>(null);
+  // Issue #683, second cut after the PR review. The check's result seeds the region list only
+  // while it describes the stream as it now stands, and "as it now stands" needs the request,
+  // not the object: React Query reuses the data object when a re-check comes back deep-equal,
+  // and after an Undo the old answer is the current truth - a guard on identity swallows a
+  // Re-detect the person actually asked for, and cannot tell a switch-back to another
+  // detector's cached pre-write answer apart from a fresh one either.
+  //
+  // The gate: state, adjusted during render (the RegionRow pattern) rather than a ref, which
+  // the react-hooks/refs rule - and honest rerenders - prefer. Its `stale` field mirrors
+  // checksStale, so any render where the two disagree IS a transition: a write locks the seed,
+  // a check-on-request re-arms it around a snapshot of the cache held at that moment. The
+  // writes and requests are exactly those transitions (ApplyCard marks stale; Detect,
+  // Re-detect and a detector change clear it, and all three start a fetch). Seeding skips data
+  // matching the snapshot, so what is refused is the press-time cache - which predates the
+  // write - never a fresh answer that merely looks like it: dataUpdatedAt advances on every
+  // successful fetch, shared object or not. Nothing reaches this effect unasked anyway
+  // (editorWriteKeys skips the detection key; the query's own focus/reconnect refetch is
+  // off), so an unlocked gate only ever means someone asked.
+  const [gate, setGate] = useState<{ stale: boolean; stamp: number; data: StreamFlags | undefined }>({
+    stale: false,
+    stamp: -1,
+    data: undefined,
+  });
+  if (detection.checksStale !== gate.stale) {
+    setGate({ stale: detection.checksStale, stamp: detection.dataUpdatedAt, data: detection.data });
+  }
   useEffect(() => {
-    if (detection.checksStale || !detection.data || detection.data === lastSeededRef.current) {
+    if (!detection.data || gate.stale) {
       return;
     }
-    lastSeededRef.current = detection.data;
+    if (gate.stamp === detection.dataUpdatedAt && gate.data === detection.data) {
+      return; // the cache the request was made against, not an answer to it
+    }
     dispatchRegion({ type: "replaceDetected", segments: detection.data.segments, duration: series.duration });
-  }, [detection.data, detection.checksStale, series.duration]);
+  }, [detection.data, detection.dataUpdatedAt, detection.checksStale, gate, series.duration]);
 
   // What has already been written on this field: it shades the chart, blocks regions drawn
   // over it, and lists the Undos. One read, two uses (PR 4).
