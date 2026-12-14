@@ -44,7 +44,32 @@ export function streamKeys(activityId: string, field: StreamComparisonField): Qu
   ];
 }
 
-/** What an editor write refreshes: streamKeys minus the flag-detection prefix (issue #683).
+/** The chart-fed caches an editor write RESETS - drops from the cache, and refetches whatever
+ * is mounted on them - rather than merely marking stale (issue #683, part 2, confirmed by the
+ * staging capture).
+ *
+ * Invalidating a key nobody is watching does nothing until that view remounts, and a remount
+ * with the default staleTime draws its cached frame first and refetches behind it. After a
+ * write the cached frame is a stream that no longer exists: navigating back from the editor
+ * showed the pre-undo band for seconds (4.6 s measured, >10 s when the API lagged), while the
+ * stat cards - which refetch fast - already told the truth. A chart cannot show two facts about
+ * one stream, so the editor's write clears these frames outright: a remounted reader starts
+ * empty and says "Loading stream…" (both chart components already render that without data),
+ * and a reader mounted in the editor restarts on the fresh state instead of repainting the
+ * stale one. Prefix keys, so the page's patch read, the flags card's deeper one, and the
+ * editor's own patch and series reads are all covered. */
+export function editorWriteResets(activityId: string): QueryKey[] {
+  return [
+    ["stream-patches", activityId],
+    ["activity-streams-chart", activityId],
+    ["activity-streams-editor", activityId],
+  ];
+}
+
+/** What an editor write still only INVALIDATES: streamKeys minus the flag-detection prefix
+ * (the issue #683 seed carve-out, with its reason in editorWriteKeys' history) and minus the
+ * reset list above: together the two lists cover every streamKeys entry except that one, so
+ * "the editor refreshes less than the card" always means exactly these deliberate exceptions.
  *
  * Everywhere else a check's result is content to refresh. In the editor it is also the *seed*
  * of the region list: invalidating that key on Apply made the mounted detection query refetch,
@@ -53,9 +78,11 @@ export function streamKeys(activityId: string, field: StreamComparisonField): Qu
  * values the repair had just invented. One key, two meanings; the editor's write refreshes every
  * other consumer and skips this one. A Re-detect click still runs the check against the changed
  * stream (that is the "checks when asked" half), and the flags card - where the result really
- * is content - keeps the full streamKeys list. */
+ * is content, and where its own write refreshed an already-open flag list - keeps the full
+ * streamKeys list. */
 export function editorWriteKeys(activityId: string, field: StreamComparisonField): QueryKey[] {
-  return streamKeys(activityId, field).filter((key) => key[0] !== "stream-flags");
+  const resetPrefixes = ["stream-patches", "activity-streams-chart", "activity-streams-editor"];
+  return streamKeys(activityId, field).filter((key) => key[0] !== "stream-flags" && !resetPrefixes.includes(key[0] as string));
 }
 
 /** Refresh every view derived from the stream, then start following the rebuild the write
@@ -83,6 +110,9 @@ export interface StreamWriteOptions {
   /** Recomputed per use, since the keys embed the activity and field. Must cover at least the
    * chart's own data source plus the patch list - the editor's conflicts read from it. */
   invalidateKeys: () => readonly QueryKey[];
+  /** Keys cleared from the cache (and restarted where mounted) before the invalidate pass,
+   * for views whose cached frame would otherwise repaint a stream the write just changed. */
+  resetKeys?: () => readonly QueryKey[];
 }
 
 /** `apply` writes exactly a reviewed proposal (its stats in the body make a stale one a 409,
@@ -91,6 +121,13 @@ export interface StreamWriteOptions {
 export function useStreamWrites(options: StreamWriteOptions) {
   const queryClient = useQueryClient();
   const finished = (result: QueuedThresholdRebuild) => {
+    // Reset first: dropping a stale frame is only honest if the fresh read starts after, and
+    // an invalidated-but-kept cache is exactly the stale-frame repaint issue #683 is about.
+    if (options.resetKeys) {
+      for (const key of options.resetKeys()) {
+        queryClient.resetQueries({ queryKey: key });
+      }
+    }
     markStreamsChanged(queryClient, options.athleteId, result, options.invalidateKeys());
   };
   const apply = useMutation({

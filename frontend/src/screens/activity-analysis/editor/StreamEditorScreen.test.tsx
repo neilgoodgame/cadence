@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient } from "@tanstack/react-query";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderWithProviders } from "../../../test/renderWithProviders";
 import { StreamEditorScreen } from "./StreamEditorScreen";
@@ -48,8 +49,8 @@ function streams(length = 60): StreamsResponse {
   };
 }
 
-function renderEditor(route: string) {
-  return renderWithProviders(<StreamEditorScreen />, { route, path: ROUTE_PATH });
+function renderEditor(route: string, client?: QueryClient) {
+  return renderWithProviders(<StreamEditorScreen />, { route, path: ROUTE_PATH, client });
 }
 
 function flags(segments: StreamFlags["segments"]): StreamFlags {
@@ -759,6 +760,54 @@ describe("StreamEditorScreen", () => {
 
     expect(await screen.findByTestId("region-row")).toHaveTextContent("15:31–15:49");
     expect(detectStreamFlags).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops the chart frames a write makes stale, so no view repaints them", async () => {
+    // Part 2 of #683, from the staging capture: invalidating the chart keys only marks them
+    // stale while the editor is open, and the page's remount then draws that pre-write frame
+    // for as long as the refetch takes (4.6 s measured, 13 s behind a slow Undo). The editor's
+    // write now CLEARS them instead: seeded here as the activity page's cache would be after
+    // an earlier visit, and checked as the page would find it after navigating back.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const staleChart = streams(4165); // the page's "medium" frame of the pre-repair stream
+    const stalePatches = { data: [patch([[2000, 2099]])] }; // its band list, pre-repair too
+    client.setQueryData(["activity-streams-chart", "act_1"], staleChart);
+    client.setQueryData(["stream-patches", "act_1"], stalePatches);
+    ride();
+    vi.mocked(detectStreamFlags).mockResolvedValue(
+      flags([{ start_t: 931, end_t: 949, reference_confirmed: false, kinds: ["spike"], multiplier: null }]),
+    );
+    applyWriteMocks();
+    vi.mocked(unpatchStream).mockResolvedValue({
+      patch_id: "pat_1",
+      undone_at: "2026-12-11T10:00:00Z",
+      ...REBUILDLESS,
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    renderEditor("/activities/act_1/edit/heartrate", client);
+
+    await screen.findByRole("img", { name: /stacked on one time axis/ });
+    fireEvent.click(screen.getByRole("button", { name: "Detect issues" }));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Apply repair (1)" }));
+    await screen.findByTestId("applied-row");
+    await settle();
+
+    // After Apply: nothing on either chart's data path still holds a pre-write frame. The
+    // page-only chart read stays empty (nobody on the editor page reads it); the patch read
+    // restarts fresh, so it is either refetched or nothing yet - never the seeded frame.
+    expect(client.getQueryData(["activity-streams-chart", "act_1"])).toBeUndefined();
+    expect(client.getQueryData(["stream-patches", "act_1"])).not.toBe(stalePatches);
+    expect(client.getQueryData(["activity-streams-editor", "act_1"])).not.toBe(staleChart);
+
+    // Undo clears them again - it moves the data just as much as Apply does, and this is the
+    // write the capture measured at 13.5 s with 5-10 s stale reads inside it.
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(unpatchStream).toHaveBeenCalledWith("act_1", "pat_1"));
+    await settle();
+    expect(client.getQueryData(["activity-streams-chart", "act_1"])).toBeUndefined();
+    expect(client.getQueryData(["stream-patches", "act_1"])).not.toBe(stalePatches);
   });
 
   it("refuses a multisport session and points at each leg instead", async () => {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { editorWriteKeys, streamKeys } from "./streamWrites";
+import { QueryClient } from "@tanstack/react-query";
+import type { QueryKey } from "@tanstack/react-query";
+import { editorWriteKeys, editorWriteResets, streamKeys } from "./streamWrites";
 
 describe("streamKeys", () => {
   it("covers both views' stream caches, so neither writer refreshes half the app", () => {
@@ -26,23 +28,53 @@ describe("streamKeys", () => {
   });
 });
 
-describe("editorWriteKeys", () => {
-  it("is the shared list minus exactly the detection prefix (issue #683)", () => {
+describe("editorWriteKeys + editorWriteResets", () => {
+  it("together cover the shared list except the detection carve-out (issue #683)", () => {
     const all = streamKeys("act_1", "heartrate");
-    const editor = editorWriteKeys("act_1", "heartrate");
+    const resets = editorWriteResets("act_1");
+    const invalidates = editorWriteKeys("act_1", "heartrate");
+    const asText = (keys: QueryKey[]) => keys.map((key) => JSON.stringify(key));
 
-    // One entry may be carved out, no more: the shared list exists so a write refreshes every
-    // consumer, and the editor's write skips only the detection query - there its result is the
-    // region list's seed, not content (re-running it on a write refit the model on values the
-    // repair invented, then re-seeded regions nobody asked for).
-    expect(editor).toHaveLength(all.length - 1);
-    expect(editor).not.toContainEqual(["stream-flags", "act_1", "heartrate"]);
-    for (const key of editor) {
-      expect(all).toContainEqual(key);
-      expect(key[0]).not.toBe("stream-flags");
+    // Nothing that only feeds a chart is merely marked stale - it is cleared (reset): the
+    // editorWriteResets story is the #683 capture. Everything else the stream feeds is still
+    // invalidated normally...
+    expect(resets).toEqual([
+      ["stream-patches", "act_1"],
+      ["activity-streams-chart", "act_1"],
+      ["activity-streams-editor", "act_1"],
+    ]);
+    const covered = [...asText(resets), ...asText(invalidates)];
+    for (const key of all) {
+      if (JSON.stringify(key) === JSON.stringify(["stream-flags", "act_1", "heartrate"])) {
+        continue; // the one true skip, asserted below
+      }
+      expect(covered).toContain(JSON.stringify(key));
     }
-    // The flags card's own write keeps the full list: its flag list still refreshes after its
-    // patch-from-reference write.
+    // ...and no key is both reset and invalidated, and nothing outside the list was added.
+    expect(invalidates.filter((key) => asText(resets).includes(JSON.stringify(key)))).toHaveLength(0);
+    expect(invalidates.length + resets.length).toBe(all.length - 1);
+    // The one true skip stays the detection prefix: the flags card keeps refreshing its own
+    // flag list after its patch-from-reference write, the editor's write does not re-run
+    // checks nobody asked for.
+    expect(invalidates).not.toContainEqual(["stream-flags", "act_1", "heartrate"]);
     expect(all).toContainEqual(["stream-flags", "act_1", "heartrate"]);
+  });
+
+  it("a reset drops the stale frame; an invalidate keeps it readable", () => {
+    // The mechanism the part 2 fix turns on: invalidate on an unwatched key only marks it
+    // stale, and the next mount renders it behind a background refetch - the pre-write band
+    // on the activity page. A reset removes it, so that mount starts at "Loading stream…".
+    const client = new QueryClient();
+    const chartKey = ["activity-streams-chart", "act_1"];
+    const stale = { fields: { time: [0], heartrate: [140] } };
+    client.setQueryData(chartKey, stale);
+
+    client.invalidateQueries({ queryKey: chartKey });
+    expect(client.getQueryData(chartKey)).toBe(stale);
+
+    for (const key of editorWriteResets("act_1")) {
+      client.resetQueries({ queryKey: key });
+    }
+    expect(client.getQueryData(chartKey)).toBeUndefined();
   });
 });

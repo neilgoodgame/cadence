@@ -3,7 +3,7 @@ import type { RepairMethod, StreamPatchSummary } from "../../../api/types";
 import { Card } from "../../../components/Card";
 import { ProposalPanel } from "../ProposalPanel";
 import { errorMessage, METHOD_LABELS } from "../repairModel";
-import { editorWriteKeys, useStreamWrites } from "../streamWrites";
+import { editorWriteKeys, editorWriteResets, useStreamWrites } from "../streamWrites";
 import { totalSeconds } from "./regions";
 import type { EditorRegion } from "./regions";
 import { formatClock } from "./timeWindow";
@@ -82,6 +82,9 @@ export function ApplyCard({ activityId, athleteId, field, regions, preview, patc
     // Everything the stream feeds, in either view - except the editor's own detection query,
     // whose refresh here would be an unrequested re-run (editorWriteKeys, issue #683).
     invalidateKeys: () => editorWriteKeys(activityId, field),
+    // The chart-fed caches are cleared rather than marked stale, so no view ever repaints a
+    // frame of the stream the write just changed (editorWriteResets, issue #683 part 2).
+    resetKeys: () => editorWriteResets(activityId),
   });
 
   const unit = field === "power" ? "W" : "bpm";
