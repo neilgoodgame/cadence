@@ -5,7 +5,7 @@ import java.time.Instant;
 
 /** ts window for pruning a record lookup to the partitions an activity's stream can touch
  * (issue #698). {@code record} is RANGE-partitioned on {@code ts}, and a predicate on
- * {@code activity_id} alone can't prune - it fans out across all ~126 monthly partitions, and
+ * {@code activity_id} alone can't prune - it fans out across all the monthly partitions, and
  * on staging that per-partition planning/probing was the measured cost of the editor's Undo and
  * Apply (see RecordRepository's own warnings and the #698 captures). A window derived from the
  * activity's own timing prunes the plan to the one or two partitions its seconds can live in.

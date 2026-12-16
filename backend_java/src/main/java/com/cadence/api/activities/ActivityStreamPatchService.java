@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,6 +65,8 @@ public class ActivityStreamPatchService {
 	public record StreamPatchResult(String patchId, String field, String fromSource, String detectedKind,
 			List<Segment> segments, FieldRewriteCounts counts) {
 	}
+
+	private static final Logger log = LoggerFactory.getLogger(ActivityStreamPatchService.class);
 
 	@PersistenceContext
 	private EntityManager entityManager;
@@ -425,6 +429,12 @@ public class ActivityStreamPatchService {
 					window.startInclusive(), window.endExclusive(), patchedTs);
 		}
 		if (seconds.size() < patchedTs.size()) {
+			if (window != null) {
+				// Review #699: make a chronically-too-tight window observable - every Undo on it
+				// pays probe + full fan-out, slower than before the bound existed.
+				log.info("Pruned seconds lookup on {} found {} of {} requested; retrying unbounded.",
+						activityId, seconds.size(), patchedTs.size());
+			}
 			seconds = recordRepository.findStreamSecondsByActivityIdAndTIn(activityId, patchedTs);
 		}
 		Map<Integer, Instant> tsByT = new HashMap<>();

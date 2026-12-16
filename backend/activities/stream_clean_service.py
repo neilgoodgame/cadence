@@ -111,7 +111,7 @@ def clean_stream(
         # unbounded rather than trusted.
         activity = Activity.objects.filter(pk=activity_id).only("start_date", "moving_time", "elapsed_seconds").first()
         window = _record_lookup_window(activity)
-        rows = _record_seconds_at(activity_id, list(wanted), window, only=("t", field, "hr_excluded"))
+        rows, _pruned = _record_seconds_at(activity_id, list(wanted), window, only=("t", field, "hr_excluded"))
         previous_values = {str(row.t): getattr(row, field) for row in rows}
         changed = []
         for row in rows:

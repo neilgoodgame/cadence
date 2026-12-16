@@ -267,3 +267,23 @@ class StreamCleanTsWindowTests(TestCase):
         stream_patch_service.unpatch_stream(activity.id, result.patch_id)
         values = list(activity.records.order_by("t").values_list("heartrate", flat=True))
         self.assertEqual(values[100:110], [200] * 10)
+
+    def test_unpatch_clears_hr_exclusion_even_when_the_read_fell_back(self):
+        """Review #699: when the read already had to go unbounded, the hr_excluded clear skips
+        its own bounded probe (it would come up short) and runs as ONE unbounded statement."""
+        athlete = User.objects.create_user(email="spread-hrclear-698@example.cc", password="x", name="Athlete")
+        activity = self._activity(athlete, 300, 60, heartrate=lambda t: 130)
+        result = stream_clean_service.clean_stream(activity.id, "heartrate", [(100, 109)], exclude_from_hr_metrics=True)
+        self.assertIsNotNone(result.patch_id)
+        flagged = sorted(activity.records.filter(hr_excluded=True).values_list("t", flat=True))
+        self.assertEqual(flagged, list(range(100, 110)))
+
+        with CaptureQueriesContext(connection) as ctx:
+            stream_patch_service.unpatch_stream(activity.id, result.patch_id)
+
+        self.assertEqual(
+            set(activity.records.filter(t__gte=100, t__lte=109).values_list("hr_excluded", flat=True)), {False}
+        )
+        clears = [q["sql"] for q in ctx.captured_queries if "UPDATE" in q["sql"].upper() and "hr_excluded" in q["sql"]]
+        self.assertEqual(len(clears), 1, "no wasted pruned update after the fallback")
+        self.assertNotIn('"ts" >=', clears[0])

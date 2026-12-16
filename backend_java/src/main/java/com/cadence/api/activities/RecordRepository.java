@@ -33,8 +33,7 @@ public interface RecordRepository extends JpaRepository<Record, RecordId> {
 	 * pattern this repository's own comments elsewhere warn caused a real OOM in staging.
 	 *
 	 * <p>Issue #698: no ts predicate here means no partition pruning - the {@code t in :ts}
-	 * list probes every one of record's ~126 monthly partitions (staging's Undo measured ~50x
-	 * its pruned cost this way). Callers should use the {@code ...AndTsBetweenAndTIn} variants
+	 * list probes every monthly partition of record (staging's Undo measured ~50x its pruned cost this way). Callers should use the {@code ...AndTsBetweenAndTIn} variants
 	 * below with a window from {@link RecordLookupWindow}, keeping this unbounded form only as
 	 * the short-result fallback that makes the bounded probe safe. */
 	@Query("select r from Record r where r.id.activityId = :activityId and r.t in :ts")

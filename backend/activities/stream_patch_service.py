@@ -76,11 +76,12 @@ def _record_seconds_at(
     seconds: list[int],
     window: tuple[datetime, datetime] | None,
     only: tuple[str, ...] | None = None,
-) -> list[Record]:
-    """Record rows at the given seconds of one activity, probing the pruned ts window first. A
-    pruned read that finds fewer rows than the number of requested seconds is re-run unbounded:
-    unpatch/clean silently skip seconds they don't find, so "not found" must only ever mean "not
-    in record at all" - never "outside the guessed window"."""
+) -> tuple[list[Record], bool]:
+    """(rows, pruned) for the given seconds of one activity, probing the pruned ts window first;
+    pruned tells the caller whether the window covered the read. A pruned read that finds fewer
+    rows than the number of requested seconds is re-run unbounded: unpatch/clean silently skip
+    seconds they don't find, so "not found" must only ever mean "not in record at all" - never
+    "outside the guessed window"."""
 
     def read(pruned: bool) -> list[Record]:
         qs = Record.objects.filter(activity_id=activity_id, t__in=seconds)
@@ -91,11 +92,11 @@ def _record_seconds_at(
         return list(qs)
 
     if window is None:
-        return read(pruned=False)
+        return read(pruned=False), False
     rows = read(pruned=True)
     if len(rows) < len(set(seconds)):
-        return read(pruned=False)
-    return rows
+        return read(pruned=False), False
+    return rows, True
 
 
 @dataclass(frozen=True)
@@ -292,7 +293,7 @@ def unpatch_stream(activity_id: str, patch_id: str | None = None) -> StreamPatch
         seconds = [int(t) for t in patch.previous_values]
         activity = Activity.objects.filter(pk=activity_id).only("start_date", "moving_time", "elapsed_seconds").first()
         window = _record_lookup_window(activity)
-        rows = _record_seconds_at(activity_id, seconds, window)
+        rows, pruned = _record_seconds_at(activity_id, seconds, window)
         rows_by_t = {row.t: row for row in rows}
         changed_rows = []
         for t_str, original_value in patch.previous_values.items():
@@ -307,12 +308,14 @@ def unpatch_stream(activity_id: str, patch_id: str | None = None) -> StreamPatch
             # Same pruned-then-unbounded shape as the read: update() reports matched rows, and fewer
             # than the seconds we just read means the window missed some - redo unbounded.
             by_t = Record.objects.filter(activity_id=activity_id, t__in=seconds)
-            if window is None:
-                by_t.update(hr_excluded=False)
-            else:
+            if pruned:
                 matched = by_t.filter(ts__gte=window[0], ts__lt=window[1]).update(hr_excluded=False)
                 if matched < len(rows):
                     by_t.update(hr_excluded=False)
+            else:
+                # No window, or the read already had to go unbounded: don't pay a second pruned
+                # update that is known to come up short (review #699).
+                by_t.update(hr_excluded=False)
         patch.undone_at = timezone.now()
         patch.save(update_fields=["undone_at"])
         recompute_after_merge(activity_id)
