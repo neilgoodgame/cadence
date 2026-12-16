@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,6 +65,8 @@ public class ActivityStreamPatchService {
 	public record StreamPatchResult(String patchId, String field, String fromSource, String detectedKind,
 			List<Segment> segments, FieldRewriteCounts counts) {
 	}
+
+	private static final Logger log = LoggerFactory.getLogger(ActivityStreamPatchService.class);
 
 	@PersistenceContext
 	private EntityManager entityManager;
@@ -412,9 +416,29 @@ public class ActivityStreamPatchService {
 		if (patchedTs.isEmpty()) {
 			return;
 		}
+		// Issue #698: probe with the activity's prunable ts window first. The window is derived
+		// generously (RecordLookupWindow), and the size check below makes even a wrong guess
+		// harmless: a short result re-runs the exact query this method used before, so "seconds
+		// the lookup does not find" can still only ever mean "seconds not in record at all",
+		// never "seconds the pruning window missed".
+		List<RecordRepository.StreamSecond> seconds = List.of();
+		RecordLookupWindow window = RecordLookupWindow
+				.forActivity(activityRepository.findById(activityId).orElse(null));
+		if (window != null) {
+			seconds = recordRepository.findStreamSecondsByActivityIdAndTsBetweenAndTIn(activityId,
+					window.startInclusive(), window.endExclusive(), patchedTs);
+		}
+		if (seconds.size() < patchedTs.size()) {
+			if (window != null) {
+				// Review #699: make a chronically-too-tight window observable - every Undo on it
+				// pays probe + full fan-out, slower than before the bound existed.
+				log.info("Pruned seconds lookup on {} found {} of {} requested; retrying unbounded.",
+						activityId, seconds.size(), patchedTs.size());
+			}
+			seconds = recordRepository.findStreamSecondsByActivityIdAndTIn(activityId, patchedTs);
+		}
 		Map<Integer, Instant> tsByT = new HashMap<>();
-		for (RecordRepository.StreamSecond second : recordRepository.findStreamSecondsByActivityIdAndTIn(activityId,
-				patchedTs)) {
+		for (RecordRepository.StreamSecond second : seconds) {
 			tsByT.put(second.getT(), second.getTs());
 		}
 

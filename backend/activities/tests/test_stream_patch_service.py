@@ -5,7 +5,9 @@ test_activity_source_service.py. Mirrors backend_java's StreamPatchServiceIntegr
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from rest_framework.exceptions import ValidationError
 
 from accounts.models import User
@@ -215,3 +217,73 @@ class StreamPatchServiceTests(TestCase):
                     reference=attach.source_id,
                     preview=False,
                 )
+
+
+class StreamPatchTsWindowTests(TestCase):
+    """Issue #698: the undo seconds-lookup is bounded to a ts window derived from the activity so
+    Postgres can prune record's monthly partitions. Two properties: a window that comes back
+    short is re-run UNBOUNDED (spreads and skew must never silently drop seconds), and the
+    bounded shape must keep reaching SQL as a ts range - the unpruned fan-out is invisible to
+    value-only tests, so these also assert query shape. Mirrors backend_java's
+    RecordTsWindowIntegrationTest."""
+
+    def setUp(self):
+        self.start = datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC)
+
+    def _spread_undo_fixture(self, email, seconds_per_t):
+        athlete = User.objects.create_user(email=email, password="x", name="Athlete")
+        activity = _make_activity(athlete, sport="run", start_date=self.start, moving_time=200, name="Spread undo")
+        # 300 seconds spread over 5 wall-clock hours (seconds_per_t=60) on a 200-moving-second
+        # activity: nearly every ts falls outside any window its timing can derive.
+        Record.objects.bulk_create(
+            Record(
+                activity=activity,
+                t=t,
+                ts=self.start + timedelta(seconds=seconds_per_t * t),
+                power=250,
+            )
+            for t in range(300)
+        )
+        patch = StreamPatch.objects.create(
+            activity=activity,
+            field="power",
+            mode="interpolate",
+            segments=[[0, 299]],
+            previous_values={str(t): 200 for t in range(300)},
+        )
+        return activity, patch
+
+    def _lookups(self, ctx):
+        return [
+            q["sql"]
+            for q in ctx.captured_queries
+            if '"activities_record"' in q["sql"]
+            and '"t" IN' in q["sql"]
+            and q["sql"].lstrip().upper().startswith("SELECT")
+        ]
+
+    def test_unpatch_restores_seconds_whose_timestamps_lie_outside_the_window(self):
+        activity, patch = self._spread_undo_fixture("spread-undo-698@example.cc", 60)
+
+        with CaptureQueriesContext(connection) as ctx:
+            stream_patch_service.unpatch_stream(activity.id, patch.id)
+
+        lookups = self._lookups(ctx)
+        self.assertEqual(len(lookups), 2, "bounded probe came back short, so the unbounded retry ran")
+        self.assertIn('"ts" >=', lookups[0])
+        self.assertNotIn('"ts" >=', lookups[1])
+        values = list(activity.records.order_by("t").values_list("power", flat=True))
+        self.assertEqual(values.count(200), 300, "every second restored, none dropped by the window")
+
+    def test_unpatch_of_an_ordinary_activity_reads_its_seconds_through_one_pruned_query(self):
+        activity, patch = self._spread_undo_fixture("window-undo-698@example.cc", 1)
+
+        with CaptureQueriesContext(connection) as ctx:
+            stream_patch_service.unpatch_stream(activity.id, patch.id)
+
+        lookups = self._lookups(ctx)
+        self.assertEqual(len(lookups), 1, "one lookup only - the window covered all 300 seconds")
+        self.assertIn('"ts" >=', lookups[0])
+        self.assertIn('"ts" <', lookups[0])
+        values = list(activity.records.order_by("t").values_list("power", flat=True))
+        self.assertEqual(values.count(200), 300)

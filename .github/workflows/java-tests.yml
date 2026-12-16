@@ -82,10 +82,12 @@ jobs:
       # Issue #687 review: the unpatch bulk restore compares `record.ts` (TIMESTAMPTZ) against
       # per-second timestamp parameters, and whether that comparison lands on the right instant is
       # a property of the JVM zone, not the database's. CI runners are UTC, so a zone-dependent
-      # binding is invisible to the step above. These two classes exercise the restore and assert
+      # binding is invisible to the step above. These classes exercise the restore and assert
       # restored VALUES (not just statement counts), and were verified red-then-green under
       # Europe/London during the fix, so running them under a non-UTC zone makes that whole bug
-      # class a CI failure instead of a staging surprise. A fresh Gradle invocation means a fresh
+      # class a CI failure instead of a staging surprise. Issue #698 added the third: its ts-window
+      # bounds travel as Instant parameters too, and its spread fixtures only pass if a second's
+      # ts comparison lands on the right instant. A fresh Gradle invocation means a fresh
       # Testcontainers singleton, so the non-UTC run gets its own clean database.
       - name: Run restore tests under a non-UTC zone
         if: steps.filter.outputs.backend_java == 'true'
@@ -93,4 +95,4 @@ jobs:
         env:
           TZ: Europe/London
           JAVA_TOOL_OPTIONS: -Duser.timezone=Europe/London
-        run: ./gradlew integrationTest --no-daemon --rerun --tests StreamPatchServiceIntegrationTest --tests UnpatchRoundTripIntegrationTest
+        run: ./gradlew integrationTest --no-daemon --rerun --tests StreamPatchServiceIntegrationTest --tests UnpatchRoundTripIntegrationTest --tests RecordTsWindowIntegrationTest
