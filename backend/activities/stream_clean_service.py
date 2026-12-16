@@ -20,8 +20,8 @@ from rest_framework.exceptions import ValidationError
 from core.exceptions import ConflictError
 
 from .activity_post_processing import recompute_activity_level_only, recompute_after_merge
-from .models import Record, StreamPatch
-from .stream_patch_service import _acquire_patch_lock
+from .models import Activity, Record, StreamPatch
+from .stream_patch_service import _acquire_patch_lock, _record_lookup_window, _record_seconds_at
 from .stream_repair_proposal import (
     DEFAULT_INTERPOLATE_MAX_S,
     RepairProposal,
@@ -105,7 +105,13 @@ def clean_stream(
             return StreamCleanResult(None, field, None, detected_kind, exclude_from_hr_metrics, [])
 
         wanted = {t: v for s in applied for t, v in zip(s.t, s.proposed, strict=True)}
-        rows = list(Record.objects.filter(activity_id=activity_id, t__in=list(wanted)).only("t", field, "hr_excluded"))
+        # Issue #698: partition-pruned probe + short-result fallback, the same shape as
+        # stream_patch_service.unpatch_stream - previous_values must cover every second the
+        # proposal names that exists in record, so a window that comes back short is retried
+        # unbounded rather than trusted.
+        activity = Activity.objects.filter(pk=activity_id).only("start_date", "moving_time", "elapsed_seconds").first()
+        window = _record_lookup_window(activity)
+        rows = _record_seconds_at(activity_id, list(wanted), window, only=("t", field, "hr_excluded"))
         previous_values = {str(row.t): getattr(row, field) for row in rows}
         changed = []
         for row in rows:

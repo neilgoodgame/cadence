@@ -3,8 +3,9 @@ the new patch modes. Mirrors backend_java's StreamCleanIntegrationTest."""
 
 from datetime import UTC, datetime, timedelta
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from rest_framework.exceptions import ValidationError
 
 from accounts.models import User
@@ -194,3 +195,75 @@ class StreamCleanTests(TestCase):
         assert undone.status_code == 200
         assert self._hr(activity)[100:110] == [200] * 10
         assert client.post(clean, {**body, "method": "bogus"}, format="json").status_code == 400
+
+
+class StreamCleanTsWindowTests(TestCase):
+    """Issue #698, clean side: the clean seconds-lookup gets the same ts window + short-result
+    fallback as unpatch, with the same two locks (never drop a proposed second; keep the pruned
+    shape in SQL). Mirrors backend_java's RecordTsWindowIntegrationTest."""
+
+    def setUp(self):
+        self.start = datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC)
+
+    def _activity(self, athlete, count, seconds_per_t, **field_fns):
+        activity = _make_activity(athlete, sport="run", start_date=self.start, moving_time=count)
+        Record.objects.bulk_create(
+            Record(
+                activity=activity,
+                t=t,
+                ts=self.start + timedelta(seconds=seconds_per_t * t),
+                **{field: fn(t) for field, fn in field_fns.items()},
+            )
+            for t in range(count)
+        )
+        return activity
+
+    def _spiky(self, activity):
+        return [200 if 100 <= t < 110 else 130 for t in range(300)]
+
+    def _lookups(self, ctx):
+        return [
+            q["sql"]
+            for q in ctx.captured_queries
+            if '"activities_record"' in q["sql"]
+            and '"t" IN' in q["sql"]
+            and q["sql"].lstrip().upper().startswith("SELECT")
+        ]
+
+    def test_clean_keeps_every_proposed_second_when_their_timestamps_lie_outside_the_window(self):
+        athlete = User.objects.create_user(email="spread-clean-698@example.cc", password="x", name="Athlete")
+        activity = self._activity(athlete, 300, 60, heartrate=lambda t: 200 if 100 <= t < 110 else 130)
+
+        with CaptureQueriesContext(connection) as ctx:
+            result = stream_clean_service.clean_stream(activity.id, "heartrate", [(100, 109)])
+
+        self.assertIsNotNone(result.patch_id)
+        lookups = self._lookups(ctx)
+        self.assertEqual(len(lookups), 2, "bounded probe came back short, so the unbounded retry ran")
+        self.assertIn('"ts" >=', lookups[0])
+        self.assertNotIn('"ts" >=', lookups[1])
+        patch = StreamPatch.objects.get(pk=result.patch_id)
+        # Ten proposed seconds, every one of them outside the window at the spread ts: all ten
+        # must appear in previous_values, or undo could never restore a silently-skipped second.
+        self.assertEqual(len(patch.previous_values), 10)
+        self.assertEqual(set(patch.previous_values.values()), {200})
+
+        stream_patch_service.unpatch_stream(activity.id, result.patch_id)
+        values = list(activity.records.order_by("t").values_list("heartrate", flat=True))
+        self.assertEqual(values[100:110], [200] * 10, "undo restored the spread seconds too")
+
+    def test_clean_of_an_ordinary_activity_reads_its_seconds_through_one_pruned_query(self):
+        athlete = User.objects.create_user(email="window-clean-698@example.cc", password="x", name="Athlete")
+        activity = self._activity(athlete, 300, 1, heartrate=lambda t: 200 if 100 <= t < 110 else 130)
+
+        with CaptureQueriesContext(connection) as ctx:
+            result = stream_clean_service.clean_stream(activity.id, "heartrate", [(100, 109)])
+
+        self.assertIsNotNone(result.patch_id)
+        lookups = self._lookups(ctx)
+        self.assertEqual(len(lookups), 1, "no unbounded seconds read - the window covered the proposal")
+        self.assertIn('"ts" >=', lookups[0])
+
+        stream_patch_service.unpatch_stream(activity.id, result.patch_id)
+        values = list(activity.records.order_by("t").values_list("heartrate", flat=True))
+        self.assertEqual(values[100:110], [200] * 10)

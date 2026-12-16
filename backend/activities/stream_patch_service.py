@@ -12,6 +12,7 @@ Mirrors backend_java's StreamPatchService - keep the two in sync when changing e
 
 import dataclasses
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Literal
 
 from django.db import connection, transaction
@@ -39,6 +40,62 @@ _NULL_POLICY = "keep_original"
 _MAX_SEGMENTS_SECONDS = 3600
 
 Segments = list[tuple[int, int]] | Literal["flagged"]
+
+
+# Issue #698: `activities_record` is RANGE-partitioned on `ts` (migration 0003), and a lookup
+# keyed only by activity_id can't prune - it probes every monthly partition, which on staging was
+# the measured cost of Undo/Apply. A window derived from the activity's own timing prunes the plan
+# to the one or two partitions its seconds can live in. Mirrors backend_java's RecordLookupWindow.
+# The window is deliberately generous (paused streams carry ts seconds beyond moving time; imported
+# streams can carry clock skew), and _record_seconds_at re-checks it anyway: it decides what is
+# fast, never what is correct.
+_SKEW_MARGIN = timedelta(hours=1)
+_MAX_PLAUSIBLE_DURATION_SECONDS = 30 * 24 * 3600
+
+
+def _record_lookup_window(activity: Activity | None) -> tuple[datetime, datetime] | None:
+    """(start, end) ts window covering this activity's seconds, or None when its timing cannot be
+    trusted (no start date, non-positive or implausibly long duration) - then callers go unbounded."""
+    if activity is None or activity.start_date is None:
+        return None
+    # Wall-clock elapsed_seconds covers pauses; historical rows never got it and fall back to
+    # moving_time (see Activity.elapsed_seconds's comment on never treating null as zero).
+    duration = activity.elapsed_seconds if activity.elapsed_seconds is not None else activity.moving_time
+    if duration <= 0 or duration > _MAX_PLAUSIBLE_DURATION_SECONDS:
+        return None
+    # +1h back for skew, 2x duration forward so a stream with pauses recorded against its wall
+    # clock (ts spread far wider than moving time) still fits.
+    return (
+        activity.start_date - _SKEW_MARGIN,
+        activity.start_date + timedelta(seconds=2 * duration) + _SKEW_MARGIN,
+    )
+
+
+def _record_seconds_at(
+    activity_id: str,
+    seconds: list[int],
+    window: tuple[datetime, datetime] | None,
+    only: tuple[str, ...] | None = None,
+) -> list[Record]:
+    """Record rows at the given seconds of one activity, probing the pruned ts window first. A
+    pruned read that finds fewer rows than the number of requested seconds is re-run unbounded:
+    unpatch/clean silently skip seconds they don't find, so "not found" must only ever mean "not
+    in record at all" - never "outside the guessed window"."""
+
+    def read(pruned: bool) -> list[Record]:
+        qs = Record.objects.filter(activity_id=activity_id, t__in=seconds)
+        if pruned:
+            qs = qs.filter(ts__gte=window[0], ts__lt=window[1])
+        if only:
+            qs = qs.only(*only)
+        return list(qs)
+
+    if window is None:
+        return read(pruned=False)
+    rows = read(pruned=True)
+    if len(rows) < len(set(seconds)):
+        return read(pruned=False)
+    return rows
 
 
 @dataclass(frozen=True)
@@ -232,10 +289,11 @@ def unpatch_stream(activity_id: str, patch_id: str | None = None) -> StreamPatch
     from_source permanently PROTECTed even after undo."""
     patch = _active_patch(activity_id, patch_id)
     with transaction.atomic():
-        rows_by_t = {
-            row.t: row
-            for row in Record.objects.filter(activity_id=activity_id, t__in=[int(t) for t in patch.previous_values])
-        }
+        seconds = [int(t) for t in patch.previous_values]
+        activity = Activity.objects.filter(pk=activity_id).only("start_date", "moving_time", "elapsed_seconds").first()
+        window = _record_lookup_window(activity)
+        rows = _record_seconds_at(activity_id, seconds, window)
+        rows_by_t = {row.t: row for row in rows}
         changed_rows = []
         for t_str, original_value in patch.previous_values.items():
             row = rows_by_t.get(int(t_str))
@@ -246,9 +304,15 @@ def unpatch_stream(activity_id: str, patch_id: str | None = None) -> StreamPatch
             Record.objects.bulk_update(changed_rows, [patch.field])
         if patch.exclude_from_hr_metrics:
             # Issue #636 part 3b. The overlap rule means no other active patch can hold these seconds.
-            Record.objects.filter(activity_id=activity_id, t__in=[int(t) for t in patch.previous_values]).update(
-                hr_excluded=False
-            )
+            # Same pruned-then-unbounded shape as the read: update() reports matched rows, and fewer
+            # than the seconds we just read means the window missed some - redo unbounded.
+            by_t = Record.objects.filter(activity_id=activity_id, t__in=seconds)
+            if window is None:
+                by_t.update(hr_excluded=False)
+            else:
+                matched = by_t.filter(ts__gte=window[0], ts__lt=window[1]).update(hr_excluded=False)
+                if matched < len(rows):
+                    by_t.update(hr_excluded=False)
         patch.undone_at = timezone.now()
         patch.save(update_fields=["undone_at"])
         recompute_after_merge(activity_id)

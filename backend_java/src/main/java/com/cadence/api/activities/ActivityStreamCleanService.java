@@ -166,7 +166,20 @@ public class ActivityStreamCleanService {
 				wanted.put(s.t().get(i), s.proposed().get(i));
 			}
 		}
-		List<Record> rows = recordRepository.findByActivityIdAndTIn(activityId, wanted.keySet());
+		// Issue #698: same partition-pruned probe + short-result fallback as
+		// ActivityStreamPatchService.restorePreviousValues - previous_values must cover every
+		// second the proposal names that exists in record, so a window that came up short is
+		// retried unbounded rather than trusted.
+		List<Record> rows = List.of();
+		RecordLookupWindow window = RecordLookupWindow
+				.forActivity(activityRepository.findById(activityId).orElse(null));
+		if (window != null) {
+			rows = recordRepository.findByActivityIdAndTsBetweenAndTIn(activityId, window.startInclusive(),
+					window.endExclusive(), wanted.keySet());
+		}
+		if (rows.size() < wanted.size()) {
+			rows = recordRepository.findByActivityIdAndTIn(activityId, wanted.keySet());
+		}
 		Map<String, Object> previousValues = new LinkedHashMap<>();
 		List<Record> changed = new ArrayList<>();
 		for (Record row : rows) {

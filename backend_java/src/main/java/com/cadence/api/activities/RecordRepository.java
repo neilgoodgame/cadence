@@ -30,9 +30,23 @@ public interface RecordRepository extends JpaRepository<Record, RecordId> {
 	 * needs to restore a bounded handful of previously-patched seconds - using
 	 * findByActivityIdOrderByT there would fully hydrate every Record entity on the activity
 	 * into the persistence context just to touch a few dozen of them, the same full-table-load
-	 * pattern this repository's own comments elsewhere warn caused a real OOM in staging. */
+	 * pattern this repository's own comments elsewhere warn caused a real OOM in staging.
+	 *
+	 * <p>Issue #698: no ts predicate here means no partition pruning - the {@code t in :ts}
+	 * list probes every one of record's ~126 monthly partitions (staging's Undo measured ~50x
+	 * its pruned cost this way). Callers should use the {@code ...AndTsBetweenAndTIn} variants
+	 * below with a window from {@link RecordLookupWindow}, keeping this unbounded form only as
+	 * the short-result fallback that makes the bounded probe safe. */
 	@Query("select r from Record r where r.id.activityId = :activityId and r.t in :ts")
 	List<Record> findByActivityIdAndTIn(@Param("activityId") String activityId, @Param("ts") Collection<Integer> ts);
+
+	/** Same entity query with the partition-pruning ts window (see RecordLookupWindow and
+	 * findByActivityIdAndTIn above). The bound reaches SQL as bound parameters, which is what
+	 * lets Postgres prune at plan time; a subquery for the same range would not. */
+	@Query("select r from Record r where r.id.activityId = :activityId and r.id.ts >= :tsStart "
+			+ "and r.id.ts < :tsEnd and r.t in :ts")
+	List<Record> findByActivityIdAndTsBetweenAndTIn(@Param("activityId") String activityId,
+			@Param("tsStart") Instant tsStart, @Param("tsEnd") Instant tsEnd, @Param("ts") Collection<Integer> ts);
 
 	/** Issue #687: the same seconds as scalars rather than entities, for
 	 * ActivityStreamPatchService.unpatchStream's bulk restore - it needs each second's own {@code ts}
@@ -47,6 +61,13 @@ public interface RecordRepository extends JpaRepository<Record, RecordId> {
 	@Query("select r.t as t, r.id.ts as ts from Record r where r.id.activityId = :activityId and r.t in :ts")
 	List<StreamSecond> findStreamSecondsByActivityIdAndTIn(@Param("activityId") String activityId,
 			@Param("ts") Collection<Integer> ts);
+
+	/** Same scalars with the partition-pruning ts window (see RecordLookupWindow and
+	 * findByActivityIdAndTIn's note on why the unbounded form survives only as a fallback). */
+	@Query("select r.t as t, r.id.ts as ts from Record r where r.id.activityId = :activityId "
+			+ "and r.id.ts >= :tsStart and r.id.ts < :tsEnd and r.t in :ts")
+	List<StreamSecond> findStreamSecondsByActivityIdAndTsBetweenAndTIn(@Param("activityId") String activityId,
+			@Param("tsStart") Instant tsStart, @Param("tsEnd") Instant tsEnd, @Param("ts") Collection<Integer> ts);
 
 	/** Just (t, distance_km), as scalars rather than managed Record entities - for callers that
 	 * scan many activities' streams inside one transaction, where every entity a full

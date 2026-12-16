@@ -412,9 +412,23 @@ public class ActivityStreamPatchService {
 		if (patchedTs.isEmpty()) {
 			return;
 		}
+		// Issue #698: probe with the activity's prunable ts window first. The window is derived
+		// generously (RecordLookupWindow), and the size check below makes even a wrong guess
+		// harmless: a short result re-runs the exact query this method used before, so "seconds
+		// the lookup does not find" can still only ever mean "seconds not in record at all",
+		// never "seconds the pruning window missed".
+		List<RecordRepository.StreamSecond> seconds = List.of();
+		RecordLookupWindow window = RecordLookupWindow
+				.forActivity(activityRepository.findById(activityId).orElse(null));
+		if (window != null) {
+			seconds = recordRepository.findStreamSecondsByActivityIdAndTsBetweenAndTIn(activityId,
+					window.startInclusive(), window.endExclusive(), patchedTs);
+		}
+		if (seconds.size() < patchedTs.size()) {
+			seconds = recordRepository.findStreamSecondsByActivityIdAndTIn(activityId, patchedTs);
+		}
 		Map<Integer, Instant> tsByT = new HashMap<>();
-		for (RecordRepository.StreamSecond second : recordRepository.findStreamSecondsByActivityIdAndTIn(activityId,
-				patchedTs)) {
+		for (RecordRepository.StreamSecond second : seconds) {
 			tsByT.put(second.getT(), second.getTs());
 		}
 
