@@ -1,5 +1,8 @@
+import base64
 import datetime
+import hashlib
 from typing import cast
+from urllib.parse import parse_qs, urlsplit
 
 from django.conf import settings
 from django.test import Client, TestCase
@@ -9,7 +12,13 @@ from rest_framework.test import APIClient
 
 from accounts.models import User, UserRelationship
 from authn.jwt_utils import decode_jwt, mint_jwt
-from authn.mcp_oauth import MCP_CLIENT_ID, MCP_REDIRECT_URI, pkce_required
+from authn.mcp_oauth import (
+    CHATGPT_CLIENT_ID,
+    CHATGPT_REDIRECT_URI,
+    MCP_CLIENT_ID,
+    MCP_REDIRECT_URI,
+    pkce_required,
+)
 from authn.oauth_utils import FIRST_PARTY_APPLICATION_NAME, issue_token_pair
 from core.permissions import user_may_read, user_may_write
 
@@ -290,6 +299,91 @@ class McpOAuthClientTests(TestCase):
         self.assertEqual(first_party.authorization_grant_type, Application.GRANT_PASSWORD)
 
 
+class ChatGptOAuthFlowTests(TestCase):
+    """The authorization-code flow as ChatGPT runs it. Mirrors the Java backend's
+    ChatGptOAuthFlowIntegrationTest: every redirect back, success or error, must carry ``iss``.
+    """
+
+    VERIFIER = "chatgpt-flow-verifier-0123456789-0123456789-0123456789"
+    STATE = "st&te +/=1"
+
+    def setUp(self):
+        self.client.force_login(
+            User.objects.create_user(email="chatgpt-flow-coach@example.cc", password="x", name="ChatGPT")
+        )
+        digest = hashlib.sha256(self.VERIFIER.encode()).digest()
+        self.params = {
+            "response_type": "code",
+            "client_id": CHATGPT_CLIENT_ID,
+            "redirect_uri": CHATGPT_REDIRECT_URI,
+            "scope": "activities:read offline_access",
+            "state": self.STATE,
+            "code_challenge": base64.urlsafe_b64encode(digest).rstrip(b"=").decode(),
+            "code_challenge_method": "S256",
+            "resource": f"{settings.OAUTH_ISSUER}/mcp",
+        }
+
+    def _callback_params(self, response):
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response["Location"].startswith(CHATGPT_REDIRECT_URI + "?"))
+        params = parse_qs(urlsplit(response["Location"]).query)
+        self.assertEqual(params["iss"], [settings.OAUTH_ISSUER])
+        self.assertEqual(params["state"], [self.STATE])
+        return params
+
+    def test_client_requires_pkce_and_consent(self):
+        app = get_application_model().objects.get(client_id=CHATGPT_CLIENT_ID)
+        self.assertEqual(app.redirect_uris, CHATGPT_REDIRECT_URI)
+        self.assertFalse(app.skip_authorization)
+        self.assertTrue(pkce_required(app.client_id))
+
+    def test_approving_issues_a_code_that_exchanges_for_a_refreshable_token(self):
+        self.assertEqual(self.client.get("/oauth/authorize/", self.params).status_code, 200)
+        params = self._callback_params(self.client.post("/oauth/authorize/", {**self.params, "allow": "Authorize"}))
+        response = self.client.post(
+            "/oauth/token",
+            {
+                "grant_type": "authorization_code",
+                "code": params["code"][0],
+                "redirect_uri": CHATGPT_REDIRECT_URI,
+                "code_verifier": self.VERIFIER,
+                "client_id": CHATGPT_CLIENT_ID,
+                "client_secret": settings.OAUTH_CHATGPT_CLIENT_SECRET,
+                "resource": f"{settings.OAUTH_ISSUER}/mcp",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIn("refresh_token", response.json())
+        # The token is bound to the ``resource`` ChatGPT sent, so check /mcp still accepts it.
+        mcp_response = self.client.post(
+            "/mcp",
+            data=(
+                '{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18",'
+                '"capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
+            ),
+            content_type="application/json",
+            headers={
+                "Authorization": f"Bearer {response.json()['access_token']}",
+                "Accept": "application/json, text/event-stream",
+                # The toolkit compares the token's resource with the request's own URL.
+                "Host": urlsplit(settings.OAUTH_ISSUER).netloc,
+            },
+        )
+        self.assertEqual(mcp_response.status_code, 200, mcp_response.content)
+
+    def test_denying_consent_still_identifies_the_issuer(self):
+        params = self._callback_params(self.client.post("/oauth/authorize/", self.params))
+        self.assertEqual(params["error"], ["access_denied"])
+
+    def test_an_invalid_scope_error_still_identifies_the_issuer(self):
+        params = self._callback_params(self.client.get("/oauth/authorize/", {**self.params, "scope": "nonsense"}))
+        self.assertEqual(params["error"], ["invalid_scope"])
+
+    def test_an_unregistered_redirect_uri_is_never_redirected_to(self):
+        bad = {**self.params, "redirect_uri": "https://chatgpt.com.evil.example/callback"}
+        self.assertEqual(self.client.get("/oauth/authorize/", bad).status_code, 400)
+
+
 class DiscoveryEndpointTests(TestCase):
     """RFC 8414 / RFC 9728 discovery documents must be publicly fetchable per both specs."""
 
@@ -301,6 +395,7 @@ class DiscoveryEndpointTests(TestCase):
         self.assertEqual(data["authorization_endpoint"], f"{settings.OAUTH_ISSUER}/oauth/authorize/")
         self.assertEqual(data["token_endpoint"], f"{settings.OAUTH_ISSUER}/oauth/token")
         self.assertEqual(data["code_challenge_methods_supported"], ["S256"])
+        self.assertIs(data["authorization_response_iss_parameter_supported"], True)
 
     def test_protected_resource_metadata_is_public(self):
         response = Client().get("/.well-known/oauth-protected-resource")

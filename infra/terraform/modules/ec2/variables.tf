@@ -81,6 +81,11 @@ variable "oauth_mcp_secret_arn" {
   type        = string
 }
 
+variable "oauth_chatgpt_secret_arn" {
+  description = "cadence-staging-oauth-chatgpt-client-secret - a plain string secret, not JSON. ChatGPT's MCP OAuth client, separate from Claude's (oauth_mcp_secret_arn) so either can be rotated or withdrawn alone."
+  type        = string
+}
+
 variable "garmin_secret_arn" {
   description = "cadence-staging-garmin-encryption-key - a plain string secret (base64 of 32 random bytes, `openssl rand -base64 32`). The AES-256-GCM key that encrypts stored Garmin Personal API keys; changing or losing it makes every stored key undecryptable."
   type        = string

@@ -93,6 +93,9 @@ cadence:
     # not Cadence's own frontend. Pasted into Claude's "Add custom connector -> Advanced
     # settings" alongside the server URL - no Dynamic Client Registration needed.
     mcp-client-secret: ${OAUTH_MCP_CLIENT_SECRET:dev-only-secret-change-me}
+    # ChatGPT's own MCP OAuth client, with a secret separate from Claude's so either can be
+    # rotated or withdrawn alone. Blank (the default) leaves the client unregistered.
+    chatgpt-client-secret: ${OAUTH_CHATGPT_CLIENT_SECRET:}
     issuer: ${OAUTH_ISSUER:https://api.cadence.cc}
   rate-limit:
     register-max-attempts: ${REGISTER_RATE_LIMIT_MAX_ATTEMPTS:5}

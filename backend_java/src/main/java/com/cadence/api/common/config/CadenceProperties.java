@@ -24,9 +24,10 @@ public record CadenceProperties(
 	 * {@code issuer} is set explicitly (rather than left to Spring Authorization Server's
 	 * request-derived resolution) so the value emitted in OAuth/OIDC discovery metadata stays
 	 * correct behind CloudFront, which terminates TLS and proxies plain HTTP to the origin -
-	 * same reasoning as {@link Jwt#issuer()}.
+	 * same reasoning as {@link Jwt#issuer()}. A blank {@code chatgptClientSecret} leaves the ChatGPT
+	 * OAuth client unregistered (see {@code McpClientConfig}).
 	 */
-	public record Oauth(String firstPartyClientSecret, String mcpClientSecret, String issuer) {
+	public record Oauth(String firstPartyClientSecret, String mcpClientSecret, String issuer, String chatgptClientSecret) {
 	}
 
 	public record RateLimit(int registerMaxAttempts, int registerWindowMinutes) {

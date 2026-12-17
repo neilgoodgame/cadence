@@ -139,7 +139,7 @@ export function SharingTab() {
       <div>
         <h3 style={{ fontSize: 14, fontWeight: 700, margin: "0 0 12px" }}>Add an AI coach</h3>
         <p style={{ fontSize: 13, color: "var(--ink3)", margin: "0 0 12px" }}>
-          Creates a coach account for an AI assistant like Claude.ai to connect to over MCP, separate from your own
+          Creates a coach account for an AI assistant like Claude.ai or ChatGPT to connect to over MCP, separate from your own
           login. It can view your training data, schedule or create workouts, and comment on activities, the same as
           a human coach.
         </p>
@@ -150,7 +150,8 @@ export function SharingTab() {
                 {revealedVirtualCoach.share.name} created — copy this now, you won't see it again
               </div>
               <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink2)", marginBottom: 4 }}>
-                Login — use this if an MCP client's setup asks you to sign in (e.g. Claude.ai's OAuth step)
+                Login — use this if an MCP client's setup asks you to sign in (e.g. Claude.ai's or ChatGPT's OAuth step). Do it in
+                a private window, so it doesn't reuse a sign-in from another account
               </div>
               <div
                 className="mono"
@@ -181,7 +182,7 @@ export function SharingTab() {
             <input
               value={virtualCoachName}
               onChange={(e) => setVirtualCoachName(e.target.value)}
-              placeholder="Name, e.g. Claude.ai"
+              placeholder="Name, e.g. ChatGPT"
               style={{ flex: 1, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--elev)", color: "var(--ink)" }}
             />
             <button

@@ -10,7 +10,7 @@ import org.springframework.security.oauth2.server.authorization.client.Registere
 /**
  * Composes every {@link RegisteredClient} bean ({@link FirstPartyClientConfig},
  * {@link McpClientConfig}) into the one repository. Still in-memory rather than a database
- * table - two never-changing, hand-configured clients doesn't yet justify one, though that
+ * table - three never-changing, hand-configured clients doesn't yet justify one, though that
  * changes the day this system needs to support more than a small, known set of OAuth clients
  * (e.g. real Dynamic Client Registration).
  */

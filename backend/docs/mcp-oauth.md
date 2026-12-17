@@ -46,6 +46,33 @@ product question, left for a later phase. Unlike Spring Authorization Server (ea
 scope allowlist** without an add-on - so this isn't enforced at the `Application` level here, only
 by what's actually requested/granted at authorize time.
 
+## ChatGPT (`cadence-chatgpt`)
+
+ChatGPT connects through a second client, set up the same way as `cadence-mcp` (PKCE, consent,
+same scopes) but with its own secret, `OAUTH_CHATGPT_CLIENT_SECRET`, and this redirect URI:
+`https://chatgpt.com/connector_platform_oauth_redirect`.
+
+ChatGPT only uses that fixed URI with servers that implement
+[RFC 9207](https://www.rfc-editor.org/rfc/rfc9207). Otherwise it generates a different redirect URI
+for each connector. So this server advertises `authorization_response_iss_parameter_supported` and
+adds `iss` to every redirect back to a client, errors included (`authn/authorize_views.py`). It
+must equal the metadata's `issuer` exactly. This applies to every client, Claude included.
+
+The client is seeded by `authn/migrations/0002_seed_chatgpt_oauth_application.py`. Unlike the Java
+backend it is always registered, with a development-only default secret.
+
+**To connect it:**
+
+1. In Cadence, Preferences -> Sharing -> "Add an AI coach". Keep the email and password it shows.
+2. In ChatGPT's plugin settings, add a custom MCP server: the server URL including `/mcp`, OAuth,
+   client id `cadence-chatgpt`, and the client secret.
+3. Check that the callback URL ChatGPT shows is the one above.
+4. When Cadence's login page opens, sign in **as the new coach**, not as yourself. Use a private
+   window, or sign out first: an existing session is reused without asking, which would connect
+   ChatGPT as whoever was already signed in.
+
+See OpenAI's [authentication docs](https://developers.openai.com/plugins/build/auth).
+
 ## Why no Dynamic Client Registration
 
 Same reasoning as the Java backend: MCP's authorization spec supports OAuth 2.0 Dynamic Client

@@ -1194,6 +1194,29 @@ key undecryptable and each athlete must re-enter theirs. Deleting a secret has a
 recovery window (default 30 days); do not force-delete it. Treat rotation as a
 deliberate "everyone re-enters their key" event.
 
+## ChatGPT OAuth client secret (`cadence-staging-oauth-chatgpt-client-secret`)
+
+The secret for the `cadence-chatgpt` OAuth client. With `OAUTH_CHATGPT_CLIENT_SECRET`
+unset the backend doesn't register that client at all, so the backend code can be
+deployed before this is applied.
+
+**Create it once, before applying the Terraform change** (same procedure as the Garmin
+key above). This leaves the value on the clipboard to paste into ChatGPT, and never
+prints it:
+```
+umask 077; KEYFILE=$(mktemp)
+openssl rand -hex 32 | tr -d '\n' > "$KEYFILE"
+aws --profile cadence-terraform secretsmanager create-secret \
+  --name cadence-staging-oauth-chatgpt-client-secret \
+  --description "Client secret for the ChatGPT MCP OAuth client" \
+  --secret-string "file://$KEYFILE"
+pbcopy < "$KEYFILE"; rm -f "$KEYFILE"
+```
+
+**Applying it replaces the instance**, for the same reason as the Garmin key.
+
+To rotate: `put-secret-value`, restart `cadence-backend`, then update ChatGPT's connector.
+
 ## Next: a CI/CD pipeline wiring `deploy-backend.sh`'s same mechanism into
 GitHub Actions (per `infra/CICD_DEPLOY_SKETCH.md`), the frontend's
 build+sync+invalidate steps (currently manual), and eventually a
