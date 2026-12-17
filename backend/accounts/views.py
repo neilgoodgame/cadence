@@ -293,6 +293,7 @@ class VirtualCoachCreateView(APIView):
             "password": result["password"],
             "token": result["token"],
             "secret": result["secret"],
+            "oauth_client": result["oauth_client"],
         }
         return Response(VirtualCoachCreatedSerializer(payload).data, status=status.HTTP_201_CREATED)
 

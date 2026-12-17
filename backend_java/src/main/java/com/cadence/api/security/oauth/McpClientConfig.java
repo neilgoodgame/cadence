@@ -27,6 +27,10 @@ import org.springframework.security.oauth2.server.authorization.settings.TokenSe
  * <p>{@code coach} is deliberately excluded from this client's scopes for now - whether an AI
  * assistant should be able to act on a coach's behalf against a shared athlete's data is a real
  * product question, left for a later phase.
+ *
+ * <p>Each AI coach also gets a client of its own ({@link #coachClient}), with the same protections.
+ * That is how ChatGPT connects; it only uses the fixed redirect URI below with servers that
+ * implement RFC 9207 - see {@link IssuerIdentifyingResponseHandler}.
  */
 @Configuration
 public class McpClientConfig {
@@ -36,16 +40,39 @@ public class McpClientConfig {
 	/** Claude's documented OAuth callback for hosted surfaces - not environment-specific. */
 	private static final String CLAUDE_REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback";
 
+	/** ChatGPT's documented stable OAuth callback for servers that return {@code iss}. */
+	private static final String CHATGPT_REDIRECT_URI = "https://chatgpt.com/connector_platform_oauth_redirect";
+
+	/** The only account allowed to authorize a coach's client - see {@link CoachClientAuthenticationProvider}. */
+	static final String COACH_EMAIL_SETTING = "cadence.coach-email";
+
 	@Bean
 	public RegisteredClient cadenceMcpClient(PasswordEncoder passwordEncoder, CadenceProperties properties) {
-		return RegisteredClient.withId(CLIENT_ID)
-				.clientId(CLIENT_ID)
-				.clientSecret(passwordEncoder.encode(properties.oauth().mcpClientSecret()))
+		return assistantClient(CLIENT_ID, passwordEncoder.encode(properties.oauth().mcpClientSecret()), clientSettings().build())
+				.redirectUri(CLAUDE_REDIRECT_URI)
+				.build();
+	}
+
+	static RegisteredClient coachClient(OAuthClient client) {
+		ClientSettings settings = clientSettings().setting(COACH_EMAIL_SETTING, client.getCoach().getEmail()).build();
+		return assistantClient(client.getClientId(), client.getClientSecretHash(), settings)
+				.redirectUri(CHATGPT_REDIRECT_URI)
+				.redirectUri(CLAUDE_REDIRECT_URI)
+				.build();
+	}
+
+	private static ClientSettings.Builder clientSettings() {
+		return ClientSettings.builder().requireProofKey(true).requireAuthorizationConsent(true);
+	}
+
+	private static RegisteredClient.Builder assistantClient(String clientId, String encodedSecret, ClientSettings settings) {
+		return RegisteredClient.withId(clientId)
+				.clientId(clientId)
+				.clientSecret(encodedSecret)
 				.clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
 				.clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_POST)
 				.authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
 				.authorizationGrantType(AuthorizationGrantType.REFRESH_TOKEN)
-				.redirectUri(CLAUDE_REDIRECT_URI)
 				.scope("activities:read")
 				.scope("activities:write")
 				.scope("workouts:write")
@@ -57,16 +84,12 @@ public class McpClientConfig {
 				// token. Found live: without registering it here too, Spring Authorization
 				// Server rejects the whole request as invalid_scope before login is even reached.
 				.scope("offline_access")
-				.clientSettings(ClientSettings.builder()
-						.requireProofKey(true)
-						.requireAuthorizationConsent(true)
-						.build())
+				.clientSettings(settings)
 				.tokenSettings(TokenSettings.builder()
 						.accessTokenFormat(OAuth2TokenFormat.REFERENCE)
 						.accessTokenTimeToLive(Duration.ofSeconds(21600))
 						.refreshTokenTimeToLive(Duration.ofDays(30))
 						.reuseRefreshTokens(false)
-						.build())
-				.build();
+						.build());
 	}
 }

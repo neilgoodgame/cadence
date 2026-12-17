@@ -23,17 +23,54 @@ AI assistant should be able to act on a coach's behalf against a shared athlete'
 product question, left for a later phase. (django-oauth-toolkit has no per-Application scope
 allowlist without an add-on, so this isn't enforced at the Application level - only by what's
 actually requested/granted at authorize time.)
+
+Each AI coach also gets an Application of its own, created with it in Preferences
+(``accounts.delegation.create_virtual_coach``). That is how ChatGPT connects; it only uses its
+fixed redirect URI with servers that implement RFC 9207 - see ``authn/authorize_views.py``.
 """
+
+import secrets
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from accounts.models import User
 
 MCP_CLIENT_ID = "cadence-mcp"
 
 # Anthropic's documented OAuth callback for hosted Claude surfaces - not environment-specific.
 MCP_REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback"
 
+# OpenAI's documented stable OAuth callback for servers that return ``iss``.
+CHATGPT_REDIRECT_URI = "https://chatgpt.com/connector_platform_oauth_redirect"
+
+COACH_CLIENT_ID_PREFIX = "cadence-coach-"
+
+
+def issue_coach_client(coach: "User") -> tuple[Any, str]:
+    """Creates ``coach``'s own OAuth client, which only ``coach`` can authorize (see
+    ``authn/authorize_views.py``) and which is deleted with it. The returned secret is only ever
+    available here - the toolkit stores just its hash. Mirrors Java's ``CoachOAuthClientService``."""
+    # Imported here: settings.py imports this module, before the app registry is ready.
+    from oauth2_provider.models import get_application_model
+
+    Application = get_application_model()
+    secret = secrets.token_hex(32)
+    application = Application.objects.create(
+        user=coach,
+        name=coach.name,
+        client_id=COACH_CLIENT_ID_PREFIX + secrets.token_hex(8),
+        client_secret=secret,
+        client_type=Application.CLIENT_CONFIDENTIAL,
+        authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
+        redirect_uris=f"{CHATGPT_REDIRECT_URI} {MCP_REDIRECT_URI}",
+        skip_authorization=False,
+    )
+    return application, secret
+
 
 def pkce_required(client_id: str) -> bool:
     """Per-client PKCE policy for OAUTH2_PROVIDER["PKCE_REQUIRED"] - preserves the first-party
     client's existing no-PKCE behavior (see settings.py's comment on why) while requiring it
-    strictly for the MCP client, since Claude always sends PKCE regardless of registration
-    mechanism (confirmed in Anthropic's docs)."""
-    return client_id == MCP_CLIENT_ID
+    strictly for the MCP clients, since Claude and ChatGPT both always send PKCE (confirmed in
+    Anthropic's and OpenAI's docs)."""
+    return client_id == MCP_CLIENT_ID or client_id.startswith(COACH_CLIENT_ID_PREFIX)

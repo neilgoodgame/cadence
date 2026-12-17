@@ -3,6 +3,7 @@ package com.cadence.api.sharing;
 import com.cadence.api.common.error.ConflictException;
 import com.cadence.api.common.error.NotFoundException;
 import com.cadence.api.common.error.ValidationException;
+import com.cadence.api.security.oauth.CoachOAuthClientService;
 import com.cadence.api.security.pat.PersonalAccessTokenRepository;
 import com.cadence.api.sharing.dto.CreateShareRequest;
 import com.cadence.api.sharing.dto.CreateVirtualCoachRequest;
@@ -35,16 +36,18 @@ public class SharingService {
 	private final PersonalAccessTokenRepository personalAccessTokenRepository;
 	private final AccessTokenService accessTokenService;
 	private final PasswordEncoder passwordEncoder;
+	private final CoachOAuthClientService coachOAuthClientService;
 
 	public SharingService(
 			UserRelationshipRepository userRelationshipRepository, UserRepository userRepository,
 			PersonalAccessTokenRepository personalAccessTokenRepository, AccessTokenService accessTokenService,
-			PasswordEncoder passwordEncoder) {
+			PasswordEncoder passwordEncoder, CoachOAuthClientService coachOAuthClientService) {
 		this.userRelationshipRepository = userRelationshipRepository;
 		this.userRepository = userRepository;
 		this.personalAccessTokenRepository = personalAccessTokenRepository;
 		this.accessTokenService = accessTokenService;
 		this.passwordEncoder = passwordEncoder;
+		this.coachOAuthClientService = coachOAuthClientService;
 	}
 
 	public List<UserRelationship> listSharesGrantedBy(String ownerId) {
@@ -92,9 +95,10 @@ public class SharingService {
 	 * but a real, usable password so it can complete an interactive OAuth login the same way any
 	 * other account does) belonging to nobody but this one relationship, an already-{@code
 	 * ACTIVE} coach relationship granting it access to {@code athlete} (no invite/accept needed -
-	 * the athlete created it themselves), and a personal access token delegated to {@code
-	 * athlete} for MCP clients that accept a bearer token directly. Password and token secret are
-	 * both revealed once in the response and never retrievable again.
+	 * the athlete created it themselves), a personal access token delegated to {@code
+	 * athlete} for MCP clients that accept a bearer token directly, and an OAuth client for those
+	 * that sign in over OAuth. Password, token secret and client secret are all revealed once in
+	 * the response and never retrievable again.
 	 */
 	@Transactional
 	public VirtualCoachCreatedResponse createVirtualCoach(User athlete, CreateVirtualCoachRequest request) {
@@ -121,7 +125,10 @@ public class SharingService {
 		AccessTokenCreatedResponse tokenResponse =
 				new AccessTokenCreatedResponse(accessTokenService.toResponse(created.token()), created.secret());
 
-		return new VirtualCoachCreatedResponse(toResponse(relationship), coach.getEmail(), password, tokenResponse);
+		CoachOAuthClientService.IssuedClient client = coachOAuthClientService.issueFor(coach);
+
+		return new VirtualCoachCreatedResponse(toResponse(relationship), coach.getEmail(), password, tokenResponse,
+				new VirtualCoachCreatedResponse.OAuthClientCredentials(client.clientId(), client.clientSecret()));
 	}
 
 	private String generatePassword() {
@@ -164,6 +171,7 @@ public class SharingService {
 			// `grantee`, and deleting the row it points to out from under it that way raises
 			// TransientPropertyValueException at flush time even though the raw SQL cascade would
 			// have been fine.
+			coachOAuthClientService.revokeFor(grantee);
 			userRelationshipRepository.deleteById(id);
 			userRepository.delete(grantee);
 			return;

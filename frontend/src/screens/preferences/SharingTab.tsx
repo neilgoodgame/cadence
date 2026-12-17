@@ -62,6 +62,29 @@ function ShareRow({ share }: { share: Share }) {
   );
 }
 
+function Credential({ label, value }: { label: string; value: string }) {
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink2)", marginBottom: 4 }}>{label}</div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div
+          className="mono"
+          style={{ flex: 1, padding: "8px 12px", borderRadius: 8, background: "var(--card)", border: "1px solid var(--line)", fontSize: 13, wordBreak: "break-all" }}
+        >
+          {value}
+        </div>
+        <button
+          onClick={() => navigator.clipboard.writeText(value)}
+          aria-label={`Copy ${label}`}
+          style={{ fontSize: 12, fontWeight: 600, padding: "6px 12px", borderRadius: 6, border: "1px solid var(--line)", background: "var(--card)", color: "var(--ink)" }}
+        >
+          Copy
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function SharingTab() {
   const queryClient = useQueryClient();
   const { data } = useQuery({ queryKey: ["shares"], queryFn: listShares });
@@ -139,7 +162,7 @@ export function SharingTab() {
       <div>
         <h3 style={{ fontSize: 14, fontWeight: 700, margin: "0 0 12px" }}>Add an AI coach</h3>
         <p style={{ fontSize: 13, color: "var(--ink3)", margin: "0 0 12px" }}>
-          Creates a coach account for an AI assistant like Claude.ai to connect to over MCP, separate from your own
+          Creates a coach account for an AI assistant like ChatGPT or Claude to connect to over MCP, separate from your own
           login. It can view your training data, schedule or create workouts, and comment on activities, the same as
           a human coach.
         </p>
@@ -149,25 +172,16 @@ export function SharingTab() {
               <div style={{ fontWeight: 700, fontSize: 14, color: "#2fa66a", marginBottom: 8 }}>
                 {revealedVirtualCoach.share.name} created — copy this now, you won't see it again
               </div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink2)", marginBottom: 4 }}>
-                Login — use this if an MCP client's setup asks you to sign in (e.g. Claude.ai's OAuth step)
-              </div>
-              <div
-                className="mono"
-                style={{ padding: "10px 12px", borderRadius: 8, background: "var(--card)", border: "1px solid var(--line)", fontSize: 13, wordBreak: "break-all" }}
-              >
-                {revealedVirtualCoach.email}
-                <br />
-                {revealedVirtualCoach.password}
-              </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                <button
-                  onClick={() => navigator.clipboard.writeText(`${revealedVirtualCoach.email}\n${revealedVirtualCoach.password}`)}
-                  style={{ fontSize: 12, fontWeight: 600, padding: "6px 12px", borderRadius: 6, border: "1px solid var(--line)", background: "var(--card)", color: "var(--ink)" }}
-                >
-                  Copy
-                </button>
-              </div>
+              <p style={{ fontSize: 13, color: "var(--ink2)", margin: "0 0 12px" }}>
+                In ChatGPT or Claude, add a custom MCP server (connector) and choose OAuth if asked. Enter the first three
+                values there, then sign in to Cadence as the coach when its login page opens. Do this in a private window:
+                if you're already signed in to Cadence as someone else, the connection is refused.
+              </p>
+              <Credential label="Server URL" value={`${import.meta.env.VITE_API_BASE_URL}/mcp`} />
+              <Credential label="OAuth client ID" value={revealedVirtualCoach.oauth_client.client_id} />
+              <Credential label="OAuth client secret" value={revealedVirtualCoach.oauth_client.client_secret} />
+              <Credential label="Coach's Cadence email" value={revealedVirtualCoach.email} />
+              <Credential label="Coach's Cadence password" value={revealedVirtualCoach.password} />
             </div>
             <div>
               <RevealedSecret token={revealedVirtualCoach.token} onDismiss={() => setRevealedVirtualCoach(null)} />
@@ -181,7 +195,7 @@ export function SharingTab() {
             <input
               value={virtualCoachName}
               onChange={(e) => setVirtualCoachName(e.target.value)}
-              placeholder="Name, e.g. Claude.ai"
+              placeholder="Name, e.g. ChatGPT"
               style={{ flex: 1, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--elev)", color: "var(--ink)" }}
             />
             <button

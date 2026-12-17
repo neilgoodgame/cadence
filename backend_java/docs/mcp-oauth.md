@@ -32,6 +32,28 @@ it gets both.
 should be able to act on a coach's behalf against a shared athlete's data is a real product
 question, left for a later phase.
 
+## Per-coach clients (ChatGPT, and new Claude connections)
+
+"Add an AI coach" in Preferences creates an OAuth client along with the coach's account
+(`CoachOAuthClientService.java`, table `oauth_client`). It has the same PKCE, consent and scope rules as `cadence-mcp`, and:
+
+- It accepts ChatGPT's redirect URI (`https://chatgpt.com/connector_platform_oauth_redirect`) and
+  Claude's.
+- Only that coach's own login can authorize it (`CoachClientAuthenticationProvider.java`). A browser session is
+  reused without asking, so otherwise connecting while signed in as yourself would connect the
+  assistant as you. Anyone else gets `access_denied`.
+- Only a hash of its secret is stored. Removing the coach removes the client and its tokens.
+
+`cadence-mcp` still works for existing Claude connections.
+
+**`iss`:** ChatGPT only uses that fixed redirect URI with servers that implement
+[RFC 9207](https://www.rfc-editor.org/rfc/rfc9207). Otherwise it generates a different redirect URI
+for each connector. So this server advertises `authorization_response_iss_parameter_supported` and
+adds `iss` to every redirect back to a client, errors included (`IssuerIdentifyingResponseHandler.java`).
+It must equal the metadata's `issuer` exactly. This applies to every client, `cadence-mcp` included.
+
+See OpenAI's [authentication docs](https://developers.openai.com/plugins/build/auth).
+
 ## Why no Dynamic Client Registration
 
 MCP's authorization spec supports OAuth 2.0 Dynamic Client Registration

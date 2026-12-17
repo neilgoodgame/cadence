@@ -9,6 +9,8 @@ import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.oauth2.server.authorization.OAuth2AuthorizationServerConfigurer;
 import org.springframework.security.oauth2.core.OAuth2Token;
+import org.springframework.security.oauth2.server.authorization.authentication.OAuth2AuthorizationCodeRequestAuthenticationProvider;
+import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.settings.AuthorizationServerSettings;
 import org.springframework.security.oauth2.server.authorization.token.OAuth2TokenGenerator;
 import org.springframework.security.web.SecurityFilterChain;
@@ -35,8 +37,10 @@ public class AuthorizationServerConfig {
 
 	@Bean
 	@Order(Ordered.HIGHEST_PRECEDENCE)
-	public SecurityFilterChain authorizationServerSecurityFilterChain(HttpSecurity http) throws Exception {
+	public SecurityFilterChain authorizationServerSecurityFilterChain(HttpSecurity http, CadenceProperties properties,
+			RegisteredClientRepository clients) throws Exception {
 		OAuth2AuthorizationServerConfigurer authorizationServerConfigurer = new OAuth2AuthorizationServerConfigurer();
+		var responseHandler = new IssuerIdentifyingResponseHandler(properties.oauth().issuer());
 		RequestMatcher endpointsMatcher = authorizationServerConfigurer.getEndpointsMatcher();
 
 		http
@@ -45,7 +49,17 @@ public class AuthorizationServerConfig {
 						.requestMatchers(METADATA_ENDPOINT).permitAll()
 						.anyRequest().authenticated())
 				.csrf(csrf -> csrf.ignoringRequestMatchers(endpointsMatcher))
-				.with(authorizationServerConfigurer, configurer -> configurer.tokenGenerator(tokenGenerator()))
+				.with(authorizationServerConfigurer, configurer -> configurer
+						.tokenGenerator(tokenGenerator())
+						.authorizationEndpoint(endpoint -> endpoint
+								.authenticationProviders(providers -> providers.replaceAll(provider ->
+										provider instanceof OAuth2AuthorizationCodeRequestAuthenticationProvider
+												? new CoachClientAuthenticationProvider(provider, clients) : provider))
+								.authorizationResponseHandler(responseHandler)
+								.errorResponseHandler(responseHandler))
+						.authorizationServerMetadataEndpoint(endpoint -> endpoint
+								.authorizationServerMetadataCustomizer(metadata -> metadata
+										.claim("authorization_response_iss_parameter_supported", true))))
 				.exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
 						new LoginUrlAuthenticationEntryPoint("/login"),
 						new MediaTypeRequestMatcher(MediaType.TEXT_HTML)));

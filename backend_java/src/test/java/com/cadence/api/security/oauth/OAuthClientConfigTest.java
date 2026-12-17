@@ -59,6 +59,7 @@ class OAuthClientConfigTest extends IntegrationTest {
 		mockMvc.perform(get("/.well-known/oauth-authorization-server"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.issuer").exists())
+				.andExpect(jsonPath("$.authorization_response_iss_parameter_supported").value(true))
 				.andExpect(jsonPath("$.code_challenge_methods_supported", hasItem("S256")));
 	}
 

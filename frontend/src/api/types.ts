@@ -1227,6 +1227,7 @@ export interface VirtualCoachCreated {
   email: string;
   password: string;
   token: AccessTokenWithSecret;
+  oauth_client: { client_id: string; client_secret: string };
 }
 
 export type BikeKind = "road" | "indoor" | "gravel" | "tt";

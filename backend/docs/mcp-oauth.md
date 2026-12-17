@@ -46,6 +46,28 @@ product question, left for a later phase. Unlike Spring Authorization Server (ea
 scope allowlist** without an add-on - so this isn't enforced at the `Application` level here, only
 by what's actually requested/granted at authorize time.
 
+## Per-coach clients (ChatGPT, and new Claude connections)
+
+"Add an AI coach" in Preferences creates an OAuth client along with the coach's account
+(`issue_coach_client()` in `authn/mcp_oauth.py`). It has the same PKCE, consent and scope rules as `cadence-mcp`, and:
+
+- It accepts ChatGPT's redirect URI (`https://chatgpt.com/connector_platform_oauth_redirect`) and
+  Claude's.
+- Only that coach's own login can authorize it (`authn/authorize_views.py`). A browser session is
+  reused without asking, so otherwise connecting while signed in as yourself would connect the
+  assistant as you. Anyone else gets `access_denied`.
+- Only a hash of its secret is stored. Removing the coach removes the client and its tokens.
+
+`cadence-mcp` still works for existing Claude connections.
+
+**`iss`:** ChatGPT only uses that fixed redirect URI with servers that implement
+[RFC 9207](https://www.rfc-editor.org/rfc/rfc9207). Otherwise it generates a different redirect URI
+for each connector. So this server advertises `authorization_response_iss_parameter_supported` and
+adds `iss` to every redirect back to a client, errors included (`authn/authorize_views.py`).
+It must equal the metadata's `issuer` exactly. This applies to every client, `cadence-mcp` included.
+
+See OpenAI's [authentication docs](https://developers.openai.com/plugins/build/auth).
+
 ## Why no Dynamic Client Registration
 
 Same reasoning as the Java backend: MCP's authorization spec supports OAuth 2.0 Dynamic Client

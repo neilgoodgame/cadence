@@ -3,6 +3,7 @@ from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from oauth2_provider.views import TokenView
 
+from authn.authorize_views import CadenceAuthorizationView
 from core.views import healthcheck
 
 urlpatterns = [
@@ -11,6 +12,8 @@ urlpatterns = [
     # openapi.yaml documents this without a trailing slash; oauth2_provider.urls
     # only registers "token/", which would otherwise 301 POST requests here.
     path("oauth/token", TokenView.as_view(), name="oauth-token"),
+    # Shadows the toolkit's own authorize/ view, included just below.
+    path("oauth/authorize/", CadenceAuthorizationView.as_view(), name="oauth-authorize"),
     path("oauth/", include("oauth2_provider.urls", namespace="oauth2_provider")),
     path("", include("mcp_server.urls")),
     path("schema/", SpectacularAPIView.as_view(), name="schema"),

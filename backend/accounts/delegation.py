@@ -11,6 +11,8 @@ from typing import Any
 from django.db import transaction
 from rest_framework.exceptions import PermissionDenied
 
+from authn.mcp_oauth import issue_coach_client
+
 from .models import PersonalAccessToken, User, UserRelationship
 from .tokens import generate_secret, hash_secret, visible_prefix
 
@@ -40,9 +42,9 @@ def create_virtual_coach(athlete: User, name: str, scopes: list[str]) -> dict[st
     comment, but a real, usable password so it can complete an interactive OAuth login the same
     way any other account does) belonging to nobody but this one relationship, an already-ACTIVE
     coach relationship granting it access to `athlete` (no invite/accept needed - the athlete
-    created it themselves), and a personal access token delegated to `athlete` for MCP clients
-    that accept a bearer token directly. Password and token secret are both revealed once and
-    never retrievable again.
+    created it themselves), a personal access token delegated to `athlete` for MCP clients that
+    accept a bearer token directly, and an OAuth client for those that sign in over OAuth.
+    Password, token secret and client secret are all revealed once and never retrievable again.
     """
     password = _generate_password()
     coach = User.objects.create_user(
@@ -68,10 +70,13 @@ def create_virtual_coach(athlete: User, name: str, scopes: list[str]) -> dict[st
         delegated_athlete=athlete,
     )
 
+    application, client_secret = issue_coach_client(coach)
+
     return {
         "relationship": relationship,
         "token": token,
         "secret": secret,
         "email": coach.email,
         "password": password,
+        "oauth_client": {"client_id": application.client_id, "client_secret": client_secret},
     }

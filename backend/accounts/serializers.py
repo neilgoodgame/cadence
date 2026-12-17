@@ -165,11 +165,17 @@ class CreateVirtualCoachSerializer(serializers.Serializer):
     scopes = serializers.ListField(child=serializers.CharField(), allow_empty=False)
 
 
+class OAuthClientCredentialsSerializer(serializers.Serializer):
+    client_id = serializers.CharField()
+    client_secret = serializers.CharField()
+
+
 class VirtualCoachCreatedSerializer(serializers.Serializer):
     share = ShareSerializer()
     email = serializers.CharField()
     password = serializers.CharField()
     token = serializers.SerializerMethodField()
+    oauth_client = OAuthClientCredentialsSerializer()
 
     def get_token(self, obj: dict[str, Any]) -> dict[str, Any]:
         payload = AccessTokenSerializer(obj["token"]).data
