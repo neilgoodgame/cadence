@@ -53,7 +53,7 @@ class ScheduledWorkoutCreateTests(TestCase):
             role=UserRelationship.ROLE_COACH,
             status=UserRelationship.STATUS_ACTIVE,
         )
-        client = _delegated_client(self.coach, self.athlete, scopes=["coach"])
+        client = _delegated_client(self.coach, self.athlete, scopes=["calendar:write"])
         response = client.post(
             "/v1/scheduled-workouts",
             {
@@ -297,7 +297,7 @@ class CalendarViewTests(TestCase):
             status=UserRelationship.STATUS_ACTIVE,
         )
         ScheduledWorkout.objects.create(workout=self.workout, athlete=self.athlete, date=date(2026, 6, 10))
-        client = _delegated_client(self.coach, self.athlete, scopes=["coach"])
+        client = _delegated_client(self.coach, self.athlete, scopes=["activities:read"])
         response = client.get("/v1/calendar?from=2026-06-01&to=2026-06-30")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.json()["data"]), 1)

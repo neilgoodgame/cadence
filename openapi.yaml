@@ -374,6 +374,11 @@ paths:
 
   /v1/activities:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: List & query activities
       operationId: listActivities
@@ -432,6 +437,9 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Upload a .fit file
       operationId: uploadActivity
@@ -506,6 +514,9 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Delete all activities
       operationId: deleteAllActivities
@@ -519,6 +530,11 @@ paths:
 
   /v1/activities/overlaps:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Find activities whose recorded intervals overlap
       operationId: listActivityOverlaps
@@ -624,6 +640,9 @@ paths:
 
   /v1/activities/batch:
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Bulk-upload a .zip of .fit files
       operationId: uploadActivityBatch
@@ -694,6 +713,9 @@ paths:
 
   /v1/uploads/history:
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Clear upload history
       operationId: clearUploadHistory
@@ -717,6 +739,11 @@ paths:
         required: true
         schema: { type: string }
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Poll a bulk-upload batch
       operationId: getUploadBatch
@@ -746,6 +773,11 @@ paths:
         required: true
         schema: { type: string }
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Poll an upload job
       operationId: getUpload
@@ -772,6 +804,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Retrieve an activity
       operationId: getActivity
@@ -785,6 +822,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Update an activity
       operationId: updateActivity
@@ -866,6 +906,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Delete an activity
       operationId: deleteActivity
@@ -880,6 +923,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Streams & curves]
       summary: List laps
       operationId: listLaps
@@ -901,6 +949,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Comments]
       summary: List an activity's comments
       operationId: listActivityComments
@@ -925,6 +978,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Comments]
       summary: Comment on an activity
       operationId: createActivityComment
@@ -958,6 +1014,9 @@ paths:
         required: true
         schema: { type: string }
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Comments]
       summary: Delete a comment
       operationId: deleteActivityComment
@@ -974,6 +1033,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Streams & curves]
       summary: Infer a workout structure from a recorded activity's laps
       operationId: inferWorkout
@@ -1009,6 +1073,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Flat, climb and descent sections of a run, walk or ride
       operationId: getActivitySections
@@ -1046,6 +1115,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Re-rate an activity's intensity factor and TSS
       operationId: recomputeActivityTss
@@ -1069,6 +1141,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Rebuild an activity's derived stats, including intensity and TSS
       operationId: recomputeActivityStats
@@ -1091,6 +1166,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Rebuild an activity's stored elevation series
       operationId: recomputeActivityElevation
@@ -1114,6 +1192,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Merge another activity's fields into this one
       operationId: mergeActivity
@@ -1245,6 +1326,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: List this activity's non-primary stored streams
       operationId: listActivitySources
@@ -1275,6 +1361,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Agreement statistics between two of this activity's stored streams
       operationId: compareActivityStreams
@@ -1349,6 +1440,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Detect bad stretches (contact loss, cadence lock, HR-model outliers, spikes) on one of this activity's streams
       operationId: detectActivityStreamFlags
@@ -1481,6 +1577,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Propose replacement values for flagged stretches of a heart rate or power stream
       operationId: proposeActivityStreamRepair
@@ -1567,6 +1668,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Replace this activity's primary stream at given seconds with a stored source's reading
       operationId: patchActivityStream
@@ -1650,6 +1754,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Repair flagged stretches of a single-source heart rate or power stream
       operationId: cleanActivityStream
@@ -1761,6 +1868,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: List the stream patches on an activity
       operationId: listActivityStreamPatches
@@ -1794,6 +1906,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Undo an active StreamPatch
       operationId: unpatchActivityStream
@@ -1837,6 +1952,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Swap this activity's primary stream for a stored source
       operationId: setActivityPrimarySource
@@ -1883,6 +2001,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Remove an attached source that was never part of a tracked merge
       operationId: detachActivitySource
@@ -1936,6 +2057,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Undo this activity's latest merge
       operationId: unmergeActivity
@@ -1984,6 +2108,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Splits for an activity
       operationId: getActivitySplits
@@ -2049,6 +2178,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     post:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Activities]
       summary: Custom splits for an activity, from your own list of steps
       operationId: getActivityCustomSplits
@@ -2107,6 +2241,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Streams & curves]
       summary: Read the 1 Hz stream
       operationId: getStreams
@@ -2138,6 +2277,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Streams & curves]
       summary: Duration curves
       operationId: getCurves
@@ -2163,6 +2307,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Best efforts]
       summary: List best efforts
       operationId: listBestEfforts
@@ -2220,6 +2369,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Best efforts]
       summary: Aerobic decoupling sessions and durability (best power once tired)
       operationId: getDurability
@@ -2300,6 +2454,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Best efforts]
       summary: Best-effort ranks for a batch of activities
       operationId: listActivityBestEffortRanks
@@ -2337,6 +2496,11 @@ paths:
 
   /v1/tags:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Tags]
       summary: List tags
       operationId: listTags
@@ -2358,6 +2522,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ActivityId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Tags]
       summary: Tag an activity
       operationId: tagActivity
@@ -2397,6 +2564,9 @@ paths:
         required: true
         schema: { type: string }
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Tags]
       summary: Remove a tag
       operationId: untagActivity
@@ -2407,6 +2577,11 @@ paths:
 
   /v1/workouts:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: List designed workouts
       operationId: listWorkouts
@@ -2451,6 +2626,9 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
     post:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: Create a workout
       operationId: createWorkout
@@ -2486,6 +2664,11 @@ paths:
         required: true
         schema: { type: string }
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: Retrieve a workout
       operationId: getWorkout
@@ -2507,6 +2690,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: Update a workout
       operationId: updateWorkout
@@ -2540,6 +2726,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: Delete a workout
       operationId: deleteWorkout
@@ -2559,6 +2748,9 @@ paths:
         required: true
         schema: { type: string }
     post:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Tags]
       summary: Tag a workout
       operationId: tagWorkout
@@ -2603,6 +2795,9 @@ paths:
         required: true
         schema: { type: string }
     delete:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Tags]
       summary: Remove a tag
       operationId: untagWorkout
@@ -2613,6 +2808,11 @@ paths:
 
   /v1/workout-folders:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: List workout folders
       operationId: listWorkoutFolders
@@ -2630,6 +2830,9 @@ paths:
                     items:
                       $ref: "#/components/schemas/WorkoutFolder"
     post:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: Create a workout folder
       operationId: createWorkoutFolder
@@ -2659,6 +2862,9 @@ paths:
         required: true
         schema: { type: string }
     patch:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: Rename a workout folder
       operationId: updateWorkoutFolder
@@ -2682,6 +2888,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: Delete a workout folder
       operationId: deleteWorkoutFolder
@@ -2699,6 +2908,11 @@ paths:
         required: true
         schema: { type: string }
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Workouts]
       summary: List matched activities
       operationId: listWorkoutMatches
@@ -2728,6 +2942,11 @@ paths:
 
   /v1/calendar:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Scheduling]
       summary: List planned & completed
       operationId: getCalendar
@@ -2769,6 +2988,9 @@ paths:
 
   /v1/scheduled-workouts:
     post:
+      security:
+        - oauth2: [calendar:write]
+        - bearerAuth: [calendar:write]
       tags: [Scheduling]
       summary: Schedule a workout
       operationId: scheduleWorkout
@@ -2803,6 +3025,9 @@ paths:
         required: true
         schema: { type: string }
     patch:
+      security:
+        - oauth2: [calendar:write]
+        - bearerAuth: [calendar:write]
       tags: [Scheduling]
       summary: Reschedule or match
       operationId: updateScheduledWorkout
@@ -2826,6 +3051,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/ScheduledWorkout"
     delete:
+      security:
+        - oauth2: [calendar:write]
+        - bearerAuth: [calendar:write]
       tags: [Scheduling]
       summary: Unschedule a workout
       operationId: deleteScheduledWorkout
@@ -2837,6 +3065,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Retrieve an athlete
       operationId: getAthlete
@@ -2850,6 +3083,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Update thresholds
       operationId: updateAthlete
@@ -2987,6 +3223,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Threshold summary
       operationId: getThresholds
@@ -3011,6 +3252,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Threshold history ledger
       operationId: getThresholdHistory
@@ -3037,6 +3283,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Retroactively re-designate every run's primary power source
       operationId: recomputeRunningPowerSource
@@ -3071,6 +3320,11 @@ paths:
         required: true
         schema: { type: string }
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Poll a threshold rebuild job
       operationId: getThresholdRebuildJob
@@ -3098,6 +3352,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Threshold suggestions
       operationId: listThresholdSuggestions
@@ -3134,6 +3393,9 @@ paths:
         schema: { type: string }
         description: "A suggestion's own id, e.g. ftp:rejected:act_123 - stable for its lifetime."
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Accept a rejected candidate
       operationId: acceptThresholdSuggestion
@@ -3152,6 +3414,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Undo an accept
       operationId: undoAcceptThresholdSuggestion
@@ -3170,6 +3435,9 @@ paths:
         required: true
         schema: { type: string }
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Dismiss a suggestion
       operationId: dismissThresholdSuggestion
@@ -3185,6 +3453,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Undo a dismiss
       operationId: undoDismissThresholdSuggestion
@@ -3196,6 +3467,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: List threshold exclusions
       operationId: listThresholdExclusions
@@ -3227,6 +3503,9 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Exclude an activity from threshold detection
       operationId: createThresholdExclusion
@@ -3283,6 +3562,9 @@ paths:
         required: true
         schema: { type: string }
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Remove a threshold exclusion
       operationId: deleteThresholdExclusion
@@ -3310,6 +3592,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: List zone sets
       operationId: listZones
@@ -3337,6 +3624,9 @@ paths:
           type: string
           enum: [heart_rate, bike_power, run_power, pace]
     put:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Replace a zone set
       operationId: replaceZoneSet
@@ -3371,6 +3661,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Fitness trend (CTL/ATL/TSB)
       operationId: getFitnessTrend
@@ -3401,6 +3696,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Athletes & zones]
       summary: Agreement trend between two device-class tags over a date range
       operationId: getDeviceAgreementTrend
@@ -3488,6 +3788,9 @@ paths:
 
   /v1/shares:
     get:
+      security:
+        - oauth2: [coach]
+        - bearerAuth: [coach]
       tags: [Sharing]
       summary: List people with access
       operationId: listShares
@@ -3505,6 +3808,9 @@ paths:
                     items:
                       $ref: "#/components/schemas/Share"
     post:
+      security:
+        - oauth2: [coach]
+        - bearerAuth: [coach]
       tags: [Sharing]
       summary: Invite someone
       operationId: createShare
@@ -3538,6 +3844,9 @@ paths:
 
   /v1/shares/virtual-coach:
     post:
+      security:
+        - oauth2: [coach]
+        - bearerAuth: [coach]
       tags: [Sharing]
       summary: Create an AI coach
       operationId: createVirtualCoach
@@ -3596,6 +3905,9 @@ paths:
         required: true
         schema: { type: string }
     patch:
+      security:
+        - oauth2: [coach]
+        - bearerAuth: [coach]
       tags: [Sharing]
       summary: Change a person's role
       operationId: updateShare
@@ -3618,6 +3930,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/Share"
     delete:
+      security:
+        - oauth2: [coach]
+        - bearerAuth: [coach]
       tags: [Sharing]
       summary: Revoke access
       operationId: deleteShare
@@ -3739,6 +4054,9 @@ paths:
 
   /v1/coach/athletes:
     get:
+      security:
+        - oauth2: [coach]
+        - bearerAuth: [coach]
       tags: [Coaching]
       summary: List roster
       operationId: listRoster
@@ -3760,6 +4078,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     get:
+      security:
+        - oauth2: [coach]
+        - bearerAuth: [coach]
       tags: [Coaching]
       summary: Athlete detail
       operationId: getCoachAthlete
@@ -3774,6 +4095,11 @@ paths:
 
   /v1/gear/bikes:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: List bikes
       operationId: listBikes
@@ -3791,6 +4117,9 @@ paths:
                     items:
                       $ref: "#/components/schemas/Bike"
     post:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Add a bike
       operationId: createBike
@@ -3817,6 +4146,11 @@ paths:
 
   /v1/gear/shoes:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: List shoes
       operationId: listShoes
@@ -3836,6 +4170,9 @@ paths:
                     items:
                       $ref: "#/components/schemas/Shoe"
     post:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Add a pair of shoes
       operationId: createShoe
@@ -3875,6 +4212,9 @@ paths:
         required: true
         schema: { type: string }
     patch:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Update a pair of shoes
       operationId: updateShoe
@@ -3903,6 +4243,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Delete a pair of shoes
       operationId: deleteShoe
@@ -3915,6 +4258,11 @@ paths:
 
   /v1/gear/shoe-catalog:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Search the shoe catalog
       operationId: searchShoeCatalog
@@ -3946,6 +4294,11 @@ paths:
         required: true
         schema: { type: string }
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Retrieve a bike
       operationId: getBike
@@ -3967,6 +4320,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Update a bike
       operationId: updateBike
@@ -3992,6 +4348,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Delete a bike
       operationId: deleteBike
@@ -4007,6 +4366,9 @@ paths:
         required: true
         schema: { type: string }
     post:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Add a component
       operationId: createComponent
@@ -4040,6 +4402,9 @@ paths:
         required: true
         schema: { type: string }
     patch:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Update a component
       operationId: updateComponent
@@ -4065,6 +4430,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     delete:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Remove a component
       operationId: deleteComponent
@@ -4080,6 +4448,9 @@ paths:
         required: true
         schema: { type: string }
     post:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
       tags: [Gear]
       summary: Log service / replacement
       operationId: serviceComponent
@@ -4114,6 +4485,11 @@ paths:
 
   /v1/races:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: List races
       operationId: listRaces
@@ -4131,6 +4507,9 @@ paths:
                     items:
                       $ref: "#/components/schemas/Race"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Add a race
       operationId: createRace
@@ -4176,6 +4555,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/RaceId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Retrieve a race
       operationId: getRace
@@ -4190,6 +4574,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Update a race
       operationId: updateRace
@@ -4237,6 +4624,9 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Delete a race
       operationId: deleteRace
@@ -4250,6 +4640,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/RaceId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Training block (A race) or 5-week window (B/C race)
       operationId: getRaceBlock
@@ -4402,6 +4797,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/RaceId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Splits for a race's linked activity
       operationId: getRaceSplits
@@ -4428,6 +4828,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     post:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Custom splits for a race's linked activity, from your own list of steps
       operationId: getRaceCustomSplits
@@ -4492,6 +4897,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/RaceId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Race-day weather forecast
       operationId: getRaceWeather
@@ -4584,6 +4994,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/RaceId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: List a race's comments
       operationId: listRaceComments
@@ -4603,6 +5018,9 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Comment on a race plan
       operationId: createRaceComment
@@ -4637,6 +5055,9 @@ paths:
         required: true
         schema: { type: string }
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Races]
       summary: Delete a race comment
       operationId: deleteRaceComment
@@ -4651,6 +5072,11 @@ paths:
 
   /v1/courses:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Courses]
       summary: List or search courses
       operationId: listCourses
@@ -4671,6 +5097,9 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/CourseSummary" }
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Courses]
       summary: Upload a GPX course
       operationId: uploadCourse
@@ -4703,6 +5132,9 @@ paths:
 
   /v1/courses/from-activity:
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Courses]
       summary: Build a course from an activity's GPS track
       operationId: createCourseFromActivity
@@ -4733,6 +5165,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/CourseId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Courses]
       summary: Retrieve a course
       operationId: getCourse
@@ -4765,6 +5202,9 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
     patch:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Courses]
       summary: Rename a course or edit its location
       operationId: updateCourse
@@ -4786,6 +5226,9 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Courses]
       summary: Delete a course
       operationId: deleteCourse
@@ -4800,6 +5243,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/CourseId"
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Courses]
       summary: Download a course's GPX
       operationId: downloadCourseGpx
@@ -4819,6 +5267,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/CourseId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Courses]
       summary: Rebuild a course's stored elevation series
       operationId: recomputeCourseElevation
@@ -4843,6 +5294,9 @@ paths:
     parameters:
       - $ref: "#/components/parameters/AthleteId"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Courses]
       summary: Rebuild the elevation series of every one of an athlete's courses
       operationId: recomputeAthleteCourseElevation
@@ -4871,6 +5325,9 @@ paths:
         required: true
         schema: { type: string }
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Webhooks]
       summary: Delete a subscription
       operationId: deleteWebhook
@@ -4883,6 +5340,11 @@ paths:
 
   /v1/garmin/connection:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Garmin]
       summary: Get the Garmin link
       operationId: getGarminConnection
@@ -4897,6 +5359,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/GarminConnection"
     put:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Garmin]
       summary: Save the Garmin link
       operationId: saveGarminConnection
@@ -4938,6 +5403,9 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
     delete:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Garmin]
       summary: Remove the Garmin link
       operationId: deleteGarminConnection
@@ -4948,6 +5416,9 @@ paths:
 
   /v1/garmin/sync:
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Garmin]
       summary: Pull activities from Garmin Connect
       operationId: syncGarmin
@@ -5048,6 +5519,11 @@ paths:
 
   /v1/garmin/syncs:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Garmin]
       summary: Recent Garmin sync runs
       operationId: listGarminSyncs
@@ -5073,6 +5549,9 @@ paths:
 
   /v1/garmin/workout-ops:
     post:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Garmin]
       summary: Queue a Garmin Connect workout operation
       operationId: queueGarminWorkoutOp
@@ -5124,6 +5603,11 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Garmin]
       summary: List Garmin workout operations
       operationId: listGarminWorkoutOps
@@ -5149,6 +5633,9 @@ paths:
 
   /v1/garmin/workout-ops/{id}/result:
     post:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Garmin]
       summary: Report the outcome of an operation
       operationId: reportGarminWorkoutOp
@@ -5183,6 +5670,9 @@ paths:
 
   /v1/garmin/workout-ops/{id}:
     delete:
+      security:
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Garmin]
       summary: Discard a pending or failed operation
       operationId: discardGarminWorkoutOp
@@ -5199,6 +5689,11 @@ paths:
 
   /v1/garmin/workout-links:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [workouts:write]
+        - bearerAuth: [workouts:write]
       tags: [Garmin]
       summary: What is on Garmin Connect
       operationId: getGarminWorkoutLinks
@@ -5234,6 +5729,11 @@ paths:
 
   /v1/webhooks:
     get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Webhooks]
       summary: List subscriptions
       operationId: listWebhooks
@@ -5251,6 +5751,9 @@ paths:
                     items:
                       $ref: "#/components/schemas/Webhook"
     post:
+      security:
+        - oauth2: [activities:write]
+        - bearerAuth: [activities:write]
       tags: [Webhooks]
       summary: Create a subscription
       operationId: createWebhook
@@ -5283,6 +5786,12 @@ components:
   securitySchemes:
     oauth2:
       type: oauth2
+      description: >-
+        Every REST operation declares the scopes that satisfy it, and both backends enforce them
+        (issue #619): reads accept activities:read or the resource group's own write scope; writes
+        need the group's write scope (workouts:write, calendar:write, gear:write, otherwise
+        activities:write); /v1/shares and /v1/coach need coach. A token missing them gets 403.
+        Operations without their own security block need no scope beyond a valid token.
       flows:
         authorizationCode:
           authorizationUrl: https://api.cadence.cc/oauth/authorize

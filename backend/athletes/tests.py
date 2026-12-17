@@ -360,7 +360,7 @@ class AthleteDetailViewTests(TestCase):
             role=UserRelationship.ROLE_COACH,
             status=UserRelationship.STATUS_ACTIVE,
         )
-        client = _delegated_client(self.outsider, self.athlete, scopes=["calendar:write"])
+        client = _delegated_client(self.outsider, self.athlete, scopes=["activities:write"])
         response = client.patch(f"/v1/athletes/{self.athlete.id}", {"ftp": 300}, format="json")
         self.assertEqual(response.status_code, 200)
 

@@ -429,7 +429,7 @@ class ActivityDetailViewTests(TestCase):
             status=UserRelationship.STATUS_ACTIVE,
         )
         activity = _make_activity(self.athlete)
-        client = _delegated_client(self.outsider, self.athlete, scopes=["coach"])
+        client = _delegated_client(self.outsider, self.athlete, scopes=["activities:write"])
         response = client.patch(f"/v1/activities/{activity.id}", {"name": "Coached edit"}, format="json")
         self.assertEqual(response.status_code, 200)
 

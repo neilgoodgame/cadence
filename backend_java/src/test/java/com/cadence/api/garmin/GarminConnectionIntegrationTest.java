@@ -51,7 +51,7 @@ class GarminConnectionIntegrationTest extends IntegrationTest {
 
 	private String bearer(User user) {
 		return "Bearer " + accessTokenService
-				.create(user, new CreateAccessTokenRequest("garmin-conn-test", List.of("activities:read"), null, null), Set.of())
+				.create(user, new CreateAccessTokenRequest("garmin-conn-test", List.of("activities:read", "activities:write"), null, null), Set.of())
 				.secret();
 	}
 

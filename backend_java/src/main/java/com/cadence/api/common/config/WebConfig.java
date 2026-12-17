@@ -8,10 +8,12 @@ import com.cadence.api.athletes.OverlapHandling;
 import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ZoneType;
 import com.cadence.api.common.domain.Sport;
+import com.cadence.api.security.RestScopeInterceptor;
 import com.cadence.api.uploads.OnDuplicate;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.format.FormatterRegistry;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
@@ -21,6 +23,18 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  */
 @Configuration
 public class WebConfig implements WebMvcConfigurer {
+
+	private final RestScopeInterceptor restScopeInterceptor;
+
+	public WebConfig(RestScopeInterceptor restScopeInterceptor) {
+		this.restScopeInterceptor = restScopeInterceptor;
+	}
+
+	/** Issue #619: token scopes gate every REST controller call - see RestScopePolicy. */
+	@Override
+	public void addInterceptors(InterceptorRegistry registry) {
+		registry.addInterceptor(restScopeInterceptor).addPathPatterns("/v1/**");
+	}
 
 	@Override
 	public void addFormatters(FormatterRegistry registry) {
