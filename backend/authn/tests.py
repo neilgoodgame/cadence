@@ -12,13 +12,7 @@ from rest_framework.test import APIClient
 
 from accounts.models import User, UserRelationship
 from authn.jwt_utils import decode_jwt, mint_jwt
-from authn.mcp_oauth import (
-    CHATGPT_CLIENT_ID,
-    CHATGPT_REDIRECT_URI,
-    MCP_CLIENT_ID,
-    MCP_REDIRECT_URI,
-    pkce_required,
-)
+from authn.mcp_oauth import CHATGPT_REDIRECT_URI, MCP_CLIENT_ID, MCP_REDIRECT_URI, pkce_required
 from authn.oauth_utils import FIRST_PARTY_APPLICATION_NAME, issue_token_pair
 from core.permissions import user_may_read, user_may_write
 
@@ -299,22 +293,27 @@ class McpOAuthClientTests(TestCase):
         self.assertEqual(first_party.authorization_grant_type, Application.GRANT_PASSWORD)
 
 
-class ChatGptOAuthFlowTests(TestCase):
-    """The authorization-code flow as ChatGPT runs it. Mirrors the Java backend's
-    ChatGptOAuthFlowIntegrationTest: every redirect back, success or error, must carry ``iss``.
+class CoachOAuthClientFlowTests(TestCase):
+    """The authorization-code flow as ChatGPT runs it, against the client created
+    with an AI coach. Mirrors the Java backend's CoachOAuthClientFlowIntegrationTest: every redirect back, success or error, must carry ``iss``.
     """
 
     VERIFIER = "chatgpt-flow-verifier-0123456789-0123456789-0123456789"
     STATE = "st&te +/=1"
 
     def setUp(self):
-        self.client.force_login(
-            User.objects.create_user(email="chatgpt-flow-coach@example.cc", password="x", name="ChatGPT")
+        self.athlete = User.objects.create_user(email="coach-oauth-flow@example.cc", password="x", name="Athlete")
+        self.created = (
+            _bearer_client(self.athlete)
+            .post("/v1/shares/virtual-coach", {"name": "ChatGPT", "scopes": ["activities:read"]}, format="json")
+            .json()
         )
+        self.oauth_client = self.created["oauth_client"]
+        self.client.force_login(User.objects.get(email=self.created["email"]))
         digest = hashlib.sha256(self.VERIFIER.encode()).digest()
         self.params = {
             "response_type": "code",
-            "client_id": CHATGPT_CLIENT_ID,
+            "client_id": self.oauth_client["client_id"],
             "redirect_uri": CHATGPT_REDIRECT_URI,
             "scope": "activities:read offline_access",
             "state": self.STATE,
@@ -332,8 +331,9 @@ class ChatGptOAuthFlowTests(TestCase):
         return params
 
     def test_client_requires_pkce_and_consent(self):
-        app = get_application_model().objects.get(client_id=CHATGPT_CLIENT_ID)
-        self.assertEqual(app.redirect_uris, CHATGPT_REDIRECT_URI)
+        app = get_application_model().objects.get(client_id=self.oauth_client["client_id"])
+        self.assertEqual(app.redirect_uris.split(), [CHATGPT_REDIRECT_URI, MCP_REDIRECT_URI])
+        self.assertNotEqual(app.client_secret, self.oauth_client["client_secret"])
         self.assertFalse(app.skip_authorization)
         self.assertTrue(pkce_required(app.client_id))
 
@@ -347,8 +347,7 @@ class ChatGptOAuthFlowTests(TestCase):
                 "code": params["code"][0],
                 "redirect_uri": CHATGPT_REDIRECT_URI,
                 "code_verifier": self.VERIFIER,
-                "client_id": CHATGPT_CLIENT_ID,
-                "client_secret": settings.OAUTH_CHATGPT_CLIENT_SECRET,
+                **self.oauth_client,
                 "resource": f"{settings.OAUTH_ISSUER}/mcp",
             },
         )
@@ -382,6 +381,24 @@ class ChatGptOAuthFlowTests(TestCase):
     def test_an_unregistered_redirect_uri_is_never_redirected_to(self):
         bad = {**self.params, "redirect_uri": "https://chatgpt.com.evil.example/callback"}
         self.assertEqual(self.client.get("/oauth/authorize/", bad).status_code, 400)
+
+    def test_anyone_but_the_coach_is_refused(self):
+        self.client.force_login(self.athlete)
+        shown = self._callback_params(self.client.get("/oauth/authorize/", self.params))
+        approved = self._callback_params(self.client.post("/oauth/authorize/", {**self.params, "allow": "Authorize"}))
+        for params in (shown, approved):
+            self.assertEqual(params["error"], ["access_denied"])
+            self.assertNotIn("code", params)
+
+    def test_a_signed_out_visitor_is_sent_to_log_in(self):
+        self.client.logout()
+        response = self.client.get("/oauth/authorize/", self.params)
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response["Location"].startswith("/oauth/login/"))
+
+    def test_removing_the_coach_removes_its_client(self):
+        _bearer_client(self.athlete).delete(f"/v1/shares/{self.created['share']['id']}")
+        self.assertFalse(get_application_model().objects.filter(client_id=self.oauth_client["client_id"]).exists())
 
 
 class DiscoveryEndpointTests(TestCase):

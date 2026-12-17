@@ -3536,6 +3536,59 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
 
+  /v1/shares/virtual-coach:
+    post:
+      tags: [Sharing]
+      summary: Create an AI coach
+      operationId: createVirtualCoach
+      description: >
+        Creates a coach account for an AI assistant to connect to over MCP, with access to your
+        data straight away. Every credential in the response is returned only this once. Revoking
+        the share deletes the account and all of its credentials.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string, example: ChatGPT }
+                scopes:
+                  type: array
+                  minItems: 1
+                  items: { type: string }
+                  description: Scopes of the personal access token.
+      responses:
+        "201":
+          description: AI coach created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  share:
+                    $ref: "#/components/schemas/Share"
+                  email: { type: string, description: The coach's own Cadence login. }
+                  password: { type: string }
+                  token:
+                    description: A personal access token, for MCP clients that take a bearer token directly.
+                    allOf:
+                      - $ref: "#/components/schemas/AccessToken"
+                      - type: object
+                        properties:
+                          secret: { type: string }
+                  oauth_client:
+                    type: object
+                    description: >
+                      For MCP clients that sign in over OAuth, such as ChatGPT and Claude. Only
+                      this coach's own login can authorize it.
+                    properties:
+                      client_id: { type: string, example: cadence-coach-3f9a1c0b7d2e4a68 }
+                      client_secret: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
   /v1/shares/{id}:
     parameters:
       - name: id

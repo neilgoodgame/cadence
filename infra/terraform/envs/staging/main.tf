@@ -77,12 +77,6 @@ data "aws_secretsmanager_secret" "oauth_mcp_client_secret" {
   name = "cadence-staging-oauth-mcp-client-secret"
 }
 
-# ChatGPT's MCP OAuth client. Created by hand like the secrets above - see
-# infra/README.md's "ChatGPT OAuth client secret" section.
-data "aws_secretsmanager_secret" "oauth_chatgpt_client_secret" {
-  name = "cadence-staging-oauth-chatgpt-client-secret"
-}
-
 # AES-256-GCM key for stored Garmin Personal API keys. Created by hand like the
 # secrets above - see infra/README.md's "Garmin encryption key" section.
 data "aws_secretsmanager_secret" "garmin_encryption_key" {
@@ -117,10 +111,9 @@ module "ec2" {
 
   oauth_secret_arn = data.aws_secretsmanager_secret.oauth_client_secret.arn
 
-  oauth_mcp_secret_arn     = data.aws_secretsmanager_secret.oauth_mcp_client_secret.arn
-  oauth_chatgpt_secret_arn = data.aws_secretsmanager_secret.oauth_chatgpt_client_secret.arn
-  garmin_secret_arn        = data.aws_secretsmanager_secret.garmin_encryption_key.arn
-  oauth_issuer             = "https://api.cadence.bioinform.co.uk" # real issuer, not the code's cadence.cc placeholder default - MCP's RFC 8414/9728 discovery documents advertise this.
+  oauth_mcp_secret_arn = data.aws_secretsmanager_secret.oauth_mcp_client_secret.arn
+  garmin_secret_arn    = data.aws_secretsmanager_secret.garmin_encryption_key.arn
+  oauth_issuer         = "https://api.cadence.bioinform.co.uk" # real issuer, not the code's cadence.cc placeholder default - MCP's RFC 8414/9728 discovery documents advertise this.
 
   # Real deployed frontend origin + local dev (kept, so the local frontend can still
   # be pointed at the staging backend for testing). NOT "*" - SecurityConfig.java sets

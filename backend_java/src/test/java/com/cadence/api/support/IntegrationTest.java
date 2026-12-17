@@ -35,9 +35,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 // the background path itself construct the service with inline=false.
 @SpringBootTest(properties = {
 		"cadence.garmin.encryption-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
-		"cadence.threshold-rebuild-jobs.inline=true",
-		// Blank by default, which leaves the ChatGPT OAuth client unregistered.
-		"cadence.oauth.chatgpt-client-secret=chatgpt-test-secret" })
+		"cadence.threshold-rebuild-jobs.inline=true" })
 public abstract class IntegrationTest {
 
 	@ServiceConnection

@@ -200,8 +200,6 @@ OAUTH2_PROVIDER = {
 # environment because the migration seeds a fixed client_id/secret pair rather than generating
 # one at boot. Matches Java's OAUTH_MCP_CLIENT_SECRET naming for cross-backend consistency.
 OAUTH_MCP_CLIENT_SECRET = env("OAUTH_MCP_CLIENT_SECRET", "insecure-dev-mcp-secret-change-me")
-# Same, for ChatGPT's "cadence-chatgpt" Application (0002_seed_chatgpt_oauth_application.py).
-OAUTH_CHATGPT_CLIENT_SECRET = env("OAUTH_CHATGPT_CLIENT_SECRET", "insecure-dev-chatgpt-secret-change-me")
 
 # This API's own issuer identity, used in RFC 8414/9728 discovery document responses (see
 # authn/discovery_views.py). Matches Java's OAUTH_ISSUER / cadence.oauth.issuer naming.

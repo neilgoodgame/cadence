@@ -5,6 +5,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface OAuthAuthorizationRepository extends JpaRepository<OAuthAuthorization, String> {
 
+	void deleteByPrincipalName(String principalName);
+
 	Optional<OAuthAuthorization> findByState(String state);
 
 	Optional<OAuthAuthorization> findByAuthorizationCodeValue(String authorizationCodeValue);

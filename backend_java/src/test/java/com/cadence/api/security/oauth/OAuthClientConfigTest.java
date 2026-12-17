@@ -55,17 +55,6 @@ class OAuthClientConfigTest extends IntegrationTest {
 	}
 
 	@Test
-	void chatGptClientRequiresPkceAndConsentAndMatchesTheClaudeClientsScopes() {
-		RegisteredClient client = registeredClientRepository.findByClientId(McpClientConfig.CHATGPT_CLIENT_ID);
-		assertThat(client).isNotNull();
-		assertThat(client.getClientSettings().isRequireProofKey()).isTrue();
-		assertThat(client.getClientSettings().isRequireAuthorizationConsent()).isTrue();
-		assertThat(client.getRedirectUris()).containsExactly("https://chatgpt.com/connector_platform_oauth_redirect");
-		assertThat(client.getScopes())
-				.isEqualTo(registeredClientRepository.findByClientId(McpClientConfig.CLIENT_ID).getScopes());
-	}
-
-	@Test
 	void authorizationServerMetadataIsPubliclyFetchable() throws Exception {
 		mockMvc.perform(get("/.well-known/oauth-authorization-server"))
 				.andExpect(status().isOk())
