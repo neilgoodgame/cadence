@@ -72,3 +72,19 @@ variable "tags" {
   type    = map(string)
   default = {}
 }
+
+# Issue #698: the stall investigation needs OS-level numbers (swap in/out, free
+# memory, per-process CPU/RSS) that RDS's standard CloudWatch metrics don't carry -
+# SwapUsage alone shows swap is in use, not when pages move. 0 disables Enhanced
+# Monitoring (and skips creating its IAM role); AWS's allowed values are
+# 0, 1, 5, 10, 15, 30, 60 (aws rds modify-db-instance help, --monitoring-interval).
+variable "monitoring_interval" {
+  description = "Enhanced Monitoring granularity in seconds; 0 turns it off."
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = contains([0, 1, 5, 10, 15, 30, 60], var.monitoring_interval)
+    error_message = "monitoring_interval must be one of 0, 1, 5, 10, 15, 30, 60."
+  }
+}
