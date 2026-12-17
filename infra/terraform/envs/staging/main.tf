@@ -11,9 +11,10 @@ module "rds" {
   environment        = "staging"
   vpc_id             = module.vpc.vpc_id
   private_subnet_ids = module.vpc.private_subnet_ids
-  # Issue #698: OS-level swap/memory numbers for the rebuild-job stall
-  # investigation. Revisit (set back to 0) once that issue closes.
-  monitoring_interval = 15
+  # Issue #698: Enhanced Monitoring ran at 15 s on 2026-12-17 and showed the
+  # micro thrashing swap during rebuild jobs; switched back off afterwards. Set
+  # monitoring_interval (see modules/rds/variables.tf) to turn it on again.
+  monitoring_interval = 0
   # Every other argument left at its staging-appropriate default - see
   # modules/rds/variables.tf (db.t4g.micro, single-AZ, skip_final_snapshot = true).
 }
