@@ -1,0 +1,250 @@
+"""Disposable Java/API performance smoke and repeat benchmarks for #718."""
+
+import argparse
+import base64
+import http.client
+import json
+import math
+import os
+import secrets
+import sys
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+CASES = {
+    "activities_1": ("activities?limit=1", 1),
+    "activities_50": ("activities?limit=50", 50),
+    "activities_200": ("activities?limit=200", 200),
+    "workouts": ("workouts", 500),
+    "history": ("activities/overlaps", 1),
+    "anchor": ("activities/overlaps?activityId=bench-1", 1),
+    "power_6h": ("activities/bench-1/streams?fields=power", 21600),
+}
+SNAPSHOT = """
+SELECT json_build_object('calls',sum(calls),'sql_ms',sum(total_exec_time),
+    'hits',sum(shared_blks_hit),'reads',sum(shared_blks_read),'temp_blocks',sum(temp_blks_written))
+FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname='bench')
+AND query NOT LIKE '%pg_stat_statements%';
+"""
+
+
+def sql(compose, statement):
+    return subprocess.check_output(
+        [
+            *compose,
+            "exec",
+            "-T",
+            "db",
+            "psql",
+            "-XqAt",
+            "-U",
+            "postgres",
+            "-d",
+            "bench",
+            "-v",
+            "ON_ERROR_STOP=1",
+        ],
+        input=statement,
+        text=True,
+        timeout=60,
+    )
+
+
+def register(name):
+    conn = http.client.HTTPConnection("127.0.0.1", 18018, timeout=15)
+    try:
+        data = dict(
+            email=f"{name}@example.invalid",
+            name="Test Athlete",
+            password=secrets.token_hex(16) + "Z9!",
+        )
+        conn.request(
+            "POST",
+            "/v1/auth/register",
+            json.dumps(data),
+            {"Content-Type": "application/json"},
+        )
+        response = conn.getresponse()
+        if response.status not in (200, 201):
+            raise RuntimeError(f"registration HTTP {response.status}")
+        return json.load(response)["tokens"]["access_token"]
+    finally:
+        conn.close()
+
+
+def worker(token, path, expected, count):
+    conn = http.client.HTTPConnection("127.0.0.1", 18018, timeout=30)
+    samples = []
+    try:
+        for _ in range(count):
+            start = time.perf_counter()
+            conn.request(
+                "GET", "/v1/" + path, headers={"Authorization": "Bearer " + token}
+            )
+            response = conn.getresponse()
+            body = response.read()
+            elapsed = (time.perf_counter() - start) * 1000
+            if response.status != 200:
+                raise RuntimeError(f"{path}: HTTP {response.status}")
+            result = json.loads(body)
+            rows = result["fields"]["power"] if "/streams" in path else result["data"]
+            if len(rows) != expected or any(
+                row.get("id") == "other" for row in rows if isinstance(row, dict)
+            ):
+                raise RuntimeError(
+                    f"{path}: unexpected fixture result ({len(rows)} rows)"
+                )
+            samples.append(elapsed)
+        return samples, time.perf_counter()
+    finally:
+        conn.close()
+
+
+def sample(monitor):
+    monitor.stdin.write("sample\n")
+    monitor.stdin.flush()
+    line = monitor.stdout.readline()
+    if not line:
+        raise RuntimeError("Lost JMX connection to benchmark JVM")
+    return json.loads(line)
+
+
+def measure(compose, monitor, token, case, args):
+    path, expected = CASES[case]
+    worker(token, path, expected, args.warmup)
+    before = json.loads(sql(compose, SNAPSHOT))
+    jvm = [sample(monitor)]
+    with ThreadPoolExecutor(args.clients) as pool:
+        start = time.perf_counter()
+        jobs = [
+            pool.submit(worker, token, path, expected, args.repeat)
+            for _ in range(args.clients)
+        ]
+        while wait(jobs, timeout=0.1).not_done:
+            jvm.append(sample(monitor))
+        jvm.append(sample(monitor))
+        results = [job.result() for job in jobs]
+        times = sorted(t for samples, _ in results for t in samples)
+        elapsed = max(end for _, end in results) - start
+    after = json.loads(sql(compose, SNAPSHOT))
+    n = len(times)
+    return {
+        "case": case,
+        "rps": round(n / elapsed, 2),
+        "requests": n,
+        "p50_ms": round(times[math.ceil(n * 0.5) - 1], 2),
+        "p95_ms": round(times[math.ceil(n * 0.95) - 1], 2),
+        "db_per_request": {
+            key: round((after[key] - before[key]) / n, 2) for key in before
+        },
+        "sampled_peak_heap_bytes": max(s["heap_bytes"] for s in jvm),
+        "peak_threads": max(s["threads"] for s in jvm),
+        "gc_ms": jvm[-1]["gc_ms"] - jvm[0]["gc_ms"],
+        "process_cpu_ms": (jvm[-1]["cpu_ns"] - jvm[0]["cpu_ns"]) / 1e6,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--clients", type=int, default=1, choices=range(1, 11))
+    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--warmup", type=int, default=1)
+    parser.add_argument("--case", choices=CASES, action="append")
+    parser.add_argument("--reuse-image", action="store_true")
+    args = parser.parse_args()
+    if min(args.warmup, args.repeat) < 1:
+        parser.error("repeat and warmup must be positive")
+    os.chdir(ROOT)
+    os.environ["BENCH_KEY"] = base64.b64encode(os.urandom(32)).decode()
+    compose = [
+        "docker",
+        "compose",
+        "-f",
+        "compose.yaml",
+        "-p",
+        "bench718" + secrets.token_hex(5),
+    ]
+    print("Disposable project:", compose[-1], file=sys.stderr)
+    if not args.reuse_image:
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        subprocess.run(
+            [*compose, "build", "--build-arg", "GIT_SHA=" + sha, "api"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+    try:
+        subprocess.run([*compose, "up", "-d", "--no-build"], check=True)
+        for _ in range(120):
+            conn = http.client.HTTPConnection("127.0.0.1", 18018, timeout=2)
+            try:
+                conn.request("GET", "/healthz")
+                response = conn.getresponse()
+                if response.status == 200:
+                    build = json.load(response)["build"]
+                    break
+            except OSError:
+                pass
+            finally:
+                conn.close()
+            time.sleep(1)
+        else:
+            raise RuntimeError("API not ready")
+        token = register("a")
+        register("b")
+        sql(compose, (ROOT / "seed.sql").read_text())
+        image = subprocess.check_output(
+            [*compose, "images", "-q", "api"], text=True
+        ).strip()
+        print(
+            json.dumps(
+                dict(
+                    python=sys.version.split()[0],
+                    build=build,
+                    image=image,
+                    postgres=sql(compose, "SHOW server_version;").strip(),
+                    settings=vars(args),
+                )
+            ),
+            flush=True,
+        )
+        with subprocess.Popen(
+            ["java", "Monitor.java"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as monitor:
+            sample(monitor)
+            for case in args.case or CASES:
+                print("Measuring", case, file=sys.stderr)
+                print(
+                    json.dumps(measure(compose, monitor, token, case, args)), flush=True
+                )
+    except Exception:
+        container = subprocess.check_output(
+            [*compose, "ps", "-aq", "api"], text=True
+        ).strip()
+        if container:
+            subprocess.run(
+                [
+                    "docker",
+                    "inspect",
+                    "--format",
+                    "API exit={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}}",
+                    container,
+                ],
+                stdout=sys.stderr,
+            )
+        subprocess.run(
+            [*compose, "ps", "-a", "--format", "{{.Service}} {{.Status}}"],
+            stdout=sys.stderr,
+        )
+        raise
+    finally:
+        subprocess.run([*compose, "down", "-v"], check=True)
+
+
+if __name__ == "__main__":
+    main()
