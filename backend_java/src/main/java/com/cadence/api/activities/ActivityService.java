@@ -357,7 +357,7 @@ public class ActivityService {
 		Activity saved = activityRepository.save(activity);
 		if (bikeChanged) {
 			String newBikeId = saved.getBike() == null ? null : saved.getBike().getId();
-			gearMileageService.applyBikeChange(oldBikeId, newBikeId, saved.getDistanceKm());
+			gearMileageService.applyBikeChange(oldBikeId, newBikeId, saved.getDistanceKm(), saved.gearTimeSeconds());
 		}
 		if (shoeChanged) {
 			String newShoeId = saved.getShoe() == null ? null : saved.getShoe().getId();
@@ -377,22 +377,25 @@ public class ActivityService {
 		Activity activity = activityRepository.findById(id).orElseThrow(() -> new NotFoundException("No such activity."));
 		String bikeId = activity.getBike() == null ? null : activity.getBike().getId();
 		String shoeId = activity.getShoe() == null ? null : activity.getShoe().getId();
-		gearMileageService.applyBikeChange(bikeId, null, activity.getDistanceKm());
+		gearMileageService.applyBikeChange(bikeId, null, activity.getDistanceKm(), activity.gearTimeSeconds());
 		gearMileageService.applyShoeChange(shoeId, null, activity.getDistanceKm());
 		activityRepository.deleteById(id);
 	}
 
 	@Transactional
 	public void deleteAllActivities(String athleteId) {
-		Map<String, Integer> bikeTotals = new HashMap<>();
-		for (Object[] row : activityRepository.findBikeIdAndDistanceKmByAthleteId(athleteId)) {
-			bikeTotals.merge((String) row[0], Math.round((float) (double) row[1]), Integer::sum);
+		Map<String, double[]> bikeTotals = new HashMap<>();
+		for (Object[] row : activityRepository.findBikeGearTotalsByAthleteId(athleteId)) {
+			double[] totals = bikeTotals.computeIfAbsent((String) row[0], k -> new double[3]);
+			totals[0] += Math.round((float) (double) row[1]);
+			totals[1] = Math.round((totals[1] + GearMileageService.roundGearHours((Integer) row[2])) * 100.0) / 100.0;
+			totals[2] += 1;
 		}
 		Map<String, Integer> shoeTotals = new HashMap<>();
 		for (Object[] row : activityRepository.findShoeIdAndDistanceKmByAthleteId(athleteId)) {
 			shoeTotals.merge((String) row[0], Math.round((float) (double) row[1]), Integer::sum);
 		}
-		bikeTotals.forEach((bikeId, total) -> gearMileageService.applyBikeChange(bikeId, null, total));
+		bikeTotals.forEach((bikeId, totals) -> gearMileageService.removeBikeTotals(bikeId, totals[0], totals[1], (int) totals[2]));
 		shoeTotals.forEach((shoeId, total) -> gearMileageService.applyShoeChange(shoeId, null, total));
 		recordRepository.deleteByAthleteId(athleteId);
 		activityRepository.deleteAllByAthleteId(athleteId);
@@ -500,7 +503,7 @@ public class ActivityService {
 	void applyDuplicateGearMileageChange(Activity activity, boolean wasDuplicate, boolean isDuplicate) {
 		String bikeId = activity.getBike() == null ? null : activity.getBike().getId();
 		String shoeId = activity.getShoe() == null ? null : activity.getShoe().getId();
-		gearMileageService.applyDuplicateChange(bikeId, shoeId, activity.getDistanceKm(), wasDuplicate, isDuplicate);
+		gearMileageService.applyDuplicateChange(bikeId, shoeId, activity.getDistanceKm(), activity.gearTimeSeconds(), wasDuplicate, isDuplicate);
 	}
 
 	/** Shared by markDuplicate/unmarkDuplicate/setPrimary, DuplicateResolutionBatchService's

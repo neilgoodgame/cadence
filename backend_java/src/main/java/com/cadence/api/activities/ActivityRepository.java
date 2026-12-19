@@ -248,9 +248,12 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	// deleteAllActivities' gear-mileage backout - aggregated per bike/shoe in
 	// GearMileageService's caller rather than here, so the sum exactly matches the sum of the
 	// individually-rounded deltas applyBikeChange/applyShoeChange already applied one activity
-	// at a time.
-	@Query("select a.bike.id, a.distanceKm from Activity a where a.athlete.id = :athleteId and a.bike is not null")
-	List<Object[]> findBikeIdAndDistanceKmByAthleteId(@Param("athleteId") String athleteId);
+	// at a time. Issue #689: bikes now also carry hours/rides, so the bike query returns the
+	// gear time per activity (moving time, or elapsed seconds when it has none - the
+	// Activity.gearTimeSeconds rule) and the caller rounds and counts per activity.
+	@Query("select a.bike.id, a.distanceKm, case when a.movingTime > 0 then a.movingTime else coalesce(a.elapsedSeconds, 0) end "
+			+ "from Activity a where a.athlete.id = :athleteId and a.bike is not null")
+	List<Object[]> findBikeGearTotalsByAthleteId(@Param("athleteId") String athleteId);
 
 	@Query("select a.shoe.id, a.distanceKm from Activity a where a.athlete.id = :athleteId and a.shoe is not null")
 	List<Object[]> findShoeIdAndDistanceKmByAthleteId(@Param("athleteId") String athleteId);
