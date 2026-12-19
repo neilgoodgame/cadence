@@ -29,3 +29,26 @@ BENCH_KEY=unused docker compose -f compose.yaml -p REPLACE_WITH_PRINTED_PROJECT 
 - Database values are differences in pg_stat_statements totals across each workload divided by completed requests. They include authentication, transaction commands and any background activity. They exclude the snapshots themselves. SQL execution time excludes planning, ORM work and round trips. These are estimates, not request traces or deterministic CI gates.
 - JMX reports sampled heap and live thread maxima plus process CPU and cumulative GC time deltas over the workload. Sampling occurs at the boundaries and approximately every 100 ms. Short spikes can be missed. Heap is neither container RSS nor allocation rate. The Java container has a 600 MiB memory limit.
 - Compare like-for-like runs. Timing is machine dependent. Django, per-request SQL assertions, execution plans, ingestion, alignment, exports and CI regression gates remain separate work under #718.
+
+## Memory diagnostics for #716
+
+Use a Linux cgroup v2 Docker engine. Profile runs include observer overhead. Keep their results separate from latency baselines. The first command can trigger an OOM kill in the disposable API. The second allows more container memory while holding the original heap ceiling constant so Flight Recorder can flush on orderly shutdown.
+
+```sh
+python3 run.py --reuse-image --profile --case power_6h --clients 3 --warmup 3 --repeat 20 2>/tmp/stream-memory.log
+python3 run.py --reuse-image --profile --case power_6h --clients 3 --warmup 3 --repeat 20 --memory-mb 1024 --heap-mb 360 --jfr 2>/tmp/stream-jfr.log
+```
+
+The profile log contains container current, peak and anonymous bytes, JVM heap used/committed/max and non-heap used in bytes, cumulative GC milliseconds, and Native Memory Tracking summaries in MiB. NMT committed memory and container resident charges measure different things. Do not add them together. Use `--arenas 2` to test glibc arena limits. Zero uses allocator defaults.
+
+JFR includes startup and environment metadata. Keep it private and outside Git. After successful shutdown the runner prints its temporary path on stderr. For a single case, use the second JVM timestamp (after warmup) and last timestamp to approximate the measured interval across all threads.
+
+```sh
+log=/tmp/stream-jfr.log
+recording=$(awk '/^Recording:/{print $2}' "$log")
+start=$(grep '^time=' "$log" | sed -n '2p' | cut -c6-18)
+end=$(grep '^time=' "$log" | tail -1 | cut -c6-18)
+java AllocationSites.java "$recording" "$start" "$end"
+```
+
+This reports inclusive stack weights for two specific methods. They can overlap. A sampled allocation is not retained memory. A missing stack or a renamed method can lower attribution.

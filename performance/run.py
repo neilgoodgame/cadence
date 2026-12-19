@@ -8,6 +8,7 @@ import math
 import os
 import secrets
 import sys
+import tempfile
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -103,8 +104,8 @@ def worker(token, path, expected, count):
         conn.close()
 
 
-def sample(monitor):
-    monitor.stdin.write("sample\n")
+def sample(monitor, profile=False):
+    monitor.stdin.write("profile\n" if profile else "sample\n")
     monitor.stdin.flush()
     line = monitor.stdout.readline()
     if not line:
@@ -116,7 +117,7 @@ def measure(compose, monitor, token, case, args):
     path, expected = CASES[case]
     worker(token, path, expected, args.warmup)
     before = json.loads(sql(compose, SNAPSHOT))
-    jvm = [sample(monitor)]
+    jvm = [sample(monitor, args.profile)]
     with ThreadPoolExecutor(args.clients) as pool:
         start = time.perf_counter()
         jobs = [
@@ -124,8 +125,8 @@ def measure(compose, monitor, token, case, args):
             for _ in range(args.clients)
         ]
         while wait(jobs, timeout=0.1).not_done:
-            jvm.append(sample(monitor))
-        jvm.append(sample(monitor))
+            jvm.append(sample(monitor, args.profile and len(jvm) % 4 == 0))
+        jvm.append(sample(monitor, args.profile and len(jvm) % 4 == 0))
         results = [job.result() for job in jobs]
         times = sorted(t for samples, _ in results for t in samples)
         elapsed = max(end for _, end in results) - start
@@ -154,7 +155,25 @@ def main():
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--case", choices=CASES, action="append")
     parser.add_argument("--reuse-image", action="store_true")
+    parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--heap-mb", type=int)
+    parser.add_argument("--jfr", action="store_true")
+    parser.add_argument("--memory-mb", type=int, default=600)
+    parser.add_argument("--arenas", type=int, default=0)
     args = parser.parse_args()
+    if (
+        args.memory_mb < 256
+        or args.arenas < 0
+        or (args.heap_mb is not None and args.heap_mb <= 0)
+    ):
+        parser.error("invalid memory or arena limit")
+    os.environ["BENCH_MEMORY_MB"] = str(args.memory_mb)
+    os.environ["BENCH_ARENAS"] = str(args.arenas)
+    os.environ["BENCH_JAVA_OPTIONS"] = f"-Xmx{args.heap_mb}m" if args.heap_mb else ""
+    if args.jfr:
+        os.environ["BENCH_JAVA_OPTIONS"] += (
+            " -XX:StartFlightRecording=settings=profile,disk=true,maxsize=64m,filename=/tmp/api.jfr,dumponexit=true"
+        )
     if min(args.warmup, args.repeat) < 1:
         parser.error("repeat and warmup must be positive")
     os.chdir(ROOT)
@@ -175,6 +194,7 @@ def main():
             check=True,
             stdout=subprocess.DEVNULL,
         )
+    stats = None
     try:
         subprocess.run([*compose, "up", "-d", "--no-build"], check=True)
         for _ in range(120):
@@ -210,8 +230,21 @@ def main():
             ),
             flush=True,
         )
+        if args.profile:
+            stats = subprocess.Popen(
+                [
+                    *compose,
+                    "exec",
+                    "-T",
+                    "api",
+                    "sh",
+                    "-c",
+                    "cd /sys/fs/cgroup; while true; do echo mem $(cat memory.current) peak $(cat memory.peak) anon $(grep '^anon ' memory.stat); sleep 0.1; done",
+                ],
+                stdout=sys.stderr,
+            )
         with subprocess.Popen(
-            ["java", "Monitor.java"],
+            ["java", "Monitor.java"] + (["profile"] if args.profile else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -222,6 +255,16 @@ def main():
                 print(
                     json.dumps(measure(compose, monitor, token, case, args)), flush=True
                 )
+            sample(monitor, args.profile)
+        if args.jfr:
+            subprocess.run([*compose, "stop", "api"], check=True)
+            folder = Path(tempfile.mkdtemp(prefix="cadence-jfr-"))
+            subprocess.run(
+                [*compose, "cp", "api:/tmp/api.jfr", str(folder / "api.jfr")],
+                check=True,
+                stdout=sys.stderr,
+            )
+            print("Recording:", folder / "api.jfr", file=sys.stderr)
     except Exception:
         container = subprocess.check_output(
             [*compose, "ps", "-aq", "api"], text=True
@@ -244,6 +287,8 @@ def main():
         raise
     finally:
         subprocess.run([*compose, "down", "-v"], check=True)
+        if stats is not None:
+            stats.wait(timeout=10)
 
 
 if __name__ == "__main__":

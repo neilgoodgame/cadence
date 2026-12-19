@@ -21,3 +21,13 @@ python3 run.py --reuse-image --case power_6h --clients 3 --warmup 3 --repeat 20
 ```
 
 Only run this against the disposable project. A 600 MiB container limit covers heap, native memory, threads and other charges. Check cgroup memory and JVM native memory alongside heap before assigning a cause. An earlier short smoke run also disconnected during activity list warmup without an OOM flag captured. Its retry completed.
+
+### Memory investigation
+
+At 600 MiB with default heap settings the last JMX reading before another confirmed kill showed 137 MiB used and 152 MiB committed heap, with 165 MiB used non-heap. Container memory was already 561 MiB at the first cgroup reading, before measured requests. Last sampled usage was 582 MiB. Samples can miss the final spike. A 220 MiB heap cap alone also failed before measurements began.
+
+With two glibc arenas and the default heap, one of three runs completed 60 requests. With two arenas and a 220 MiB heap, two of three longer runs completed 300 requests each. All three failures in these two groups were confirmed OOM kills. Neither configuration reliably resolves the problem.
+
+A separate 1 GiB diagnostic run with a 360 MiB heap and JFR completed 60 requests. The cgroup peak was 693 MiB. NMT at the end showed 260 MiB committed heap, 108 MiB metaspace, 67 MiB GC, 52 MiB code and 38 MiB tracing among other categories. Recording adds overhead.
+
+Across 360 JFR allocation samples during the measured window, 87.1% of sampled weight included StreamService.getStreams and 56.4% included Spring Data ProxyProjectionFactory.createProjection. Follow up in #716 by testing a narrow power projection without per-row proxies. Compare output, allocation weights and repeated 600 MiB runs. The samples identify allocation pressure, not a proven leak or the precise trigger of the kill.
