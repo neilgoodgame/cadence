@@ -1,5 +1,13 @@
 # Repository Guidelines
 
+## GitHub identity
+
+Use `neil-goodgame-claude` for all GitHub operations on `neilgoodgame/cadence`. If authentication fails, stop and report the issue instead of falling back to the personal account.
+
+- For Git over SSH, use the repository-local `core.sshCommand` setting. In a fresh checkout, run `git config --local core.sshCommand 'ssh -F /dev/null -o IdentitiesOnly=yes -i ~/.ssh/id_ed25519_claude'`.
+- Prefix every GitHub CLI command with `GH_CONFIG_DIR="$HOME/.config/gh-claude"`. Verify the account with `GH_CONFIG_DIR="$HOME/.config/gh-claude" gh api user --jq .login`.
+- Leave global GitHub settings and commit author details unchanged.
+
 ## Project Structure and API Parity
 
 Cadence is a training log and analytics app. Two backends implement the REST API defined in `openapi.yaml`. Treat this file as authoritative when generated docs differ.
