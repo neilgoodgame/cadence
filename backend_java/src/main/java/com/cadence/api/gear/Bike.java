@@ -28,7 +28,8 @@ public class Bike extends PrefixedIdEntity {
 	@Column(name = "distance_km", nullable = false)
 	private int distanceKm;
 
-	// Not settable via the API yet - placeholders for future auto-computation from activities.
+	/** Lifetime hours and ride count, kept in sync with the linked activities by
+	 * GearMileageService (issue #689). Still not settable via the API. */
 	@Column(nullable = false)
 	private double hours;
 
@@ -84,7 +85,15 @@ public class Bike extends PrefixedIdEntity {
 		return hours;
 	}
 
+	public void setHours(double hours) {
+		this.hours = hours;
+	}
+
 	public int getRides() {
 		return rides;
+	}
+
+	public void setRides(int rides) {
+		this.rides = rides;
 	}
 }
