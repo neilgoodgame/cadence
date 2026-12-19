@@ -1,5 +1,9 @@
 # Repository Guidelines
 
+## Working alongside other agents
+
+Multiple agents may work on this repository at the same time. Whenever possible, use a separate Git worktree and branch for each task so your changes stay isolated. Check `git worktree list` before starting and leave other agents’ worktrees and uncommitted changes untouched.
+
 ## GitHub identity
 
 Use `neil-goodgame-claude` for all GitHub operations on `neilgoodgame/cadence`. If authentication fails, stop and report the issue instead of falling back to the personal account.
