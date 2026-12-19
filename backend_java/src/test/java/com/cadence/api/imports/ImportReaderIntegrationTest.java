@@ -1,6 +1,7 @@
 package com.cadence.api.imports;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
@@ -54,6 +55,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -820,6 +822,83 @@ class ImportReaderIntegrationTest extends IntegrationTest {
 
 			ZoneSet importedZoneSet = zoneSetRepository.findByAthleteIdAndType(target.getId(), ZoneType.HEART_RATE).orElseThrow();
 			assertThat(importedZoneSet.getZones()).containsExactly(new Zone("Z1", 0, 60), new Zone("Z2", 61, 100));
+		}
+		finally {
+			Files.deleteIfExists(file);
+		}
+	}
+
+	@Test
+	void importedBikeLinkedActivitiesGetTheirHoursAndRidesAndDeleteAllCancelsThem() throws IOException {
+		// PR #707 review (finding 3): import links bikes at row creation, bypassing the
+		// per-link gear deltas, so it re-adds the same hours/rides in one aggregated pass
+		// afterwards - skipping activities the import marks as duplicates via a deferred
+		// primary link (they contribute nothing), so a later delete-all cancels the import's
+		// contribution exactly. Before the fix the imported bike sat at 0/0 and delete-all
+		// drove it negative.
+		User source = newUser("import-gear-source@example.cc");
+		User target = newUser("import-gear-target@example.cc");
+
+		Bike bike = new Bike();
+		bike.setAthlete(source);
+		bike.setName("Gear roundtrip bike");
+		bike.setKind(BikeKind.ROAD);
+		bike = bikeRepository.save(bike);
+
+		Activity primary = new Activity();
+		primary.setAthlete(source);
+		primary.setSport(Sport.BIKE);
+		primary.setName("Gear primary");
+		primary.setStartDate(Instant.parse("2026-01-02T07:00:00Z"));
+		primary.setDistanceKm(40.0);
+		primary.setMovingTime(4200);
+		primary.setElapsedSeconds(4200);
+		primary = activityRepository.save(primary);
+
+		Activity duplicate = new Activity();
+		duplicate.setAthlete(source);
+		duplicate.setSport(Sport.BIKE);
+		duplicate.setName("Gear duplicate");
+		duplicate.setStartDate(Instant.parse("2026-01-02T08:00:00Z"));
+		duplicate.setDistanceKm(41.0);
+		duplicate.setMovingTime(4500);
+		duplicate.setElapsedSeconds(4500);
+		duplicate = activityRepository.save(duplicate);
+
+		// Real bookkeeping on the source side, so the export is a faithful file: link both,
+		// then mark the second as a duplicate of the first (which retracts its totals).
+		activityService.updateActivity(activityRepository.findById(primary.getId()).orElseThrow(),
+				Map.of("bike_id", bike.getId()));
+		activityService.updateActivity(activityRepository.findById(duplicate.getId()).orElseThrow(),
+				Map.of("bike_id", bike.getId()));
+		activityService.markDuplicate(duplicate.getId(), primary.getId());
+
+		Path file = Files.createTempFile("import-gear-test", ".json.gz");
+		try {
+			try (JsonGenerator generator = jsonMapper.createGenerator(
+					new GZIPOutputStream(new BufferedOutputStream(Files.newOutputStream(file))), JsonEncoding.UTF8)) {
+				exportWriter.write(source.getId(), null, generator);
+			}
+
+			importReader.read(target.getId(), file);
+
+			List<Activity> imported = activityRepository.findByAthleteIdOrderByStartDate(target.getId());
+			assertThat(imported).hasSize(2); // distinct dedup keys - the duplicate isn't swallowed
+			Activity importedDuplicate = imported.stream().filter(a -> a.getName().equals("Gear duplicate"))
+					.findFirst().orElseThrow();
+			assertThat(importedDuplicate.getPrimaryActivity()).isNotNull(); // deferred link applied
+			List<Bike> targetBikes = bikeRepository.findByAthleteIdOrderByIdDesc(target.getId());
+			assertThat(targetBikes).hasSize(1);
+			Bike importedBike = targetBikes.get(0);
+			assertThat(importedBike.getName()).isEqualTo("Gear roundtrip bike");
+			assertThat(importedBike.getRides()).isEqualTo(1); // only the visible primary counts
+			assertThat(importedBike.getHours()).isCloseTo(1.17, within(1e-6)); // 4200 s; the 4500 s duplicate adds nothing
+
+			activityService.deleteAllActivities(target.getId());
+
+			Bike after = bikeRepository.findById(importedBike.getId()).orElseThrow();
+			assertThat(after.getRides()).isZero();
+			assertThat(after.getHours()).isCloseTo(0.0, within(1e-6)); // the backout cancels the import exactly
 		}
 		finally {
 			Files.deleteIfExists(file);

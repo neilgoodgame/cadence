@@ -227,4 +227,74 @@ class ActivityServiceGearHoursTest extends IntegrationTest {
 		assertThat(after.getHours()).isEqualTo(11.5);
 		assertThat(after.getRides()).isEqualTo(11);
 	}
+
+	@Test
+	void deletingAMarkedDuplicateDoesNotDoubleSubtractItsRetractedContribution() {
+		// PR #707 review (finding 1): marking already backed the ride's hours/rides out of the
+		// bike; deleting the marked activity must not subtract them a second time - before the
+		// fix this landed the counters at -1 ride / -1.5 h.
+		User athlete = newAthlete("gear-hours-delete-dup@example.cc");
+		Bike bike = newBike(athlete, "Hours Delete-Dup Bike");
+		Activity primary = newActivity(athlete, 40.0, 3600, 3600);
+		Activity duplicate = newActivity(athlete, 40.0, 5400, 5400);
+		link(reload(duplicate), bike.getId());
+		activityService.markDuplicate(duplicate.getId(), primary.getId());
+		assertThat(reload(bike).getRides()).isZero(); // the link's +1 was retracted by marking
+
+		activityService.deleteActivity(duplicate.getId());
+
+		Bike after = reload(bike);
+		assertThat(after.getHours()).isCloseTo(0.0, within(1e-6));
+		assertThat(after.getRides()).isZero();
+	}
+
+	@Test
+	void swappingBikeWhileMarkedKeepsTotalsUntouchedAndUnmarkRestoresOntoTheNewBike() {
+		// PR #707 review (finding 2): a marked activity carries no gear contribution, so a bike
+		// swap while marked must move nothing; un-marking later restores the totals onto
+		// whatever bike is linked then (here bikeB, not the one marked-against).
+		User athlete = newAthlete("gear-hours-swap-marked@example.cc");
+		Bike bikeA = newBike(athlete, "Hours SwapMarked A");
+		Bike bikeB = newBike(athlete, "Hours SwapMarked B");
+		Activity primary = newActivity(athlete, 40.0, 3600, 3600);
+		Activity duplicate = newActivity(athlete, 0.0, 5400, 5400);
+		link(reload(duplicate), bikeA.getId());
+		activityService.markDuplicate(duplicate.getId(), primary.getId());
+
+		link(reload(duplicate), bikeB.getId()); // still marked: no totals move
+
+		assertThat(reload(bikeA).getRides()).isZero();
+		assertThat(reload(bikeB).getRides()).isZero();
+		assertThat(reload(bikeB).getHours()).isCloseTo(0.0, within(1e-6));
+
+		activityService.unmarkDuplicate(duplicate.getId());
+
+		Bike b = reload(bikeB);
+		assertThat(b.getRides()).isEqualTo(1);
+		assertThat(b.getHours()).isCloseTo(1.5, within(1e-6)); // restores onto bikeB, the link it has now
+		assertThat(reload(bikeA).getRides()).isZero();
+	}
+
+	@Test
+	void deleteAllExcludesMarkedDuplicatesFromTheBackout() {
+		// PR #707 review (finding 1), delete-all twin: the aggregate must skip marked
+		// activities - marking already backed their contribution out, counting them here
+		// subtracted them twice (bike would end at -0.5 h / -1 ride instead of exactly 0).
+		User athlete = newAthlete("gear-hours-delete-all-dup@example.cc");
+		Bike bike = newBike(athlete, "Hours DeleteAll-Dup Bike");
+		Activity first = newActivity(athlete, 10.0, 1800, 1800);
+		Activity second = newActivity(athlete, 20.0, 3600, 3600);
+		link(reload(first), bike.getId());
+		link(reload(second), bike.getId());
+		activityService.markDuplicate(second.getId(), first.getId());
+		Bike marked = reload(bike);
+		assertThat(marked.getRides()).isEqualTo(1); // the second's own ride retracted by marking
+		assertThat(marked.getHours()).isCloseTo(0.5, within(1e-6));
+
+		activityService.deleteAllActivities(athlete.getId());
+
+		Bike after = reload(bike);
+		assertThat(after.getHours()).isCloseTo(0.0, within(1e-6));
+		assertThat(after.getRides()).isZero();
+	}
 }

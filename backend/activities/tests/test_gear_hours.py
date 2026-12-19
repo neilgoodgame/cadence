@@ -163,3 +163,73 @@ class BikeGearHoursTests(TestCase):
         bike.refresh_from_db()
         self.assertAlmostEqual(bike.hours, 11.5)
         self.assertEqual(bike.rides, 11)
+
+    def test_deleting_a_marked_duplicate_does_not_double_retract(self):
+        # PR #707 review (finding 1): marking already backed the ride's hours/rides out of the
+        # bike; deleting the marked activity must not subtract them a second time - before the
+        # fix this test landed the counters at -1.5 h / -1 ride.
+        bike = Bike.objects.create(athlete=self.athlete, name="Delete-dup bike")
+        primary = _make_activity(self.athlete, sport="bike", name="DD primary", distance_km=0.0, moving_time=3600)
+        duplicate = _make_activity(self.athlete, sport="bike", name="DD dup", distance_km=0.0, moving_time=5400)
+        self._patch(duplicate, bike_id=bike.id)
+        response = self._patch(duplicate, primary_activity_id=primary.id)
+        self.assertEqual(response.status_code, 200)
+        bike.refresh_from_db()
+        self.assertEqual(bike.rides, 0)  # the link's +1 was retracted by marking
+
+        response = self.client.delete(f"/v1/activities/{duplicate.id}")
+
+        self.assertEqual(response.status_code, 204)
+        bike.refresh_from_db()
+        self.assertAlmostEqual(bike.hours, 0.0)
+        self.assertEqual(bike.rides, 0)
+
+    def test_swapping_bike_while_marked_keeps_totals_untouched_until_unmarked(self):
+        # PR #707 review (finding 2): a marked activity carries no gear contribution, so a
+        # bike swap while it stays marked must move nothing; un-marking later restores the
+        # totals onto whatever bike is linked then (here bike_b, not bike_a).
+        bike_a = Bike.objects.create(athlete=self.athlete, name="Swap-marked A")
+        bike_b = Bike.objects.create(athlete=self.athlete, name="Swap-marked B")
+        primary = _make_activity(self.athlete, sport="bike", name="SW primary", distance_km=0.0, moving_time=3600)
+        duplicate = _make_activity(self.athlete, sport="bike", name="SW dup", distance_km=0.0, moving_time=5400)
+        self._patch(duplicate, bike_id=bike_a.id)
+        response = self._patch(duplicate, primary_activity_id=primary.id)
+        self.assertEqual(response.status_code, 200)
+
+        response = self._patch(duplicate, bike_id=bike_b.id)
+
+        self.assertEqual(response.status_code, 200)
+        bike_a.refresh_from_db()
+        bike_b.refresh_from_db()
+        self.assertEqual((bike_a.hours, bike_a.rides), (0.0, 0))
+        self.assertEqual((bike_b.hours, bike_b.rides), (0.0, 0))
+
+        self._patch(duplicate, primary_activity_id=None)
+
+        bike_b.refresh_from_db()
+        self.assertAlmostEqual(bike_b.hours, 1.5)
+        self.assertEqual(bike_b.rides, 1)
+        bike_a.refresh_from_db()
+        self.assertEqual((bike_a.hours, bike_a.rides), (0.0, 0))
+
+    def test_clear_all_excludes_marked_duplicates_from_the_backout(self):
+        # PR #707 review (finding 1), clear-all twin: the aggregate must skip marked
+        # activities - marking already backed their contribution out, counting them here
+        # subtracted them twice (the bike would end at -1.0 h / -1 ride instead of 0/0).
+        bike = Bike.objects.create(athlete=self.athlete, name="Clear-all-dup bike")
+        first = _make_activity(self.athlete, sport="bike", name="CD1", distance_km=10.0, moving_time=1800)
+        second = _make_activity(self.athlete, sport="bike", name="CD2", distance_km=20.0, moving_time=3600)
+        self._patch(first, bike_id=bike.id)
+        self._patch(second, bike_id=bike.id)
+        response = self._patch(second, primary_activity_id=first.id)
+        self.assertEqual(response.status_code, 200)
+        bike.refresh_from_db()
+        self.assertAlmostEqual(bike.hours, 0.5)
+        self.assertEqual(bike.rides, 1)
+
+        response = self.client.delete("/v1/activities")
+
+        self.assertEqual(response.status_code, 204)
+        bike.refresh_from_db()
+        self.assertAlmostEqual(bike.hours, 0.0)
+        self.assertEqual(bike.rides, 0)

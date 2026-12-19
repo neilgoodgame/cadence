@@ -2,11 +2,14 @@ package com.cadence.api.activities;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 
 import com.cadence.api.activities.ActivityMergeApplyService.NullPolicy;
 import com.cadence.api.athletes.BikePowerSource;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.UnprocessableEntityException;
+import com.cadence.api.gear.Bike;
+import com.cadence.api.gear.BikeRepository;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.uploads.Upload;
 import com.cadence.api.uploads.UploadRepository;
@@ -19,6 +22,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockMultipartFile;
@@ -46,6 +50,10 @@ class ActivityUnmergeServiceIntegrationTest extends IntegrationTest {
 	private ActivitySourceRepository sourceRepository;
 	@Autowired
 	private ActivitySourceService sourceService;
+	@Autowired
+	private ActivityService activityService;
+	@Autowired
+	private BikeRepository bikeRepository;
 
 	private User newAthlete(String email) {
 		User user = new User();
@@ -103,6 +111,22 @@ class ActivityUnmergeServiceIntegrationTest extends IntegrationTest {
 		}
 		recordRepository.saveAll(records);
 		return source;
+	}
+
+	private Bike newBike(User athlete, String name) {
+		Bike bike = new Bike();
+		bike.setAthlete(athlete);
+		bike.setName(name);
+		return bikeRepository.save(bike);
+	}
+
+	private Bike reload(Bike bike) {
+		return bikeRepository.findById(bike.getId()).orElseThrow();
+	}
+
+	private void link(Activity activity, String bikeId) {
+		activityService.updateActivity(activityRepository.findById(activity.getId()).orElseThrow(),
+				Map.of("bike_id", bikeId));
 	}
 
 	@Test
@@ -308,5 +332,48 @@ class ActivityUnmergeServiceIntegrationTest extends IntegrationTest {
 
 		assertThatThrownBy(() -> unmergeService.undoMerge(target.getId(), older.mergeId()))
 				.isInstanceOf(UnprocessableEntityException.class);
+	}
+
+	@Test
+	void mergeMovesGearTotalsOntoTheCopiedBikeAndUndoMovesThemBack() throws Exception {
+		// PR #707 review (finding 4): merging bike_id moves the target ride's gear link, so it
+		// must also move the ride's hours/rides - the merged-in bike may not accumulate a ride
+		// that no longer links to it (a later delete would then subtract it twice), and undo
+		// has to hand the totals back to the restored bike.
+		User athlete = newAthlete("unmerge-gear@example.cc");
+		Activity target = uploadedTarget(athlete);
+		Bike bikeA = newBike(athlete, "Undo gear A");
+		Bike bikeB = newBike(athlete, "Undo gear B");
+		Activity source = sourceWithRecords(athlete, target.getStartDate(), 999, 500);
+		// sourceWithRecords builds no ride time; give the source ride one so its bike carries
+		// a nonzero hours delta (the vacuous-hours guard below would otherwise trip).
+		source.setMovingTime(1800);
+		source.setElapsedSeconds(1800);
+		source = activityRepository.save(source);
+		link(target, bikeA.getId());
+		link(source, bikeB.getId());
+		double hoursA = reload(bikeA).getHours();
+		double hoursB = reload(bikeB).getHours();
+		assertThat(reload(bikeA).getRides()).isEqualTo(1); // each bike carries exactly its own ride
+		assertThat(reload(bikeB).getRides()).isEqualTo(1);
+		assertThat(hoursA).isGreaterThan(0.0); // else the hours assertions below would be vacuous
+		assertThat(hoursB).isGreaterThan(0.0);
+
+		mergeService.runMerge(target.getId(), source.getId(), List.of("bike_id"), NullPolicy.OVERWRITE, 0, false, false);
+
+		assertThat(reload(bikeA).getRides()).isZero(); // the copy moved the target ride onto bikeB
+		assertThat(reload(bikeA).getHours()).isCloseTo(0.0, within(1e-6));
+		assertThat(reload(bikeB).getRides()).isEqualTo(2);
+		assertThat(reload(bikeB).getHours()).isCloseTo(hoursA + hoursB, within(1e-6));
+
+		unmergeService.undoMerge(target.getId());
+
+		Activity restored = activityRepository.findById(target.getId()).orElseThrow();
+		assertThat(restored.getBike()).isNotNull();
+		assertThat(restored.getBike().getId()).isEqualTo(bikeA.getId()); // the merge snapshot restored it
+		assertThat(reload(bikeA).getRides()).isEqualTo(1); // ...and undo moved the totals with it
+		assertThat(reload(bikeA).getHours()).isCloseTo(hoursA, within(1e-6));
+		assertThat(reload(bikeB).getRides()).isEqualTo(1);
+		assertThat(reload(bikeB).getHours()).isCloseTo(hoursB, within(1e-6));
 	}
 }

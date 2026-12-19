@@ -1125,3 +1125,62 @@ class ProfileAndZonesExportImportTests(TestCase):
         from django.core.files.storage import default_storage
 
         default_storage.delete(relative_path)
+
+
+class ImportGearTotalsTests(TestCase):
+    """PR #707 review (finding 3): imported activities get their bike link at row creation,
+    bypassing the PATCH/delete paths' per-link deltas, so the import re-adds the same
+    hours/rides in one aggregated pass afterwards - skipping activities it marks as
+    duplicates (deferred primary links), so a later clear-all cancels the import's
+    contribution exactly. Mirrors backend_java's
+    ImportReaderIntegrationTest.importedBikeLinkedActivitiesGetTheirHoursAndRidesAndDeleteAllCancelsThem."""
+
+    def setUp(self):
+        self.source = _verified_user(email="import-gear-source@example.cc", password="x", name="Source")
+        self.target = _verified_user(email="import-gear-target@example.cc", password="x", name="Target")
+
+    def test_import_adds_bike_hours_and_rides_and_clear_all_cancels_them(self):
+        bike = Bike.objects.create(athlete=self.source, name="Gear roundtrip bike", kind="road")
+        primary = _make_activity(
+            self.source,
+            sport="bike",
+            name="Gear primary",
+            start_date=datetime(2026, 1, 2, 7, 0, tzinfo=UTC),
+            distance_km=40.0,
+            moving_time=4200,
+            elapsed_seconds=4200,
+            bike=bike,
+        )
+        _make_activity(
+            self.source,
+            sport="bike",
+            name="Gear duplicate",
+            start_date=datetime(2026, 1, 2, 8, 0, tzinfo=UTC),
+            distance_km=41.0,
+            moving_time=4500,
+            elapsed_seconds=4500,
+            bike=bike,
+            primary_activity=primary,
+        )
+
+        relative_path = "exports/test/import-gear.json.gz"
+        write_export(self.source.id, None, relative_path)
+        read_import(self.target.id, relative_path)
+
+        imported_duplicate = Activity.objects.get(athlete=self.target, name="Gear duplicate")
+        self.assertIsNotNone(imported_duplicate.primary_activity_id)  # the deferred link applied
+        target_bike = Bike.objects.get(athlete=self.target)
+        self.assertEqual(target_bike.rides, 1)  # only the visible primary counts
+        self.assertAlmostEqual(target_bike.hours, 1.17)  # 4200 s; the 4500 s duplicate adds nothing
+
+        client = _bearer_client(self.target)
+        response = client.delete("/v1/activities")
+        self.assertEqual(response.status_code, 204)
+
+        target_bike.refresh_from_db()
+        self.assertEqual(target_bike.rides, 0)
+        self.assertAlmostEqual(target_bike.hours, 0.0)  # the backout cancels the import exactly
+
+        from django.core.files.storage import default_storage
+
+        default_storage.delete(relative_path)

@@ -18,6 +18,13 @@ import org.springframework.stereotype.Service;
  * individually-rounded deltas" discipline that keeps the km backout in deleteAllActivities
  * exact. Every bike-linked activity counts as one ride regardless of distance: a zero-km
  * trainer or Zwift ride is still a ride.
+ *
+ * <p>The invariant (PR #707 review, findings 1-4): gear totals track VISIBLE linked
+ * activities. A duplicate-marked activity contributes nothing - marking retracts its
+ * contribution and un-marking restores it onto whatever is linked then - so no other path
+ * (delete, delete-all, gear edits while marked) may retract or re-add it, and paths that
+ * link activities without going through updateActivity (merge field copies, data import)
+ * must add the contribution up front, or a later backout goes negative.
  */
 @Service
 public class GearMileageService {
@@ -80,6 +87,16 @@ public class GearMileageService {
 	 * applied one activity at a time. totalRides counts every activity on the bike. */
 	public void removeBikeTotals(String bikeId, double totalDistanceKm, double totalHours, int totalRides) {
 		applyBikeDelta(bikeId, -Math.round((float) totalDistanceKm), -totalHours, -totalRides);
+	}
+
+	/** Data import's counterpart (PR #707 review, finding 3): imported activities get their
+	 * bike link set at row creation, bypassing the per-link deltas, so the import adds the
+	 * same aggregated hours/rides afterwards - otherwise a freshly imported bike sits at
+	 * 0 h / 0 rides while its activities count, and the first later delete or delete-all
+	 * drives the counters negative. Distance is deliberately not part of this: a bike's
+	 * distance_km arrives from the export already lifetime-summed, unlike hours/rides. */
+	public void addBikeTotals(String bikeId, double totalHours, int totalRides) {
+		applyBikeDelta(bikeId, 0, totalHours, totalRides);
 	}
 
 	/** Same as applyBikeChange, for a shoe link. Shoes have no hours/rides fields, so #689

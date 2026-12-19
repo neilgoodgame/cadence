@@ -355,13 +355,20 @@ public class ActivityService {
 			activity.setAnaerobicTrainingEffect(toTrainingEffect(body.get("anaerobic_training_effect")));
 		}
 		Activity saved = activityRepository.save(activity);
-		if (bikeChanged) {
-			String newBikeId = saved.getBike() == null ? null : saved.getBike().getId();
-			gearMileageService.applyBikeChange(oldBikeId, newBikeId, saved.getDistanceKm(), saved.gearTimeSeconds());
-		}
-		if (shoeChanged) {
-			String newShoeId = saved.getShoe() == null ? null : saved.getShoe().getId();
-			gearMileageService.applyShoeChange(oldShoeId, newShoeId, saved.getDistanceKm());
+		// PR #707 review (findings 1-2): a duplicate-marked activity contributes nothing to
+		// gear totals - marking already retracted it. Moving its gear links while it stays
+		// marked must not re-introduce or double-retract that contribution; un-marking later
+		// restores the totals onto whatever bike/shoe is linked then (applyDuplicateGear
+		// MileageChange below), which keeps "every visible linked ride counted exactly once".
+		if (!wasDuplicate) {
+			if (bikeChanged) {
+				String newBikeId = saved.getBike() == null ? null : saved.getBike().getId();
+				gearMileageService.applyBikeChange(oldBikeId, newBikeId, saved.getDistanceKm(), saved.gearTimeSeconds());
+			}
+			if (shoeChanged) {
+				String newShoeId = saved.getShoe() == null ? null : saved.getShoe().getId();
+				gearMileageService.applyShoeChange(oldShoeId, newShoeId, saved.getDistanceKm());
+			}
 		}
 		if (primaryActivityChanged) {
 			applyDuplicateGearMileageChange(saved, wasDuplicate, saved.getPrimaryActivity() != null);
@@ -375,10 +382,15 @@ public class ActivityService {
 	@Transactional
 	public void deleteActivity(String id) {
 		Activity activity = activityRepository.findById(id).orElseThrow(() -> new NotFoundException("No such activity."));
-		String bikeId = activity.getBike() == null ? null : activity.getBike().getId();
-		String shoeId = activity.getShoe() == null ? null : activity.getShoe().getId();
-		gearMileageService.applyBikeChange(bikeId, null, activity.getDistanceKm(), activity.gearTimeSeconds());
-		gearMileageService.applyShoeChange(shoeId, null, activity.getDistanceKm());
+		// PR #707 review (finding 1): while marked as a duplicate the activity contributes
+		// nothing to gear totals (marking retracted it), so deleting it must not subtract
+		// again - that was a double-retract, visible as negative rides/hours since #689.
+		if (activity.getPrimaryActivity() == null) {
+			String bikeId = activity.getBike() == null ? null : activity.getBike().getId();
+			String shoeId = activity.getShoe() == null ? null : activity.getShoe().getId();
+			gearMileageService.applyBikeChange(bikeId, null, activity.getDistanceKm(), activity.gearTimeSeconds());
+			gearMileageService.applyShoeChange(shoeId, null, activity.getDistanceKm());
+		}
 		activityRepository.deleteById(id);
 	}
 

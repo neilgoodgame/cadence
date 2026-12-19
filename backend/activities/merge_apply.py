@@ -15,6 +15,8 @@ from typing import Literal
 
 from django.db import transaction
 
+from gear.mileage import apply_bike_change, apply_shoe_change, gear_time_seconds
+
 from .dropout_detection import build_reference, detect_dropouts
 from .models import Activity, Record
 
@@ -238,8 +240,22 @@ def apply_merge_fields(
                 Record.objects.bulk_update(changed_rows, changed_fields)
 
         if new_activity_values:
+            # PR #707 review (finding 4): copying bike_id/shoe_id is a gear-link change -
+            # without a delta the new bike/shoe never gains the ride's totals while a later
+            # delete still subtracts them from it (negative counters). Same rule, gear-time
+            # source and marked-target gate as backend_java's ActivityMergeApplyService.
+            old_bike_id = target.bike_id
+            old_shoe_id = target.shoe_id
+            distance_km = target.distance_km
+            time_seconds = gear_time_seconds(target.moving_time, target.elapsed_seconds)
+            target_visible = target.primary_activity_id is None
             for field, value in new_activity_values.items():
                 setattr(target, field, value)
             target.save(update_fields=list(new_activity_values.keys()))
+            if target_visible:
+                if "bike_id" in new_activity_values and target.bike_id != old_bike_id:
+                    apply_bike_change(old_bike_id, target.bike_id, distance_km, time_seconds)
+                if "shoe_id" in new_activity_values and target.shoe_id != old_shoe_id:
+                    apply_shoe_change(old_shoe_id, target.shoe_id, distance_km)
 
     return counts

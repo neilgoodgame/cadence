@@ -19,7 +19,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 from core.exceptions import UnprocessableEntityError
-from gear.mileage import apply_duplicate_change
+from gear.mileage import apply_bike_change, apply_duplicate_change, apply_shoe_change, gear_time_seconds
 from uploads.models import Upload
 from uploads.parsers import parse_file
 
@@ -150,9 +150,26 @@ def undo_merge(target_id: str, merge_id: str | None = None) -> Merge:
                 Record.objects.bulk_update(changed_rows, stream_fields)
 
         if activity_fields:
+            # PR #707 review (finding 4): the merge moved the target ride's gear totals when it
+            # rewrote a gear link, so undo has to move them back - otherwise the restored bike
+            # never gains its own ride's totals and the merged-in bike keeps a ride that no
+            # longer links to it. Same rule and marked-target gate as backend_java's
+            # ActivityUnmergeService.
+            old_bike_id = target.bike_id
+            old_shoe_id = target.shoe_id
             for field in activity_fields:
                 setattr(target, field, merge.previous_activity_values.get(field))
             target.save(update_fields=activity_fields)
+            if target.primary_activity_id is None:
+                if target.bike_id != old_bike_id:
+                    apply_bike_change(
+                        old_bike_id,
+                        target.bike_id,
+                        target.distance_km,
+                        gear_time_seconds(target.moving_time, target.elapsed_seconds),
+                    )
+                if target.shoe_id != old_shoe_id:
+                    apply_shoe_change(old_shoe_id, target.shoe_id, target.distance_km)
 
         source = None
         if merge.source_hidden and merge.source_activity_id is not None:

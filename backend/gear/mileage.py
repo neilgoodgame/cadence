@@ -72,6 +72,17 @@ def remove_bike_totals(bike_id: str | None, total_km: int, total_hours: float, t
     _apply_bike_delta(bike_id, -total_km, -round(total_hours, 2), -total_rides)
 
 
+def add_bike_totals(bike_id: str | None, total_hours: float, total_rides: int) -> None:
+    """Data import's counterpart (PR #707 review, finding 3): imported activities get their
+    bike link at row creation, bypassing the per-link deltas, so the import adds the same
+    aggregated hours/rides afterwards — otherwise a freshly imported bike sits at 0 h / 0
+    rides while its activities count, and the first later delete or delete-all drives the
+    counters negative. Distance is deliberately not part of this: a bike's distance_km
+    arrives from the export already lifetime-summed, unlike hours/rides. Mirrors
+    backend_java's GearMileageService.addBikeTotals."""
+    _apply_bike_delta(bike_id, 0, round(total_hours, 2), total_rides)
+
+
 def apply_shoe_change(old_shoe_id: str | None, new_shoe_id: str | None, distance_km: float) -> None:
     """Same as apply_bike_change, for a shoe link. Shoes have no hours/rides fields, so #689
     leaves this distance-only."""
