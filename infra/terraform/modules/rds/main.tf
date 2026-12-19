@@ -98,6 +98,30 @@ resource "aws_cloudwatch_log_group" "postgresql" {
   tags = var.tags
 }
 
+# Issue #698: Enhanced Monitoring's agent publishes OS metrics to CloudWatch Logs
+# (RDSOSMetrics) through this role. Only created when monitoring is on.
+resource "aws_iam_role" "enhanced_monitoring" {
+  count = var.monitoring_interval > 0 ? 1 : 0
+  name  = "cadence-${var.environment}-rds-enhanced-monitoring"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "monitoring.rds.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+
+  tags = var.tags
+}
+
+resource "aws_iam_role_policy_attachment" "enhanced_monitoring" {
+  count      = var.monitoring_interval > 0 ? 1 : 0
+  role       = aws_iam_role.enhanced_monitoring[0].name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"
+}
+
 resource "aws_db_instance" "this" {
   identifier     = "cadence-${var.environment}"
   engine         = "postgres"
@@ -124,6 +148,11 @@ resource "aws_db_instance" "this" {
   # describe-db-log-files API.
   enabled_cloudwatch_logs_exports = ["postgresql"]
 
+  # Issue #698: OS-level metrics (swap in/out, memory, process list). Off by
+  # default; see variables.tf.
+  monitoring_interval = var.monitoring_interval
+  monitoring_role_arn = var.monitoring_interval > 0 ? aws_iam_role.enhanced_monitoring[0].arn : null
+
   backup_retention_period = var.backup_retention_period
   skip_final_snapshot     = var.skip_final_snapshot
   # Fixed, not timestamped - a live timestamp() here would show a diff on every single
@@ -137,5 +166,5 @@ resource "aws_db_instance" "this" {
 
   tags = merge(var.tags, { Name = "cadence-${var.environment}-db" })
 
-  depends_on = [aws_cloudwatch_log_group.postgresql]
+  depends_on = [aws_cloudwatch_log_group.postgresql, aws_iam_role_policy_attachment.enhanced_monitoring]
 }
