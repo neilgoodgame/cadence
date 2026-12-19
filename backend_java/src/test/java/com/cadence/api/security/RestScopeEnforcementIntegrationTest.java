@@ -80,7 +80,11 @@ class RestScopeEnforcementIntegrationTest extends IntegrationTest {
 		List<String> checked = new ArrayList<>();
 		List<String> leaks = new ArrayList<>();
 		for (RequestMappingInfo info : handlerMapping.getHandlerMethods().keySet()) {
-			Set<RequestMethod> methods = info.getMethodsCondition().getMethods();
+			// A mapping that names no method answers them all, so sweep them all.
+			Set<RequestMethod> methods = info.getMethodsCondition().getMethods().isEmpty()
+					? Set.of(RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH,
+							RequestMethod.DELETE)
+					: info.getMethodsCondition().getMethods();
 			MediaType consumes = info.getConsumesCondition().getConsumableMediaTypes().stream().findFirst()
 					.orElse(MediaType.APPLICATION_JSON);
 			for (String pattern : info.getPatternValues()) {
@@ -126,5 +130,26 @@ class RestScopeEnforcementIntegrationTest extends IntegrationTest {
 		String gearOnly = pat(athlete("scope-gearonly-619@example.cc"), List.of("gear:write"));
 		mockMvc.perform(get("/v1/me").header("Authorization", gearOnly)).andExpect(status().isOk());
 		mockMvc.perform(get("/v1/activities").header("Authorization", gearOnly)).andExpect(status().isForbidden());
+	}
+
+	@Test
+	void anEmptyScopeTokenCanMintNothing() throws Exception {
+		// Review of #702: an empty scope set grants nothing, so it can't widen itself by minting.
+		String scopeless = pat(athlete("scope-empty-619@example.cc"), List.of());
+		mockMvc.perform(post("/v1/auth/jwt").header("Authorization", scopeless).contentType(MediaType.APPLICATION_JSON)
+				.content("{\"scopes\":[\"activities:write\"]}")).andExpect(status().isBadRequest());
+		mockMvc.perform(post("/v1/auth/jwt").header("Authorization", scopeless).contentType(MediaType.APPLICATION_JSON)
+				.content("{}")).andExpect(status().isBadRequest());
+		mockMvc.perform(post("/v1/auth/tokens").header("Authorization", scopeless).contentType(MediaType.APPLICATION_JSON)
+				.content("{\"name\":\"wider\",\"scopes\":[\"activities:write\"]}")).andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void aReadOnlyTokenMayCommentOnAnActivity() throws Exception {
+		String readOnly = pat(athlete("scope-comment-619@example.cc"), List.of("activities:read"));
+		MvcResult result = mockMvc.perform(post("/v1/activities/act_missing619/comments").header("Authorization", readOnly)
+				.contentType(MediaType.APPLICATION_JSON).content("{\"text\":\"hi\"}")).andReturn();
+		assertThat(result.getResponse().getStatus()).as("passes the scope check, then 404s on the missing activity")
+				.isEqualTo(404);
 	}
 }

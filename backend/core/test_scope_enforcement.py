@@ -23,13 +23,20 @@ def _routes(patterns=None, prefix=""):
         if isinstance(entry, URLResolver):
             yield from _routes(entry.url_patterns, route)
         elif isinstance(entry, URLPattern):
-            view_class = getattr(entry.callback, "cls", None) or getattr(entry.callback, "view_class", None)
-            if view_class is None:
-                continue
             path = "/" + re.sub(r"<[^>]+>", "x0", route).lstrip("^").rstrip("$")
-            for method in METHODS:
-                if hasattr(view_class, method):
-                    yield method.upper(), path
+            callback = entry.callback
+            view_class = getattr(callback, "cls", None) or getattr(callback, "view_class", None)
+            actions = getattr(callback, "actions", None)  # ViewSet.as_view({...}): method -> action
+            if actions:
+                methods = [m for m in METHODS if m in actions]
+            elif view_class is not None:
+                methods = [m for m in METHODS if hasattr(view_class, m)]
+            else:
+                # A plain Django view: DRF permissions never run on it, so the sweep can't vouch for it.
+                yield None, path
+                continue
+            for method in methods:
+                yield method.upper(), path
 
 
 class ScopeEnforcementTests(TestCase):
@@ -52,7 +59,10 @@ class ScopeEnforcementTests(TestCase):
 
     def test_every_scoped_route_refuses_a_token_missing_its_scope(self):
         checked, leaks = [], []
-        for method, path in sorted(set(_routes())):
+        routes = set(_routes())
+        unsweepable = sorted(path for method, path in routes if method is None and path.startswith("/v1/"))
+        self.assertEqual(unsweepable, [], "/v1 routes that aren't DRF views, so no scope check runs")
+        for method, path in sorted(r for r in routes if r[0] is not None):
             scopes = required_scopes(method, path)
             if scopes is None:
                 continue

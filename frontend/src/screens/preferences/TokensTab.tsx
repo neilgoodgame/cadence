@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createAccessToken, listAccessTokens, revokeAccessToken, rotateAccessToken } from "../../api/tokens";
 import type { AccessTokenWithSecret } from "../../api/types";
 
-const ALL_SCOPES = ["activities:read", "activities:write", "workouts:write", "gear:write"];
+const ALL_SCOPES = ["activities:read", "activities:write", "workouts:write", "calendar:write", "gear:write", "coach"];
 
 export function RevealedSecret({ token, onDismiss }: { token: AccessTokenWithSecret; onDismiss: () => void }) {
   return (

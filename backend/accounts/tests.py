@@ -178,6 +178,26 @@ class AccessTokenTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_an_empty_scope_token_can_mint_nothing(self):
+        # Issue #619 review: an empty scope set grants nothing, so it can't widen itself by minting a
+        # JWT or another token (the subset check used to be skipped when the caller had no scopes).
+        secret = generate_secret()
+        PersonalAccessToken.objects.create(
+            user=self.user,
+            name="Scopeless",
+            prefix=visible_prefix(secret),
+            hashed_secret=hash_secret(secret),
+            scopes=[],
+        )
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {secret}")
+        jwt = client.post("/v1/auth/jwt", {"scopes": ["activities:write"]}, format="json")
+        self.assertEqual(jwt.status_code, 400)
+        default_jwt = client.post("/v1/auth/jwt", {}, format="json")
+        self.assertEqual(default_jwt.status_code, 400)
+        pat = client.post("/v1/auth/tokens", {"name": "Wider", "scopes": ["activities:write"]}, format="json")
+        self.assertEqual(pat.status_code, 400)
+
     def test_revoke_token(self):
         secret = generate_secret()
         pat = PersonalAccessToken.objects.create(

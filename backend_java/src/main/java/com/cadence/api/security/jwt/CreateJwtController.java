@@ -55,7 +55,7 @@ public class CreateJwtController {
 		}
 
 		Set<String> callerScopes = context.scopes();
-		if (!callerScopes.isEmpty() && !callerScopes.containsAll(scopes)) {
+		if (!callerScopes.containsAll(scopes)) {
 			throw new ValidationException("scopes must be a subset of the caller's own scopes.", "scopes");
 		}
 

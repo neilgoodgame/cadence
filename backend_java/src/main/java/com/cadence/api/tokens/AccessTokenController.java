@@ -1,6 +1,7 @@
 package com.cadence.api.tokens;
 
 import com.cadence.api.common.error.ForbiddenException;
+import com.cadence.api.common.error.ValidationException;
 import com.cadence.api.common.paging.DataListResponse;
 import com.cadence.api.security.AuthContext;
 import com.cadence.api.security.AuthContextHolder;
@@ -41,6 +42,12 @@ public class AccessTokenController {
 	@ResponseStatus(HttpStatus.CREATED)
 	public AccessTokenCreatedResponse create(@Valid @RequestBody CreateAccessTokenRequest request) {
 		AuthContext context = AuthContextHolder.get();
+		// Checked here, unconditionally: an HTTP caller with no scopes grants nothing, so it can't mint
+		// a wider token. (The service skips the check for an empty set, which is how trusted internal
+		// callers such as virtual-coach setup create tokens.)
+		if (!context.scopes().containsAll(request.scopes())) {
+			throw new ValidationException("scopes must be a subset of your own scopes.", "scopes");
+		}
 		User user = userService.getById(context.sub());
 		AccessTokenService.CreatedToken created = accessTokenService.create(user, request, context.scopes());
 		return new AccessTokenCreatedResponse(toResponse(created.token()), created.secret());

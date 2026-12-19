@@ -49,7 +49,7 @@ class CreateJwtView(APIView):
             )
 
         caller_scopes = get_request_scopes(request)
-        if caller_scopes and not set(scopes).issubset(caller_scopes):
+        if not set(scopes).issubset(caller_scopes):
             raise ValidationError(
                 {
                     "error": {

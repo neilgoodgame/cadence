@@ -1,5 +1,5 @@
 import { apiFetch, apiFetchForm } from "./client";
-import type { Athlete, AuthResponse, Contexts, DelegatedTokenResponse, TokenResponse } from "./types";
+import type { Athlete, AuthResponse, Contexts, DelegatedTokenResponse, ShareRole, TokenResponse } from "./types";
 
 export function register(name: string, email: string, password: string): Promise<AuthResponse> {
   return apiFetch<AuthResponse>("/v1/auth/register", {
@@ -60,9 +60,22 @@ export function getContexts(): Promise<Contexts> {
 // :id in the URL) then transparently acts on athleteId's data instead. The caller (sub)
 // doesn't change, so this only succeeds if the caller has an active coach/viewer
 // relationship granting access - see backend/authn/views.py::CreateJwtView.
-export function createDelegatedJwt(athleteId: string): Promise<DelegatedTokenResponse> {
+//
+// The backends enforce token scopes (issue #619), so the token asks for what the relationship
+// allows: a coach gets the data-write scopes (scheduling, comments, edits), a viewer read only.
+// `coach` itself is never delegated - it manages the caller's own roster, not the athlete's data.
+export const COACH_DELEGATED_SCOPES = [
+  "activities:read",
+  "activities:write",
+  "workouts:write",
+  "calendar:write",
+  "gear:write",
+];
+export const VIEWER_DELEGATED_SCOPES = ["activities:read"];
+
+export function createDelegatedJwt(athleteId: string, role: ShareRole): Promise<DelegatedTokenResponse> {
   return apiFetch<DelegatedTokenResponse>("/v1/auth/jwt", {
     method: "POST",
-    body: { athlete_id: athleteId },
+    body: { athlete_id: athleteId, scopes: role === "coach" ? COACH_DELEGATED_SCOPES : VIEWER_DELEGATED_SCOPES },
   });
 }

@@ -979,6 +979,8 @@ paths:
           $ref: "#/components/responses/NotFound"
     post:
       security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
         - oauth2: [activities:write]
         - bearerAuth: [activities:write]
       tags: [Comments]
@@ -1015,6 +1017,8 @@ paths:
         schema: { type: string }
     delete:
       security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
         - oauth2: [activities:write]
         - bearerAuth: [activities:write]
       tags: [Comments]
@@ -5788,7 +5792,9 @@ components:
       type: oauth2
       description: >-
         Every REST operation declares the scopes that satisfy it, and both backends enforce them
-        (issue #619): reads accept activities:read or the resource group's own write scope; writes
+        (issue #619): reads accept activities:read or the resource group's own write scope (so do the
+        compute-only splits and repair-proposal POSTs, and posting or deleting your own activity
+        comment); writes
         need the group's write scope (workouts:write, calendar:write, gear:write, otherwise
         activities:write); /v1/shares and /v1/coach need coach. A token missing them gets 403.
         Operations without their own security block need no scope beyond a valid token.

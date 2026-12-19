@@ -15,10 +15,12 @@ from core.scope_policy import required_scopes
         ("GET", "/v1/garmin/workout-links", "activities:read|workouts:write"),
         ("GET", "/v1/scheduled-workouts", "activities:read|calendar:write"),
         ("HEAD", "/v1/calendar", "activities:read|activities:write"),
-        # POSTs that only compute are reads
+        # POSTs that only compute, and activity comments (read-gated), are reads
         ("POST", "/v1/activities/act_1/splits", "activities:read|activities:write"),
         ("POST", "/v1/races/rac_1/splits", "activities:read|activities:write"),
         ("POST", "/v1/activities/act_1/streams/repair-proposal", "activities:read|activities:write"),
+        ("POST", "/v1/activities/act_1/comments", "activities:read|activities:write"),
+        ("DELETE", "/v1/activities/act_1/comments/cmt_1", "activities:read|activities:write"),
         # writes by group
         ("POST", "/v1/activities", "activities:write"),
         ("POST", "/v1/activities/act_1/streams/patch", "activities:write"),
@@ -42,6 +44,8 @@ from core.scope_policy import required_scopes
         ("POST", "/v1/workouts-x", "activities:write"),
         ("POST", "/v1/gearbox", "activities:write"),
         ("POST", "/v1/activities/act_1/splits/x", "activities:write"),
+        ("DELETE", "/v1/activities/act_1/comments", "activities:write"),
+        ("POST", "/v1/races/rac_1/comments", "activities:write"),
     ],
 )
 def test_required_scopes(method, path, any_of):
@@ -61,6 +65,8 @@ def test_required_scopes(method, path, any_of):
         ("POST", "/mcp"),
         ("GET", "/healthz"),
         ("POST", "/oauth/token"),
+        ("OPTIONS", "/v1/activities"),
+        ("OPTIONS", "/v1/shares"),
     ],
 )
 def test_unscoped(method, path):

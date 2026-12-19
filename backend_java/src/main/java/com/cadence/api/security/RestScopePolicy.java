@@ -13,11 +13,14 @@ import java.util.Set;
  * <ul>
  * <li><b>Writes</b> need their resource group's write scope: see {@link #WRITE_GROUPS}. Anything
  * under {@code /v1/} not listed there is athlete/activity data, group {@code activities:write}.</li>
- * <li><b>Reads</b> (GET, HEAD, OPTIONS, and the few POSTs in {@link #READ_ONLY_POSTS} that compute
- * without writing) accept {@code activities:read} - the umbrella "read my training data" scope MCP
+ * <li><b>Reads</b> (GET, HEAD, and the few operations in {@link #READ_SCOPED_OPERATIONS}) accept {@code activities:read} - the umbrella "read my training data" scope MCP
  * read tools also use - <i>or</i> the group's own write scope. The repo's own scripts mint a
  * {@code workouts:write}- or {@code gear:write}-only token and read before they write, and a
- * scope that may change a group can't reasonably be refused a look at it.</li>
+ * scope that may change a group can't reasonably be refused a look at it. The read-scoped
+ * operations are POSTs that only compute and return, plus activity comments, which openapi.yaml
+ * documents as read-gated so a viewer can comment.</li>
+ * <li><b>OPTIONS</b> needs no scope: it reveals only the allowed methods. Spring answers it without
+ * reaching the controller, so treating it as unscoped keeps the two backends in step.</li>
  * <li><b>Roster</b> ({@code /v1/shares}, {@code /v1/coach}) needs {@code coach} for every
  * method.</li>
  * <li><b>Unscoped</b> ({@link #UNSCOPED_PREFIXES}): identity, token minting (which runs its own
@@ -36,7 +39,7 @@ public final class RestScopePolicy {
 	public static final String GEAR_WRITE = "gear:write";
 	public static final String COACH = "coach";
 
-	private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS");
+	private static final Set<String> SAFE_METHODS = Set.of("GET", "HEAD");
 
 	/** Prefixes that need no scope beyond being authenticated (or are public). */
 	static final List<String> UNSCOPED_PREFIXES = List.of("/v1/me", "/v1/auth", "/v1/admin", "/v1/public");
@@ -44,10 +47,17 @@ public final class RestScopePolicy {
 	/** Prefixes whose every method needs {@code coach}. */
 	static final List<String> COACH_PREFIXES = List.of("/v1/shares", "/v1/coach");
 
-	/** POSTs that only compute and return (each handler checks read access only). {@code *} is one
-	 * path segment. */
-	static final List<String> READ_ONLY_POSTS = List.of("/v1/activities/*/splits", "/v1/races/*/splits",
-			"/v1/activities/*/streams/repair-proposal");
+	/** Non-GET operations that read scope satisfies (each handler checks read access only).
+	 * {@code *} is one path segment. */
+	static final List<Operation> READ_SCOPED_OPERATIONS = List.of(
+			new Operation("POST", "/v1/activities/*/splits"),
+			new Operation("POST", "/v1/races/*/splits"),
+			new Operation("POST", "/v1/activities/*/streams/repair-proposal"),
+			new Operation("POST", "/v1/activities/*/comments"),
+			new Operation("DELETE", "/v1/activities/*/comments/*"));
+
+	record Operation(String method, String pattern) {
+	}
 
 	/** Write scope by prefix, most specific first; unlisted /v1/ paths fall to activities:write. */
 	static final List<Group> WRITE_GROUPS = List.of(
@@ -78,15 +88,16 @@ public final class RestScopePolicy {
 
 	/** What this request needs, or empty when it needs no scope. */
 	public static Optional<Requirement> requirement(String method, String path) {
-		if (!path.startsWith("/v1/") || matchesAny(path, UNSCOPED_PREFIXES)) {
+		String verb = method.toUpperCase();
+		if (verb.equals("OPTIONS") || !path.startsWith("/v1/") || matchesAny(path, UNSCOPED_PREFIXES)) {
 			return Optional.empty();
 		}
 		if (matchesAny(path, COACH_PREFIXES)) {
 			return Optional.of(new Requirement(List.of(COACH)));
 		}
 		String groupWrite = groupWriteScope(path);
-		boolean read = SAFE_METHODS.contains(method.toUpperCase())
-				|| ("POST".equalsIgnoreCase(method) && READ_ONLY_POSTS.stream().anyMatch(p -> segmentsMatch(path, p)));
+		boolean read = SAFE_METHODS.contains(verb) || READ_SCOPED_OPERATIONS.stream()
+				.anyMatch(op -> op.method().equals(verb) && segmentsMatch(path, op.pattern()));
 		return Optional.of(new Requirement(read ? List.of(ACTIVITIES_READ, groupWrite) : List.of(groupWrite)));
 	}
 

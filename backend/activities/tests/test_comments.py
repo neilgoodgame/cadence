@@ -36,27 +36,29 @@ class ActivityCommentViewTests(TestCase):
 
     def test_coach_comment_is_labeled_with_coach_role(self):
         activity = _make_activity(self.athlete)
-        client = _delegated_client(self.coach, self.athlete, scopes=["activities:write"])
+        client = _delegated_client(self.coach, self.athlete, scopes=["activities:read"])
         response = client.post(f"/v1/activities/{activity.id}/comments", {"text": "Good pacing"}, format="json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["author_role"], "coach")
         self.assertEqual(response.json()["author_id"], self.coach.id)
 
     def test_viewer_comment_is_labeled_with_viewer_role(self):
-        # Issue #619: commenting is a write, so the viewer comments with their own sign-in (as the web
-        # app does), not a delegated token - a viewer's delegated token is read-only by construction.
-        activity = _make_activity(self.athlete)
-        response = _bearer_client(self.viewer).post(
-            f"/v1/activities/{activity.id}/comments", {"text": "Nice work"}, format="json"
-        )
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["author_role"], "viewer")
-
-    def test_a_read_only_delegated_token_cannot_comment(self):
         activity = _make_activity(self.athlete)
         client = _delegated_client(self.viewer, self.athlete, scopes=["activities:read"])
         response = client.post(f"/v1/activities/{activity.id}/comments", {"text": "Nice work"}, format="json")
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["author_role"], "viewer")
+
+    def test_a_read_only_token_can_comment_but_not_edit_the_activity(self):
+        # Issue #619: comments are read-gated (openapi.yaml), so a viewer's read-only delegated
+        # token may post and delete its own comment, but not change the activity itself.
+        activity = _make_activity(self.athlete)
+        client = _delegated_client(self.viewer, self.athlete, scopes=["activities:read"])
+        comment = client.post(f"/v1/activities/{activity.id}/comments", {"text": "Nice work"}, format="json")
+        self.assertEqual(comment.status_code, 201)
+        deleted = client.delete(f"/v1/activities/{activity.id}/comments/{comment.json()['id']}")
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual(client.patch(f"/v1/activities/{activity.id}", {"name": "x"}, format="json").status_code, 403)
 
     def test_comments_are_ordered_oldest_first(self):
         activity = _make_activity(self.athlete)
@@ -99,7 +101,7 @@ class ActivityCommentViewTests(TestCase):
 
     def test_reply_is_attached_to_its_parent(self):
         activity = _make_activity(self.athlete)
-        client = _delegated_client(self.coach, self.athlete, scopes=["activities:write"])
+        client = _delegated_client(self.coach, self.athlete, scopes=["activities:read"])
         root = client.post(f"/v1/activities/{activity.id}/comments", {"text": "Nice work"}, format="json").json()
 
         reply = _bearer_client(self.athlete).post(

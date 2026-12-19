@@ -41,6 +41,8 @@ public class AccessTokenService {
 		return repository.findByUserIdOrderByCreatedDesc(userId);
 	}
 
+	/** {@code callerScopes} empty means a trusted internal caller (no subset check); the HTTP
+	 * controller enforces the subset check itself, for every caller. */
 	@Transactional
 	public CreatedToken create(User user, CreateAccessTokenRequest request, Set<String> callerScopes) {
 		if (!callerScopes.isEmpty() && !callerScopes.containsAll(request.scopes())) {
