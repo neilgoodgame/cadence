@@ -172,7 +172,7 @@ class AccessTokenListCreateView(APIView):
 
         caller_scopes = get_request_scopes(request)
         requested_scopes = set(data["scopes"])
-        if caller_scopes and not requested_scopes.issubset(caller_scopes):
+        if not requested_scopes.issubset(caller_scopes):
             raise ValidationError(
                 {
                     "error": {

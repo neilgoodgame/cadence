@@ -100,7 +100,7 @@ export function TrainingContextSwitcher() {
               My training
             </div>
             {coaching.map((c) => (
-              <div key={c.user_id} onClick={() => runSwitch(() => switchToAthlete(c.user_id))} style={rowStyle(activeAthleteId === c.user_id)}>
+              <div key={c.user_id} onClick={() => runSwitch(() => switchToAthlete(c.user_id, c.role))} style={rowStyle(activeAthleteId === c.user_id)}>
                 {c.name}
               </div>
             ))}

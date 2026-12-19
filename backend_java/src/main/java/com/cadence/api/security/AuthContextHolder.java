@@ -20,6 +20,11 @@ public final class AuthContextHolder {
 		return context;
 	}
 
+	/** The bound context, or empty on a request no bearer credential authenticated (public routes). */
+	public static java.util.Optional<AuthContext> current() {
+		return java.util.Optional.ofNullable(CURRENT.get());
+	}
+
 	public static void clear() {
 		CURRENT.remove();
 	}

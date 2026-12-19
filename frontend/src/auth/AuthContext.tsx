@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import * as authApi from "../api/auth";
 import * as athletesApi from "../api/athletes";
 import { setAccessToken, setRefreshHandler } from "../api/client";
-import type { Athlete } from "../api/types";
+import type { Athlete, ShareRole } from "../api/types";
 
 const REFRESH_TOKEN_KEY = "cadence.refresh_token";
 
@@ -37,7 +37,7 @@ interface AuthContextValue {
   setUser: (athlete: Athlete) => void;
   /** Switches to viewing as a coached athlete - mints a delegated JWT (athlete_id set,
    * sub unchanged) so every athlete-scoped screen transparently acts on their data. */
-  switchToAthlete: (athleteId: string) => Promise<void>;
+  switchToAthlete: (athleteId: string, role: ShareRole) => Promise<void>;
   /** Switches back to the signed-in principal's own data. */
   switchToSelf: () => Promise<void>;
 }
@@ -158,9 +158,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Fetches the delegated token and the target's profile before swapping anything, so a
   // failure (e.g. the relationship was revoked) leaves the current context untouched.
-  const switchToAthlete = useCallback(async (athleteId: string) => {
+  const switchToAthlete = useCallback(async (athleteId: string, role: ShareRole) => {
     const [delegated, profile] = await Promise.all([
-      authApi.createDelegatedJwt(athleteId),
+      authApi.createDelegatedJwt(athleteId, role),
       athletesApi.getAthlete(athleteId),
     ]);
     setAccessToken(delegated.token);

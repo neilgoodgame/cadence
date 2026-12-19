@@ -51,7 +51,7 @@ class AthleteControllerUpdateIntegrationTest extends IntegrationTest {
 
 	private String tokenFor(User athlete) {
 		AccessTokenService.CreatedToken token = accessTokenService.create(
-				athlete, new CreateAccessTokenRequest("Test token", List.of("athletes:write"), null, null), Set.of());
+				athlete, new CreateAccessTokenRequest("Test token", List.of("activities:write"), null, null), Set.of());
 		return token.secret();
 	}
 

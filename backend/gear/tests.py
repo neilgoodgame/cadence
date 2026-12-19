@@ -149,7 +149,7 @@ class BikeViewTests(TestCase):
             status=UserRelationship.STATUS_ACTIVE,
         )
         bike = Bike.objects.create(athlete=self.athlete, name="Tarmac")
-        client = _delegated_client(self.outsider, self.athlete, scopes=["coach"])
+        client = _delegated_client(self.outsider, self.athlete, scopes=["gear:write"])
 
         response = client.patch(f"/v1/gear/bikes/{bike.id}", {"name": "Renamed"}, format="json")
         self.assertEqual(response.status_code, 200)
@@ -162,7 +162,7 @@ class BikeViewTests(TestCase):
             role=UserRelationship.ROLE_COACH,
             status=UserRelationship.STATUS_ACTIVE,
         )
-        client = _delegated_client(self.outsider, self.athlete, scopes=["coach"])
+        client = _delegated_client(self.outsider, self.athlete, scopes=["gear:write"])
         response = client.post("/v1/gear/bikes", {"name": "Coach added bike"}, format="json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["athlete_id"], self.athlete.id)
@@ -462,7 +462,7 @@ class ShoeViewTests(TestCase):
         shoe = Shoe.objects.create(
             athlete=self.athlete, shoe_model_version=self.version, colourway="Black", name="Trainers"
         )
-        client = _delegated_client(self.outsider, self.athlete, scopes=["coach"])
+        client = _delegated_client(self.outsider, self.athlete, scopes=["gear:write"])
         response = client.patch(f"/v1/gear/shoes/{shoe.id}", {"km": 5}, format="json")
         self.assertEqual(response.status_code, 200)
 

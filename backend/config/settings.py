@@ -151,7 +151,11 @@ REST_FRAMEWORK = {
         "core.authentication.JWTAuthentication",
         "core.authentication.PersonalAccessTokenAuthentication",
     ],
-    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    # Issue #619: HasRequiredScope enforces token scopes on every REST view (core.scope_policy).
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticated",
+        "core.scope_permission.HasRequiredScope",
+    ],
     "DEFAULT_PAGINATION_CLASS": "core.pagination.CadenceCursorPagination",
     "PAGE_SIZE": 50,
     "EXCEPTION_HANDLER": "core.exceptions.cadence_exception_handler",
