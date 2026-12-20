@@ -96,3 +96,23 @@ There were 584,010 validated responses over 3,600.745 seconds of active requests
 The peak of 794.4 MiB was reached by minute 20. File-backed memory fell from about 115 to 29 MiB. Anonymous memory grew from about 667 MiB at minute 20 to 672 MiB near the end. Sampled heap peaked at 143.75 MiB, with 155 MiB committed after warmup. Direct buffers held at 10 KiB. Metaspace committed settled at 110 MiB and GC native memory at 64 MiB. After 120 seconds idle the heap fell from 132 to 71 MiB, live threads fell to 23 and the container still used 710 MiB.
 
 This supports a capacity constraint at 600 MiB for this local workload. It does not exclude slow native growth. A 768 MiB limit would be below the observed peak but could reclaim some cache. Compare the actual deployment CPU allocation and representative mixed traffic before changing infrastructure.
+
+## Local staging profile, 20 December 2026
+
+A read-only AWS check confirmed the staging t4g.small host, 1400 MiB API limit with swap disabled, no separate CPU quota and a db.t4g.micro PostgreSQL 16.14 database with gp3 storage. The EC2 credit mode was unlimited. All test traffic below was local. See README for the staging commands and emulation limits.
+
+The runner verified two CPU equivalents per service, 1400 MiB API memory, 1024 MiB database memory and zero swap. The JVM saw two processors and an 840 MiB heap ceiling. The API image matched the previous selective JDBC run. The local database used a disposable disk volume.
+
+Three clients and 20 repetitions each completed all seven smoke cases. P95 was 71 ms for one activity, 125 ms for 50, 157 ms for 200, 182 ms for workouts, 1680 ms for historical overlaps, 5 ms for anchored overlaps and 46 ms for power. PostgreSQL was throttled in 254 quota periods during the history case.
+
+| Three-client power stream, 60 minutes | Prior local test | Local staging profile |
+|---|---:|---:|
+| Successful requests | 584,010 | 663,127 |
+| Requests/s | 162.19 | 184.16 |
+| Median minute p95 ms | 22.06 | 18.33 |
+| Peak API container MiB | 794.4 | 544.2 |
+| Sampled peak heap MiB | 143.75 | 193 |
+| Peak sampled JVM threads | 43 | 27 |
+| GC seconds | 49.95 | 36.41 |
+
+The worst staging-profile minute p95 was 23.43 ms. CPU throttling occurred in 569 of 36,224 API quota periods and 8 of 36,184 database periods during the soak. After two idle minutes heap fell from 191 to 72 MiB while the API container stayed near 543 MiB. CPU visibility, heap sizing, PostgreSQL version and storage all changed. These results cannot isolate a single cause or establish a safe lower production limit.

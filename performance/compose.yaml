@@ -9,8 +9,6 @@ services:
       test: ["CMD", "pg_isready", "-U", "postgres", "-d", "bench"]
       interval: 2s
       retries: 30
-    tmpfs:
-      - /var/lib/postgresql/data:size=1g
   api:
     build: ../backend_java
     image: cadence-718-local

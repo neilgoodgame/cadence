@@ -11,14 +11,36 @@ python3 run.py --reuse-image --case activities_50 --case activities_200
 
 The default builds the local Java checkout. Omit `--reuse-image` after source changes. The build SHA describes HEAD, so record uncommitted backend edits separately. Run only one benchmark at a time. Keep the load generator and Docker resource allocation consistent across comparisons.
 
-## Isolation and cleanup
+## Resource profiles
 
-Every invocation creates a random Compose project. The database is on tmpfs with trust authentication inside its Docker network and no published database port. API and unauthenticated JMX ports bind to host loopback only (18018 and 19018). Use a trusted local Docker engine. Never expose these ports or attach other services to the network. The script has no remote target or external account option. It registers two synthetic athletes and keeps bearer tokens in memory. It does not read the local Cadence database, .env credentials or any exports.
+All profiles run on your local Docker engine. No AWS authentication or cloud calls are needed. Use the same image for comparisons.
 
-The runner tears down only its own project on completion or error. After a forced kill, use the exact disposable project name printed on stderr, from this directory.
+| --resources | API MiB | API CPUs | PostgreSQL | DB limits |
+|---|---:|---:|---|---|
+| local (default) | 600 or --memory-mb | Docker default | 16 on tmpfs | Docker default |
+| aws-staging | 1400 | 2 | 16.14 on a disposable Docker volume | 2 CPUs, 1024 MiB |
+| aws-legacy | 600 | 2 | same as staging | same as staging |
+| aws-optimised | 1024 | 2 | same as staging | same as staging |
 
 ```sh
-BENCH_KEY=unused docker compose -f compose.yaml -p REPLACE_WITH_PRINTED_PROJECT down -v
+python3 run.py --resources aws-staging --clients 3 --warmup 3 --repeat 20
+python3 run.py --resources aws-staging --reuse-image --case power_6h --clients 3 --warmup 3 --soak-minutes 60 --profile > /tmp/staging.jsonl 2>/tmp/staging.log
+```
+
+The staging profile follows the observed 1400 MiB no-swap container on a two-vCPU t4g.small. The host shares both CPUs with other processes. Compose caps CPU time at two CPUs per service, without pinning cores. ActiveProcessorCount sets JVM sizing separately. Leave --heap-mb unset to use the image's 60% maximum heap policy. Use --heap-mb 360 to isolate other changes from heap sizing. The other two profiles are comparison points, not measured deployments.
+
+For AWS profiles the runner checks both services' cgroup v2 limits and the JVM processor count before timing. The second JSON line includes these readings and the effective heap ceiling. Per-case cgroup_cpu counters are differences across a window including observer overhead. Compare nr_throttled with nr_periods to see how often a group hit its CPU quota. Do not interpret throttled_usec as request latency.
+
+The profiles cannot reproduce burst credits, Graviton throughput, RDS service overhead, gp3 latency or network delays. Allocate enough resources to the Docker VM for both services. The load generator runs on the host.
+
+## Isolation and cleanup
+
+Every invocation creates a random Compose project. The database uses trust authentication inside its Docker network and no published database port. API and unauthenticated JMX ports bind to host loopback only (18018 and 19018). Use a trusted local Docker engine. Never expose these ports or attach other services to the network. The script has no remote target or external account option. It registers two synthetic athletes and keeps bearer tokens in memory. It does not read the local Cadence database, .env credentials or any exports.
+
+The runner tears down only its own project on completion or error. After a forced kill, use the exact disposable project name printed on stderr, from this directory. For AWS profiles substitute compose.aws.yaml for compose.local.yaml.
+
+```sh
+BENCH_KEY=unused docker compose -f compose.yaml -f compose.local.yaml -p REPLACE_WITH_PRINTED_PROJECT down -v
 ```
 
 ## Interpreting results

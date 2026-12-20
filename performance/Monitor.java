@@ -37,7 +37,8 @@ class Monitor {
                         memory.getNonHeapMemoryUsage().getUsed(), gc, direct.getMemoryUsed(),
                         os.getAvailableProcessors(), threads.getThreadCount());
                 }
-                System.out.printf("{\"heap_bytes\":%d,\"threads\":%d,\"gc_ms\":%d,\"cpu_ns\":%d}%n",
+                System.out.printf("{\"cpus\":%d,\"max_heap_bytes\":%d,\"heap_bytes\":%d,\"threads\":%d,\"gc_ms\":%d,\"cpu_ns\":%d}%n",
+                    os.getAvailableProcessors(), memory.getHeapMemoryUsage().getMax(),
                     memory.getHeapMemoryUsage().getUsed(), threads.getThreadCount(), gc, os.getProcessCpuTime());
             }
         }

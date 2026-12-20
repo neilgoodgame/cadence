@@ -130,10 +130,59 @@ def container_memory(compose):
     return {"container_bytes": int(current), "container_peak_bytes": int(peak)}
 
 
+AWS_LIMITS = {"aws-staging": 1400, "aws-legacy": 600, "aws-optimised": 1024}
+
+
+def resources(compose, service):
+    data = subprocess.check_output(
+        [
+            *compose,
+            "exec",
+            "-T",
+            service,
+            "cat",
+            "/sys/fs/cgroup/cpu.max",
+            "/sys/fs/cgroup/memory.max",
+            "/sys/fs/cgroup/memory.swap.max",
+            "/sys/fs/cgroup/cpu.stat",
+        ],
+        text=True,
+        timeout=10,
+    ).splitlines()
+    quota, period = data[0].split()
+    counters = dict(line.split() for line in data[3:])
+    return {
+        "cpus": None if quota == "max" else int(quota) / int(period),
+        "memory_bytes": int(data[1]),
+        "swap_bytes": int(data[2]),
+        **{
+            key: int(counters[key])
+            for key in ("usage_usec", "nr_periods", "nr_throttled", "throttled_usec")
+        },
+    }
+
+
+def verify_limits(compose, args, jvm):
+    limits = {}
+    for service, mb in (("api", args.memory_mb), ("db", 1024)):
+        r = resources(compose, service)
+        if r["cpus"] != 2 or r["memory_bytes"] != mb * 1024**2 or r["swap_bytes"] != 0:
+            raise RuntimeError(f"Unexpected {service} cgroup limits: {r}")
+        limits[service] = r
+    if jvm["cpus"] != 2:
+        raise RuntimeError("Expected two JVM-visible processors")
+    print(json.dumps({"limits": limits, "jvm": jvm}), flush=True)
+
+
 def measure(compose, monitor, token, case, args, duration=None):
     path, expected = CASES[case]
     if duration is None:
         worker(token, path, expected, args.warmup)
+    initial = (
+        {s: resources(compose, s) for s in ("api", "db")}
+        if args.resources in AWS_LIMITS
+        else {}
+    )
     before = json.loads(sql(compose, SNAPSHOT))
     jvm = [sample(monitor, args.profile)]
     with ThreadPoolExecutor(args.clients) as pool:
@@ -154,9 +203,17 @@ def measure(compose, monitor, token, case, args, duration=None):
         times = sorted(t for samples, _ in results for t in samples)
         elapsed = max(end for _, end in results) - start
     after = json.loads(sql(compose, SNAPSHOT))
+    cpu = {}
+    for service, old in initial.items():
+        new = resources(compose, service)
+        cpu[service] = {
+            key: new[key] - old[key]
+            for key in ("usage_usec", "nr_periods", "nr_throttled", "throttled_usec")
+        }
     n = len(times)
     return {
         "case": case,
+        "cgroup_cpu": cpu,
         "elapsed_s": round(elapsed, 3),
         "heap_low_bytes": min(s["heap_bytes"] for s in jvm),
         "p99_ms": round(times[math.ceil(n * 0.99) - 1], 2),
@@ -211,10 +268,16 @@ def main():
     parser.add_argument("--profile", action="store_true")
     parser.add_argument("--heap-mb", type=int)
     parser.add_argument("--jfr", action="store_true")
-    parser.add_argument("--memory-mb", type=int, default=600)
+    parser.add_argument("--memory-mb", type=int)
+    parser.add_argument("--resources", choices=["local", *AWS_LIMITS], default="local")
     parser.add_argument("--arenas", type=int, default=0)
     parser.add_argument("--soak-minutes", type=int, default=0)
     args = parser.parse_args()
+    aws = args.resources in AWS_LIMITS
+    if aws and args.memory_mb is not None:
+        parser.error("--memory-mb is only available with --resources local")
+    if args.memory_mb is None:
+        args.memory_mb = AWS_LIMITS.get(args.resources, 600)
     if args.soak_minutes and (
         not 1 <= args.soak_minutes <= 300 or len(args.case or []) != 1
     ):
@@ -228,6 +291,8 @@ def main():
     os.environ["BENCH_MEMORY_MB"] = str(args.memory_mb)
     os.environ["BENCH_ARENAS"] = str(args.arenas)
     os.environ["BENCH_JAVA_OPTIONS"] = f"-Xmx{args.heap_mb}m" if args.heap_mb else ""
+    if aws:
+        os.environ["BENCH_JAVA_OPTIONS"] += " -XX:ActiveProcessorCount=2"
     if args.jfr:
         os.environ["BENCH_JAVA_OPTIONS"] += (
             " -XX:StartFlightRecording=settings=profile,disk=true,maxsize=64m,filename=/tmp/api.jfr,dumponexit=true"
@@ -241,6 +306,8 @@ def main():
         "compose",
         "-f",
         "compose.yaml",
+        "-f",
+        "compose.aws.yaml" if aws else "compose.local.yaml",
         "-p",
         "bench718" + secrets.token_hex(5),
     ]
@@ -325,7 +392,9 @@ def main():
             stdout=subprocess.PIPE,
             text=True,
         ) as monitor:
-            sample(monitor)
+            jvm = sample(monitor)
+            if aws:
+                verify_limits(compose, args, jvm)
             for case in args.case or CASES:
                 print("Measuring", case, file=sys.stderr)
                 if args.soak_minutes:
