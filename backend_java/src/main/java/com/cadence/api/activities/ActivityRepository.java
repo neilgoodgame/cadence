@@ -248,12 +248,31 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	// deleteAllActivities' gear-mileage backout - aggregated per bike/shoe in
 	// GearMileageService's caller rather than here, so the sum exactly matches the sum of the
 	// individually-rounded deltas applyBikeChange/applyShoeChange already applied one activity
-	// at a time.
-	@Query("select a.bike.id, a.distanceKm from Activity a where a.athlete.id = :athleteId and a.bike is not null")
-	List<Object[]> findBikeIdAndDistanceKmByAthleteId(@Param("athleteId") String athleteId);
+	// at a time. Issue #689: bikes now also carry hours/rides, so the bike query returns the
+	// gear time per activity (moving time, or elapsed seconds when it has none - the
+	// Activity.gearTimeSeconds rule) and the caller rounds and counts per activity.
+	// PR #707 review (finding 1): duplicate-marked activities are excluded - marking already
+	// backed their contribution out, so including them here subtracted them a second time.
+	@Query("select a.bike.id, a.distanceKm, case when a.movingTime > 0 then a.movingTime else coalesce(a.elapsedSeconds, 0) end "
+			+ "from Activity a where a.athlete.id = :athleteId and a.bike is not null and a.primaryActivity is null")
+	List<Object[]> findBikeGearTotalsByAthleteId(@Param("athleteId") String athleteId);
 
-	@Query("select a.shoe.id, a.distanceKm from Activity a where a.athlete.id = :athleteId and a.shoe is not null")
+	@Query("select a.shoe.id, a.distanceKm from Activity a where a.athlete.id = :athleteId and a.shoe is not null "
+			+ "and a.primaryActivity is null")
 	List<Object[]> findShoeIdAndDistanceKmByAthleteId(@Param("athleteId") String athleteId);
+
+	// Import's counterpart to the two queries above (PR #707 review, finding 3): scoped to the
+	// activities one import run created, read after its deferred-link pass so a freshly marked
+	// duplicate is already excluded (it contributes nothing to gear totals). Same per-activity
+	// gear-time rule, minus the distance - the export carries a bike's lifetime km already, so
+	// import re-adds only hours/rides, in the caller.
+	// Native, with the ids bound as ONE Postgres array (= any), not JPQL "in :ids": Hibernate
+	// expands a collection parameter into one bind per element, and the wire protocol counts a
+	// statement's binds in 16 bits, so a large enough import would fail outright.
+	@Query(value = "select bike_id, case when moving_time > 0 then moving_time else coalesce(elapsed_seconds, 0) end "
+			+ "from activity where id = any(cast(:ids as varchar[])) and bike_id is not null "
+			+ "and primary_activity_id is null", nativeQuery = true)
+	List<Object[]> findBikeGearTotalsByIds(@Param("ids") String[] ids);
 
 	// Issue #503 (phase 2): RunningPowerSourceRecomputeService's candidate pool - every run whose
 	// resolved power source no longer matches the athlete's *current* preference. powerSource is

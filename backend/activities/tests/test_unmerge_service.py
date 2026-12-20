@@ -7,6 +7,7 @@ from django.test import TestCase
 
 from accounts.models import User
 from core.exceptions import UnprocessableEntityError
+from gear.models import Bike
 from uploads.fixtures_helpers import build_tcx
 from uploads.tests.helpers import _bearer_client as _upload_bearer_client
 
@@ -203,3 +204,47 @@ class UnmergeServiceTests(TestCase):
 
         with self.assertRaises(UnprocessableEntityError):
             undo_merge(target.id, merge_id=older["merge_id"])
+
+    def test_merge_moves_gear_totals_and_undo_moves_them_back(self):
+        """PR #707 review (finding 4): merging bike_id moves the target ride's gear link, so it
+        must also move the ride's hours/rides - the merged-in bike may not accumulate a ride
+        that no longer links to it (a later delete would then subtract it twice), and undo has
+        to hand the totals back to the restored bike. Mirrors backend_java's
+        ActivityUnmergeServiceIntegrationTest.mergeMovesGearTotalsOntoTheCopiedBikeAndUndoMovesThemBack."""
+        target = self._uploaded_target(power=100, duration_s=1800)
+        source = self._source_with_records(power=250)
+        bike_a = Bike.objects.create(athlete=self.athlete, name="Undo gear A")
+        bike_b = Bike.objects.create(athlete=self.athlete, name="Undo gear B")
+        client = _upload_bearer_client(self.athlete)
+        response = client.patch(f"/v1/activities/{target.id}", {"bike_id": bike_a.id}, format="json")
+        self.assertEqual(response.status_code, 200)
+        response = client.patch(f"/v1/activities/{source.id}", {"bike_id": bike_b.id}, format="json")
+        self.assertEqual(response.status_code, 200)
+        bike_a.refresh_from_db()
+        bike_b.refresh_from_db()
+        self.assertEqual(bike_a.rides, 1)  # each bike carries exactly its own ride
+        self.assertEqual(bike_b.rides, 1)
+        hours_a = bike_a.hours
+        hours_b = bike_b.hours
+        self.assertGreater(hours_a, 0.0)  # else the hours assertions below would be vacuous
+        self.assertGreater(hours_b, 0.0)
+
+        run_merge(target.id, source.id, ["bike_id"], "overwrite", offset_seconds=0)
+
+        bike_a.refresh_from_db()
+        bike_b.refresh_from_db()
+        self.assertEqual(bike_a.rides, 0)  # the copy moved the target ride onto bike_b
+        self.assertAlmostEqual(bike_a.hours, 0.0)
+        self.assertEqual(bike_b.rides, 2)
+        self.assertAlmostEqual(bike_b.hours, hours_a + hours_b, places=6)
+
+        undo_merge(target.id)
+
+        target.refresh_from_db()
+        self.assertEqual(target.bike_id, bike_a.id)  # the merge snapshot restored it
+        bike_a.refresh_from_db()
+        bike_b.refresh_from_db()
+        self.assertEqual(bike_a.rides, 1)  # ...and undo moved the totals with it
+        self.assertAlmostEqual(bike_a.hours, hours_a)
+        self.assertEqual(bike_b.rides, 1)
+        self.assertAlmostEqual(bike_b.hours, hours_b)

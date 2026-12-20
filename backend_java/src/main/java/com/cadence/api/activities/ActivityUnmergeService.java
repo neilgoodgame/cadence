@@ -4,6 +4,7 @@ import com.cadence.api.common.config.CadenceProperties;
 import com.cadence.api.common.error.NotFoundException;
 import com.cadence.api.common.error.UnprocessableEntityException;
 import com.cadence.api.gear.BikeRepository;
+import com.cadence.api.gear.GearMileageService;
 import com.cadence.api.gear.ShoeRepository;
 import com.cadence.api.uploads.Upload;
 import com.cadence.api.uploads.UploadRepository;
@@ -21,6 +22,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -55,6 +57,7 @@ public class ActivityUnmergeService {
 	private final ActivityPostProcessingService postProcessingService;
 	private final ActivitySourceService sourceService;
 	private final CadenceProperties properties;
+	private final GearMileageService gearMileageService;
 
 	@PersistenceContext
 	private EntityManager entityManager;
@@ -63,7 +66,7 @@ public class ActivityUnmergeService {
 			MergeRepository mergeRepository, UploadRepository uploadRepository, BikeRepository bikeRepository,
 			ShoeRepository shoeRepository, ActivityService activityService,
 			ActivityPostProcessingService postProcessingService, ActivitySourceService sourceService,
-			CadenceProperties properties) {
+			CadenceProperties properties, GearMileageService gearMileageService) {
 		this.activityRepository = activityRepository;
 		this.recordRepository = recordRepository;
 		this.mergeRepository = mergeRepository;
@@ -74,6 +77,7 @@ public class ActivityUnmergeService {
 		this.postProcessingService = postProcessingService;
 		this.sourceService = sourceService;
 		this.properties = properties;
+		this.gearMileageService = gearMileageService;
 	}
 
 	/** {@code mergeId} picks a specific active merge directly - needed once an activity can carry
@@ -215,6 +219,12 @@ public class ActivityUnmergeService {
 		}
 
 		if (!activityFields.isEmpty()) {
+			// PR #707 review (finding 4): the merge moved the target ride's gear totals when it
+			// rewrote a gear link, so undo has to move them back - otherwise the restored bike
+			// never gains its own ride's totals and the merged-in bike keeps a ride that no
+			// longer links to it.
+			String oldBikeId = target.getBike() == null ? null : target.getBike().getId();
+			String oldShoeId = target.getShoe() == null ? null : target.getShoe().getId();
 			Map<String, Object> previous = merge.getPreviousActivityValues();
 			for (String field : activityFields) {
 				Object value = previous.get(field);
@@ -227,6 +237,17 @@ public class ActivityUnmergeService {
 				ActivityMergeApplyService.setActivityFieldValue(target, field, value);
 			}
 			activityRepository.save(target);
+			if (target.getPrimaryActivity() == null) {
+				String newBikeId = target.getBike() == null ? null : target.getBike().getId();
+				String newShoeId = target.getShoe() == null ? null : target.getShoe().getId();
+				if (!Objects.equals(oldBikeId, newBikeId)) {
+					gearMileageService.applyBikeChange(oldBikeId, newBikeId, target.getDistanceKm(),
+							target.gearTimeSeconds());
+				}
+				if (!Objects.equals(oldShoeId, newShoeId)) {
+					gearMileageService.applyShoeChange(oldShoeId, newShoeId, target.getDistanceKm());
+				}
+			}
 		}
 
 		Activity source = null;

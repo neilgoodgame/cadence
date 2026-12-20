@@ -385,6 +385,13 @@ public class Activity extends PrefixedIdEntity {
 		this.elapsedSeconds = elapsedSeconds;
 	}
 
+	/** The activity's time as far as gear totals are concerned (issue #689): moving time,
+	 * falling back to elapsed seconds when the file carried no moving time. Never negative. */
+	public int gearTimeSeconds() {
+		int seconds = movingTime > 0 ? movingTime : (elapsedSeconds == null ? 0 : elapsedSeconds);
+		return Math.max(seconds, 0);
+	}
+
 	public double getDistanceKm() {
 		return distanceKm;
 	}

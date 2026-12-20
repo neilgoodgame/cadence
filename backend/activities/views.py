@@ -18,7 +18,14 @@ from core.exceptions import ConflictError, UnprocessableEntityError
 from core.pagination import CadenceCursorPagination
 from core.permissions import user_may_read, user_may_write
 from courses.views import preview_settings
-from gear.mileage import apply_bike_change, apply_duplicate_change, apply_shoe_change
+from gear.mileage import (
+    apply_bike_change,
+    apply_duplicate_change,
+    apply_shoe_change,
+    gear_time_seconds,
+    remove_bike_totals,
+    round_hours,
+)
 from gear.models import Bike, Shoe
 from uploads.processing import (
     backfill_extended_stats,
@@ -374,19 +381,27 @@ class ActivityListView(APIView):
 
         # Aggregated per-gear (not a single rounded sum) so this exactly cancels out the
         # incremental deltas apply_bike_change/apply_shoe_change already applied one activity
-        # at a time.
-        bike_totals: dict[str, int] = defaultdict(int)
+        # at a time. Issue #689: bikes also carry hours/ride deltas, built with the same
+        # per-activity rounding rule for the same reason.
+        bike_totals: dict[str, list] = defaultdict(lambda: [0, 0.0, 0])  # [km, hours, rides]
         shoe_totals: dict[str, int] = defaultdict(int)
-        for bike_id, distance_km in Activity.objects.filter(athlete_id=athlete_id, bike_id__isnull=False).values_list(
-            "bike_id", "distance_km"
-        ):
-            bike_totals[bike_id] += round(distance_km)
-        for shoe_id, distance_km in Activity.objects.filter(athlete_id=athlete_id, shoe_id__isnull=False).values_list(
-            "shoe_id", "distance_km"
-        ):
+        # PR #707 review (finding 1): duplicate-marked activities are excluded - marking
+        # already backed their contribution out of the gear totals (apply_duplicate_change),
+        # so including them here subtracted them a second time.
+        for bike_id, distance_km, moving_time, elapsed_seconds in Activity.objects.filter(
+            athlete_id=athlete_id, bike_id__isnull=False, primary_activity__isnull=True
+        ).values_list("bike_id", "distance_km", "moving_time", "elapsed_seconds"):
+            totals = bike_totals[bike_id]
+            totals[0] += round(distance_km)
+            time_seconds = gear_time_seconds(moving_time, elapsed_seconds)
+            totals[1] = round(totals[1] + round_hours(time_seconds), 2)
+            totals[2] += 1
+        for shoe_id, distance_km in Activity.objects.filter(
+            athlete_id=athlete_id, shoe_id__isnull=False, primary_activity__isnull=True
+        ).values_list("shoe_id", "distance_km"):
             shoe_totals[shoe_id] += round(distance_km)
-        for bike_id, total in bike_totals.items():
-            apply_bike_change(bike_id, None, total)
+        for bike_id, (total_km, total_hours, total_rides) in bike_totals.items():
+            remove_bike_totals(bike_id, total_km, total_hours, total_rides)
         for shoe_id, total in shoe_totals.items():
             apply_shoe_change(shoe_id, None, total)
 
@@ -476,6 +491,13 @@ class ActivityDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
+        # PR #707 review (finding 2): mirror of backend_java's ActivityService gate - a
+        # duplicate-marked activity contributes nothing to gear totals (marking already
+        # retracted it), so moving its gear links while it stays marked must not re-introduce
+        # or double-retract that contribution; un-marking later restores the totals onto
+        # whatever bike/shoe is linked then. Captured before any field below can change it.
+        was_duplicate = activity.primary_activity_id is not None
+
         update_fields = []
         if "name" in data:
             activity.name = data["name"]
@@ -561,10 +583,16 @@ class ActivityDetailView(APIView):
 
         if update_fields:
             activity.save(update_fields=update_fields)
-        if "bike_id" in data:
-            apply_bike_change(old_bike_id, new_bike_id, activity.distance_km)
-        if "shoe_id" in data:
-            apply_shoe_change(old_shoe_id, new_shoe_id, activity.distance_km)
+        if not was_duplicate:
+            if "bike_id" in data:
+                apply_bike_change(
+                    old_bike_id,
+                    new_bike_id,
+                    activity.distance_km,
+                    gear_time_seconds(activity.moving_time, activity.elapsed_seconds),
+                )
+            if "shoe_id" in data:
+                apply_shoe_change(old_shoe_id, new_shoe_id, activity.distance_km)
         if "primary_activity_id" in data:
             apply_duplicate_change(
                 activity,
@@ -580,8 +608,13 @@ class ActivityDetailView(APIView):
         sub, _ = get_effective_athlete_id(request)
         if not user_may_write(sub, activity.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
-        apply_bike_change(activity.bike_id, None, activity.distance_km)
-        apply_shoe_change(activity.shoe_id, None, activity.distance_km)
+        # PR #707 review (finding 1): while marked as a duplicate the activity contributes
+        # nothing to gear totals (marking retracted it), so deleting it must not subtract
+        # again - that was a double-retract, visible as negative rides/hours since #689.
+        if activity.primary_activity_id is None:
+            bike_time_seconds = gear_time_seconds(activity.moving_time, activity.elapsed_seconds)
+            apply_bike_change(activity.bike_id, None, activity.distance_km, bike_time_seconds)
+            apply_shoe_change(activity.shoe_id, None, activity.distance_km)
         activity.delete()
         return Response(status=204)
 

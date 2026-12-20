@@ -38,6 +38,7 @@ import base64
 import datetime
 import gzip
 import logging
+from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
@@ -59,6 +60,7 @@ from athletes.models import (
 )
 from athletes.zones import reference_for
 from courses.models import Course
+from gear.mileage import add_bike_totals, gear_time_seconds, round_hours
 from gear.models import Bike, Component, Shoe, ShoeModel, ShoeModelVersion
 from races.models import Race, RaceComment
 from scheduling.models import ScheduledWorkout
@@ -356,6 +358,7 @@ def _import_activities(
     shoes_by_old_id: dict[str, str],
     activity_id_map: dict[str, str],
     deferred_links: list[tuple[str, str, bool]],
+    new_activity_ids: list[str],
     counts: dict,
     progress: _Progress,
 ) -> None:
@@ -505,6 +508,7 @@ def _import_activities(
 
                 activity_id_map[ar["id"]] = activity.id
                 existing_by_key[key] = activity.id
+                new_activity_ids.append(activity.id)
                 if ar.get("parent_activity_id"):
                     deferred_links.append((activity.id, ar["parent_activity_id"], True))
                 if ar.get("primary_activity_id"):
@@ -525,6 +529,29 @@ def _resolve_deferred_links(deferred_links: list[tuple[str, str, bool]], activit
             Activity.objects.filter(pk=new_child_id).update(parent_activity_id=new_target_id)
         else:
             Activity.objects.filter(pk=new_child_id).update(primary_activity_id=new_target_id)
+
+
+def _add_imported_bike_totals(new_activity_ids: list[str]) -> None:
+    # PR #707 review (finding 3): imported activities get their bike link at row creation,
+    # bypassing the per-link deltas the PATCH/delete paths apply, so the same hours/ride
+    # totals are added here in one aggregated pass - after _resolve_deferred_links, so an
+    # activity the import marks as a duplicate (via a deferred primary link) is already
+    # excluded by the query, exactly like delete-all's backout excludes it: import and
+    # delete cancel to zero. Distance is deliberately not re-added - a bike's distance_km
+    # arrives from the export already lifetime-summed, unlike hours/rides. Mirrors
+    # backend_java's ImportReader.addImportedBikeGearTotals. `pk__any` binds the ids as one
+    # array (core/lookups.py), so an import of any size stays one parameter.
+    if not new_activity_ids:
+        return
+    bike_totals: dict[str, list] = defaultdict(lambda: [0.0, 0])  # [hours, rides]
+    for bike_id, moving_time, elapsed_seconds in Activity.objects.filter(
+        pk__any=new_activity_ids, bike_id__isnull=False, primary_activity__isnull=True
+    ).values_list("bike_id", "moving_time", "elapsed_seconds"):
+        totals = bike_totals[bike_id]
+        totals[0] = round(totals[0] + round_hours(gear_time_seconds(moving_time, elapsed_seconds)), 2)
+        totals[1] += 1
+    for bike_id, (total_hours, total_rides) in bike_totals.items():
+        add_bike_totals(bike_id, total_hours, total_rides)
 
 
 def _import_courses(
@@ -864,6 +891,7 @@ def read_import(
     course_id_map: dict[str, str] = {}
     race_id_map: dict[str, str] = {}
     deferred_links: list[tuple[str, str, bool]] = []
+    new_activity_ids: list[str] = []
     file_counts = _read_counts(stored_path) if on_total else None
 
     def start_section(step: str, total_key: str | None) -> "_Progress":
@@ -897,6 +925,7 @@ def read_import(
         shoes_by_old_id,
         activity_id_map,
         deferred_links,
+        new_activity_ids,
         counts,
         progress,
     )
@@ -915,6 +944,7 @@ def read_import(
     _import_scheduled_workouts(athlete_id, stored_path, workouts_by_old_id, activity_id_map, counts, progress)
     progress.flush()
     _resolve_deferred_links(deferred_links, activity_id_map)
+    _add_imported_bike_totals(new_activity_ids)
 
     progress = start_section("threshold_history", "threshold_history")
     _import_threshold_history(athlete_id, stored_path, activity_id_map, counts, progress)

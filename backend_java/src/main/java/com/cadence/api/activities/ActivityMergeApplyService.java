@@ -2,6 +2,7 @@ package com.cadence.api.activities;
 
 import com.cadence.api.activities.calc.DropoutDetector;
 import com.cadence.api.gear.Bike;
+import com.cadence.api.gear.GearMileageService;
 import com.cadence.api.gear.Shoe;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
@@ -12,6 +13,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -218,13 +220,15 @@ public class ActivityMergeApplyService {
 	private final ActivityRepository activityRepository;
 	private final RecordRepository recordRepository;
 	private final EntityManager entityManager;
+	private final GearMileageService gearMileageService;
 
 	public ActivityMergeApplyService(ActivityService activityService, ActivityRepository activityRepository,
-			RecordRepository recordRepository, EntityManager entityManager) {
+			RecordRepository recordRepository, EntityManager entityManager, GearMileageService gearMileageService) {
 		this.activityService = activityService;
 		this.activityRepository = activityRepository;
 		this.recordRepository = recordRepository;
 		this.entityManager = entityManager;
+		this.gearMileageService = gearMileageService;
 	}
 
 	private record ComputeResult(Map<String, FieldRewriteCounts> counts, Map<String, Map<Integer, Object>> newStreamValues,
@@ -420,10 +424,34 @@ public class ActivityMergeApplyService {
 		}
 
 		if (!result.newActivityValues().isEmpty()) {
+			// PR #707 review (finding 4): copying bike_id/shoe_id moves the target's gear
+			// link; without a delta the new bike/shoe never gains the ride's totals while a
+			// later delete still subtracts them from it (negative counters). Treat the copy
+			// as the link change it is - same rule and gating as updateActivity's branches
+			// (a target currently marked as a duplicate contributes nothing to totals).
+			String oldBikeId = target.getBike() == null ? null : target.getBike().getId();
+			String oldShoeId = target.getShoe() == null ? null : target.getShoe().getId();
+			double distanceKm = target.getDistanceKm();
+			int timeSeconds = target.gearTimeSeconds();
+			boolean targetVisible = target.getPrimaryActivity() == null;
 			for (Map.Entry<String, Object> entry : result.newActivityValues().entrySet()) {
 				ACTIVITY_FIELDS.get(entry.getKey()).setter().accept(target, entry.getValue());
 			}
 			activityRepository.save(target);
+			if (targetVisible) {
+				if (result.newActivityValues().containsKey("bike_id")) {
+					String newBikeId = target.getBike() == null ? null : target.getBike().getId();
+					if (!Objects.equals(oldBikeId, newBikeId)) {
+						gearMileageService.applyBikeChange(oldBikeId, newBikeId, distanceKm, timeSeconds);
+					}
+				}
+				if (result.newActivityValues().containsKey("shoe_id")) {
+					String newShoeId = target.getShoe() == null ? null : target.getShoe().getId();
+					if (!Objects.equals(oldShoeId, newShoeId)) {
+						gearMileageService.applyShoeChange(oldShoeId, newShoeId, distanceKm);
+					}
+				}
+			}
 		}
 
 		return result.counts();

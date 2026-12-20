@@ -24,6 +24,7 @@ import com.cadence.api.export.dto.ProfileExportEntry;
 import com.cadence.api.export.dto.ThresholdHistoryExportEntry;
 import com.cadence.api.export.dto.ZoneSetExportEntry;
 import com.cadence.api.gear.Bike;
+import com.cadence.api.gear.GearMileageService;
 import com.cadence.api.gear.GearService;
 import com.cadence.api.gear.Shoe;
 import com.cadence.api.gear.ShoeModel;
@@ -111,6 +112,7 @@ public class ImportReader {
 	private static final Logger log = LoggerFactory.getLogger(ImportReader.class);
 
 	private final GearService gearService;
+	private final GearMileageService gearMileageService;
 	private final ShoeService shoeService;
 	private final ShoeModelRepository shoeModelRepository;
 	private final ShoeModelVersionRepository shoeModelVersionRepository;
@@ -144,7 +146,8 @@ public class ImportReader {
 			ZoneSetRepository zoneSetRepository,
 			com.cadence.api.athletes.ThresholdSuggestionService thresholdSuggestionService,
 			PlatformTransactionManager transactionManager,
-			com.cadence.api.athletes.ExcludedThresholdCandidateRepository excludedThresholdCandidateRepository) {
+			com.cadence.api.athletes.ExcludedThresholdCandidateRepository excludedThresholdCandidateRepository,
+			GearMileageService gearMileageService) {
 		this.gearService = gearService;
 		this.shoeService = shoeService;
 		this.shoeModelRepository = shoeModelRepository;
@@ -167,6 +170,7 @@ public class ImportReader {
 		this.thresholdSuggestionService = thresholdSuggestionService;
 		this.transactionTemplate = new TransactionTemplate(transactionManager);
 		this.excludedThresholdCandidateRepository = excludedThresholdCandidateRepository;
+		this.gearMileageService = gearMileageService;
 	}
 
 	private record DeferredActivityLink(String newChildId, String oldTargetId, boolean isParent) {
@@ -273,6 +277,9 @@ public class ImportReader {
 		Map<String, String> courseIdMap = new HashMap<>();
 		Map<String, String> raceIdMap = new HashMap<>();
 		List<DeferredActivityLink> deferredLinks = new ArrayList<>();
+		// Ids of activities this run creates (not dedup-matched existing ones) - see
+		// addImportedBikeGearTotals after resolveDeferredLinks below.
+		List<String> newActivityIds = new ArrayList<>();
 		// Populated by the "counts" case below, which the writer always emits before any section -
 		// null only for a file exported before that field existed.
 		ExportCounts fileCounts = null;
@@ -302,7 +309,7 @@ public class ImportReader {
 						Progress progress = startSection(onStep, onTotal, onProgress, "activities",
 								fileCounts == null ? null : (int) fileCounts.activities());
 						importActivities(parser, athlete, workoutsByOldId, bikesByOldId, shoesByOldId, activityIdMap,
-								deferredLinks, counts, progress);
+								deferredLinks, newActivityIds, counts, progress);
 						progress.flush();
 					}
 					case "courses" -> {
@@ -356,6 +363,7 @@ public class ImportReader {
 		}
 
 		resolveDeferredLinks(deferredLinks, activityIdMap);
+		addImportedBikeGearTotals(newActivityIds);
 
 		return new ImportCounts(counts.activities, counts.courses, counts.races, counts.raceComments, counts.workouts,
 				counts.scheduledWorkouts, counts.thresholdHistory, counts.bestEfforts, counts.bikes, counts.shoes,
@@ -483,7 +491,7 @@ public class ImportReader {
 
 	private void importActivities(JsonParser parser, User athlete, Map<String, Workout> workoutsByOldId,
 			Map<String, Bike> bikesByOldId, Map<String, Shoe> shoesByOldId, Map<String, String> activityIdMap,
-			List<DeferredActivityLink> deferredLinks, Counts counts, Progress progress) {
+			List<DeferredActivityLink> deferredLinks, List<String> newActivityIds, Counts counts, Progress progress) {
 		// Preloaded once, not queried per-activity: dedup key -> existing activity id, so a
 		// re-import against an athlete who already has this data maps straight to the existing
 		// row instead of creating a duplicate (found live: exactly this corrupted a real
@@ -563,6 +571,7 @@ public class ImportReader {
 
 				activityIdMap.put(entry.activity().id(), newId);
 				existingByKey.put(key, newId);
+				newActivityIds.add(newId);
 				if (entry.activity().parentActivityId() != null) {
 					deferredLinks.add(new DeferredActivityLink(newId, entry.activity().parentActivityId(), true));
 				}
@@ -717,6 +726,27 @@ public class ImportReader {
 			return null;
 		}
 		return list.get(i).doubleValue();
+	}
+
+	/** PR #707 review (finding 3): imported activities get their bike link at row creation,
+	 * bypassing ActivityService.updateActivity's per-link gear deltas, so the same hours/ride
+	 * totals are added here in one aggregated pass - after resolveDeferredLinks, so an
+	 * activity the import marks as a duplicate (via a deferred primary link) is already
+	 * excluded by the query, exactly like deleteAllActivities' backout excludes it: import and
+	 * delete cancel to zero. Distance is deliberately not re-added - a bike's distance_km
+	 * arrives from the export already lifetime-summed, unlike hours/rides. Mirrors backend's
+	 * dataexport/import_reader.py _add_imported_bike_totals. */
+	private void addImportedBikeGearTotals(List<String> newActivityIds) {
+		if (newActivityIds.isEmpty()) {
+			return;
+		}
+		Map<String, double[]> bikeTotals = new HashMap<>();
+		for (Object[] row : activityRepository.findBikeGearTotalsByIds(newActivityIds.toArray(String[]::new))) {
+			double[] totals = bikeTotals.computeIfAbsent((String) row[0], k -> new double[2]);
+			totals[0] = Math.round((totals[0] + GearMileageService.roundGearHours((Integer) row[1])) * 100.0) / 100.0;
+			totals[1] += 1;
+		}
+		bikeTotals.forEach((bikeId, totals) -> gearMileageService.addBikeTotals(bikeId, totals[0], (int) totals[1]));
 	}
 
 	private void resolveDeferredLinks(List<DeferredActivityLink> links, Map<String, String> activityIdMap) {
