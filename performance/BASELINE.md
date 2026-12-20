@@ -31,3 +31,30 @@ With two glibc arenas and the default heap, one of three runs completed 60 reque
 A separate 1 GiB diagnostic run with a 360 MiB heap and JFR completed 60 requests. The cgroup peak was 693 MiB. NMT at the end showed 260 MiB committed heap, 108 MiB metaspace, 67 MiB GC, 52 MiB code and 38 MiB tracing among other categories. Recording adds overhead.
 
 Across 360 JFR allocation samples during the measured window, 87.1% of sampled weight included StreamService.getStreams and 56.4% included Spring Data ProxyProjectionFactory.createProjection. Follow up in #716 by testing a narrow power projection without per-row proxies. Compare output, allocation weights and repeated 600 MiB runs. The samples identify allocation pressure, not a proven leak or the precise trigger of the kill.
+
+## Selective JDBC reads (#716)
+
+The Java service now selects only the requested columns and appends JDBC values to the response arrays. Rebuilt from the working tree based on 83f3858a (image label 83f3858a-selective-jdbc). Same seeded six-hour power stream, three clients, three sequential warmups, default allocator and heap settings.
+
+| 600 MiB run | Requests | Requests/s | p50 ms | p95 ms | SQL ms/request |
+|---|---:|---:|---:|---:|---:|
+| 1 | 60 | 76.06 | 32.73 | 50.77 | 4.60 |
+| 2 | 60 | 106.57 | 25.02 | 33.48 | 3.52 |
+| 3 | 60 | 97.30 | 25.07 | 40.75 | 3.55 |
+| 4 | 300 | 140.60 | 18.30 | 25.19 | 3.27 |
+| 5 | 300 | 133.13 | 19.50 | 27.86 | 3.33 |
+| 6 | 300 | 140.28 | 17.82 | 26.51 | 3.26 |
+
+All six runs completed. The previous 600 MiB reproduction failed, so there is no completed pre-change timing at this limit. These are short local tests, not a soak test.
+
+| Diagnostic run (1 GiB, 360 MiB heap, JFR, 60 requests) | Previous | Selective JDBC |
+|---|---:|---:|
+| Requests/s | 53.47 | 91.62 |
+| p95 ms | 73.81 | 43.62 |
+| SQL execution ms/request | 7.84 | 3.76 |
+| Sampled peak heap MiB | 203 | 146 |
+| Cgroup peak MiB | 693 | 602 |
+| GC ms | 81 | 15 |
+| Projection factory weight | 56.4% | 0.0% |
+
+One recording per version. The new recording contained 240 allocation samples. The service still buffers the selected arrays and accounted for 88.4% of sampled weight in this isolated workload. Cycling also skips the running power ceiling lookup. The observed gain reflects both changes. Use the README diagnostic commands and repeat with 100 requests per worker for the longer runs.
