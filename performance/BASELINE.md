@@ -73,3 +73,26 @@ Docker inspect confirmed API exit 137 and OOMKilled=true. PostgreSQL was healthy
 | 4 | 11049 | 20.4 | 23.52 | 79.82 | 140.50 | 600.00 | 1383 |
 
 The cgroup peak reached 600 MiB. The heap samples did not show comparable growth. This does not establish a native leak. Container charges can include file cache, allocator overhead and diagnostic processes. The brief cgroup reads run inside the container between windows. A follow-up should measure anonymous and file-backed usage externally and compare native memory categories over time.
+
+## One-hour capacity test (#716, #718)
+
+Passed on 20 December 2026 using the same selective JDBC image (6f9841b64afe), PostgreSQL 16.16, three clients, 18 JVM-visible processors, default allocator, no JFR. The maximum heap was 360 MiB in both this and the failed 600 MiB test. The larger container was profiled throughout.
+
+```sh
+python3 run.py --case power_6h --clients 3 --warmup 3 --soak-minutes 60 --memory-mb 1024 --heap-mb 360 --profile > /tmp/soak.jsonl 2>/tmp/soak.log
+```
+
+There were 584,010 validated responses over 3,600.745 seconds of active requests (162.19 requests/s). Median minute p50/p95/p99 was 16.00/22.06/25.30 ms. The highest minute p95 was 27.12 ms. PostgreSQL averaged 8 calls and 3.55 ms of execution per request. GC accumulated 49.95 seconds across load windows.
+
+| Minutes | Requests | Requests/s | Median minute p95 (ms) | Container at window end (MiB) |
+|---|---:|---:|---:|---:|
+| 1–10 | 92,264 | 153.74 | 23.67 | 789.9 |
+| 11–20 | 101,831 | 169.68 | 20.92 | 790.2 |
+| 21–30 | 102,149 | 170.21 | 20.68 | 789.3 |
+| 31–40 | 96,603 | 160.97 | 22.48 | 727.8 |
+| 41–50 | 93,530 | 155.85 | 24.59 | 708.7 |
+| 51–60 | 97,633 | 162.69 | 23.08 | 711.4 |
+
+The peak of 794.4 MiB was reached by minute 20. File-backed memory fell from about 115 to 29 MiB. Anonymous memory grew from about 667 MiB at minute 20 to 672 MiB near the end. Sampled heap peaked at 143.75 MiB, with 155 MiB committed after warmup. Direct buffers held at 10 KiB. Metaspace committed settled at 110 MiB and GC native memory at 64 MiB. After 120 seconds idle the heap fell from 132 to 71 MiB, live threads fell to 23 and the container still used 710 MiB.
+
+This supports a capacity constraint at 600 MiB for this local workload. It does not exclude slow native growth. A 768 MiB limit would be below the observed peak but could reclaim some cache. Compare the actual deployment CPU allocation and representative mixed traffic before changing infrastructure.

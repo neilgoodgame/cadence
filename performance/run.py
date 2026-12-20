@@ -80,7 +80,7 @@ def worker(token, path, expected, count, deadline=None):
     conn = http.client.HTTPConnection("127.0.0.1", 18018, timeout=30)
     samples = []
     try:
-        while (len(samples) < count if deadline is None else time.monotonic() < deadline):
+        while len(samples) < count if deadline is None else time.monotonic() < deadline:
             start = time.perf_counter()
             conn.request(
                 "GET", "/v1/" + path, headers={"Authorization": "Bearer " + token}
@@ -144,8 +144,12 @@ def measure(compose, monitor, token, case, args, duration=None):
             for _ in range(args.clients)
         ]
         while wait(jobs, timeout=1 if duration else 0.1).not_done:
-            jvm.append(sample(monitor, args.profile and len(jvm) % 4 == 0))
-        jvm.append(sample(monitor, args.profile and len(jvm) % 4 == 0))
+            jvm.append(
+                sample(monitor, args.profile and len(jvm) % (5 if duration else 4) == 0)
+            )
+        jvm.append(
+            sample(monitor, args.profile and len(jvm) % (5 if duration else 4) == 0)
+        )
         results = [job.result() for job in jobs]
         times = sorted(t for samples, _ in results for t in samples)
         elapsed = max(end for _, end in results) - start
@@ -178,12 +182,20 @@ def soak(compose, monitor, token, case, args):
             json.dumps({"minute": minute, **result, **container_memory(compose)}),
             flush=True,
         )
-    for second in range(0, 121, 30):
+    for second in range(0, 121, 5):
         if second:
-            time.sleep(30)
+            time.sleep(5)
+        if second % 30:
+            if args.profile:
+                sample(monitor, True)
+            continue
         print(
             json.dumps(
-                {"idle_s": second, **sample(monitor), **container_memory(compose)}
+                {
+                    "idle_s": second,
+                    **sample(monitor, args.profile),
+                    **container_memory(compose),
+                }
             ),
             flush=True,
         )
@@ -277,6 +289,21 @@ def main():
             flush=True,
         )
         if args.profile:
+            # Keep one shell open for the entire run. memory.stat distinguishes
+            # anonymous pages from reclaimable filesystem cache.
+            sampler = """
+                cd /sys/fs/cgroup || exit 1
+                while true; do
+                    read current < memory.current
+                    read peak < memory.peak
+                    read limit < memory.max
+                    awk -v now="$(date +%s)" -v mem="$current" -v peak="$peak" -v limit="$limit" '
+                        /^(anon|file|kernel|sock|inactive_file|slab) / {v[$1]=$2}
+                        END {print "cgroup",now,mem,peak,limit,v["anon"],v["file"],v["kernel"],v["sock"],v["inactive_file"],v["slab"]}
+                    ' memory.stat
+                    sleep "$1"
+                done
+            """
             stats = subprocess.Popen(
                 [
                     *compose,
@@ -285,12 +312,15 @@ def main():
                     "api",
                     "sh",
                     "-c",
-                    "cd /sys/fs/cgroup; while true; do echo mem $(cat memory.current) peak $(cat memory.peak) anon $(grep '^anon ' memory.stat); sleep 0.1; done",
+                    sampler,
+                    "sampler",
+                    "5" if args.soak_minutes else "0.1",
                 ],
                 stdout=sys.stderr,
             )
         with subprocess.Popen(
-            ["java", "Monitor.java"] + (["profile"] if args.profile else []),
+            ["java", "Monitor.java"]
+            + (["soak" if args.soak_minutes else "profile"] if args.profile else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,

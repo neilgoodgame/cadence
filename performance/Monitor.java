@@ -22,17 +22,20 @@ class Monitor {
             var threads = getPlatformMXBean(server, ThreadMXBean.class);
             var collectors = getPlatformMXBeans(server, GarbageCollectorMXBean.class);
             var os = getPlatformMXBean(server, com.sun.management.OperatingSystemMXBean.class);
+            var direct = getPlatformMXBeans(server, BufferPoolMXBean.class).stream()
+                .filter(pool -> pool.getName().equals("direct")).findFirst().orElseThrow();
             var input = new BufferedReader(new InputStreamReader(System.in));
             String command;
             while ((command = input.readLine()) != null) {
                 if (command.equals("profile")) nativeSummary(server);
                 long gc = 0;
                 for (var collector : collectors) gc += collector.getCollectionTime();
-                if (args.length > 0) {
+                if (args.length > 0 && (command.equals("profile") || !args[0].equals("soak"))) {
                     var heap = memory.getHeapMemoryUsage();
-                    System.err.printf("time=%d used=%d committed=%d max=%d nonheap=%d gc=%d%n",
+                    System.err.printf("time=%d used=%d committed=%d max=%d nonheap=%d gc=%d direct=%d cpus=%d threads=%d%n",
                         System.currentTimeMillis(), heap.getUsed(), heap.getCommitted(), heap.getMax(),
-                        memory.getNonHeapMemoryUsage().getUsed(), gc);
+                        memory.getNonHeapMemoryUsage().getUsed(), gc, direct.getMemoryUsed(),
+                        os.getAvailableProcessors(), threads.getThreadCount());
                 }
                 System.out.printf("{\"heap_bytes\":%d,\"threads\":%d,\"gc_ms\":%d,\"cpu_ns\":%d}%n",
                     memory.getHeapMemoryUsage().getUsed(), threads.getThreadCount(), gc, os.getProcessCpuTime());
