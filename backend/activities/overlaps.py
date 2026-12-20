@@ -3,7 +3,7 @@ recorded intervals intersect - the same ride uploaded twice from two devices (Zw
 but also any genuinely overlapping pair. Powers `GET /v1/activities/overlaps`, this issue's
 backfill, #501's merge candidate list, and the MCP `list_overlapping_activities` tool.
 
-Raw SQL via `connection.cursor()`, not the ORM - the join condition is Postgres's `tstzrange`
+Raw SQL via `connection.cursor()`, not the ORM - the join condition is Postgres's `tsrange`
 overlap operator (`&&`), which the ORM has no expression for, and the self-join plus computed
 per-pair metrics (overlap_pct, duration_delta_pct, avg_power_ratio) would be unreadable as a
 queryset. Mirrors `backend_java`'s `ActivityOverlapRepository` - see its docstring for the design
@@ -35,10 +35,15 @@ WHERE activity_id = ANY(%(activity_ids)s) AND power = 0 AND cadence > 0
 GROUP BY activity_id
 """
 
+# Materialize anchors so a cached plan cannot probe the index once per other activity for a pinned ID.
+# The half-open UTC ranges must match the expression in migration 0040.
 _SQL = """
-WITH anchor_act AS (
+WITH anchor_act AS MATERIALIZED (
   SELECT id, sport, device, start_date, name, avg_power, primary_activity_id,
-         COALESCE(elapsed_seconds, moving_time) AS duration_s
+         COALESCE(elapsed_seconds, moving_time) AS duration_s,
+         tsrange(start_date AT TIME ZONE 'UTC',
+                 (start_date AT TIME ZONE 'UTC') + GREATEST(COALESCE(elapsed_seconds, moving_time), 0) * interval '1 second',
+                 '[)') AS recording_span
   FROM activities_activity
   WHERE athlete_id = %(athlete_id)s
     AND (CAST(%(activity_id)s AS text) IS NULL OR id = %(activity_id)s)
@@ -52,7 +57,10 @@ WITH anchor_act AS (
 ),
 other_act AS (
   SELECT id, sport, device, start_date, name, avg_power, avg_hr, avg_cadence, avg_core_temp,
-         primary_activity_id, COALESCE(elapsed_seconds, moving_time) AS duration_s
+         primary_activity_id, COALESCE(elapsed_seconds, moving_time) AS duration_s,
+         tsrange(start_date AT TIME ZONE 'UTC',
+                 (start_date AT TIME ZONE 'UTC') + GREATEST(COALESCE(elapsed_seconds, moving_time), 0) * interval '1 second',
+                 '[)') AS recording_span
   FROM activities_activity
   WHERE athlete_id = %(athlete_id)s
     AND (CAST(%(sport)s AS text) IS NULL OR %(cross_sport)s OR sport = %(sport)s)
@@ -87,8 +95,7 @@ pairs AS (
          THEN 'duplicate' ELSE 'unresolved' END AS status
   FROM anchor_act a
   JOIN other_act b ON b.id <> a.id
-    AND tstzrange(a.start_date, a.start_date + a.duration_s * interval '1 second')
-        && tstzrange(b.start_date, b.start_date + b.duration_s * interval '1 second')
+    AND a.recording_span && b.recording_span
   WHERE %(include_resolved)s
      OR (b.primary_activity_id IS DISTINCT FROM a.id
          AND a.primary_activity_id IS DISTINCT FROM b.id)

@@ -4,6 +4,7 @@ from django.test import TestCase
 
 from accounts.models import User
 from activities.models import Record
+from activities.overlaps import find_overlaps
 
 from .helpers import _bearer_client, _make_activity
 
@@ -12,6 +13,31 @@ class ActivityOverlapListViewTests(TestCase):
     def setUp(self):
         self.athlete = User.objects.create_user(email="athlete@example.cc", password="x", name="Athlete")
         self.start = datetime(2026, 6, 1, 18, 0, 0, tzinfo=UTC)
+
+    def test_indexed_intervals_follow_edits_and_preserve_cursor_order(self):
+        start = datetime(2026, 3, 29, 0, 30, tzinfo=UTC)
+        anchor = _make_activity(self.athlete, start_date=start, elapsed_seconds=3600)
+        other = _make_activity(self.athlete, start_date=start + timedelta(hours=1), moving_time=300)
+        _make_activity(self.athlete, start_date=start + timedelta(seconds=30), elapsed_seconds=0)
+
+        def page(cursor=None):
+            return find_overlaps(self.athlete.id, activity_id=anchor.id, limit=1, cursor=cursor)
+
+        self.assertEqual(page()["data"], [])
+        other.start_date = start - timedelta(seconds=30)
+        other.save(update_fields=["start_date"])
+        self.assertEqual(page()["data"][0]["overlap_seconds"], 270)
+        other.moving_time = 30
+        other.save(update_fields=["moving_time"])
+        self.assertEqual(page()["data"], [])
+        other.elapsed_seconds = 300
+        other.save(update_fields=["elapsed_seconds"])
+        third = _make_activity(self.athlete, start_date=start + timedelta(seconds=15), elapsed_seconds=300)
+        first = page()
+        self.assertTrue(first["has_more"])
+        second = page(first["next_cursor"])
+        self.assertFalse(second["has_more"])
+        self.assertEqual([p["data"][0]["other"]["id"] for p in (first, second)], sorted([other.id, third.id]))
 
     def test_full_overlap_between_two_devices_is_detected(self):
         zwift = _make_activity(

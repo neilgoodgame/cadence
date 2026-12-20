@@ -50,6 +50,39 @@ class ActivityOverlapServiceIntegrationTest extends IntegrationTest {
 		return activityRepository.save(activity);
 	}
 
+	private CursorPage<OverlapPairResponse> anchored(Activity anchor, String cursor) {
+		return overlapService.findOverlaps(anchor.getAthlete().getId(), anchor.getId(), null, false,
+				null, null, null, null, null, null, List.of(), null, null, false, cursor, 1);
+	}
+
+	@Test
+	void indexedIntervalsFollowEditsAndKeepHalfOpenBoundariesAcrossDst() {
+		User athlete = newUser("overlap-index-edits@example.com");
+		Instant start = Instant.parse("2026-03-29T00:30:00Z");
+		Activity anchor = newActivity(athlete, Sport.BIKE, "A", start, 3600);
+		Activity other = newActivity(athlete, Sport.BIKE, "B", start.plusSeconds(3600), 300);
+		newActivity(athlete, Sport.BIKE, "Empty", start.plusSeconds(30), 0);
+		assertThat(anchored(anchor, null).data()).isEmpty();
+
+		other.setStartDate(start.minusSeconds(30));
+		other.setElapsedSeconds(null);
+		other = activityRepository.save(other);
+		assertThat(anchored(anchor, null).data()).singleElement()
+				.satisfies(pair -> assertThat(pair.overlapSeconds()).isEqualTo(270));
+		other.setMovingTime(30);
+		other = activityRepository.save(other);
+		assertThat(anchored(anchor, null).data()).isEmpty();
+		other.setElapsedSeconds(300);
+		activityRepository.save(other);
+		newActivity(athlete, Sport.BIKE, "C", start.plusSeconds(15), 300);
+		var first = anchored(anchor, null);
+		assertThat(first.hasMore()).isTrue();
+		var second = anchored(anchor, first.nextCursor());
+		assertThat(second.hasMore()).isFalse();
+		assertThat(List.of(first.data().getFirst().other().id(), second.data().getFirst().other().id()))
+				.doesNotHaveDuplicates().contains(other.getId());
+	}
+
 	@Test
 	void fullOverlapBetweenTwoDevicesIsDetected() {
 		User athlete = newUser("full-overlap@example.com");

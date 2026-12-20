@@ -13,7 +13,7 @@ import org.springframework.data.repository.Repository;
  * this issue's backfill, #501's merge candidate list, and the MCP {@code
  * list_overlapping_activities} tool.
  *
- * <p>Native SQL, not JPQL/Specifications - the join condition is Postgres's {@code tstzrange}
+ * <p>Native SQL, not JPQL/Specifications - the join condition is Postgres's {@code tsrange}
  * overlap operator ({@code &&}), which JPQL has no equivalent for. Every optional filter follows
  * this codebase's {@code CAST(:x AS <type>) IS NULL OR ...} convention (see
  * {@code WorkoutRepository#findFiltered}) rather than a "provided" flag + dummy value - a native
@@ -31,10 +31,9 @@ import org.springframework.data.repository.Repository;
  * where ingest captured it). {@code durationDeltaPct} is relative to the anchor's own duration;
  * {@code avgPowerRatio} is other/anchor, null whenever either side lacks avg_power.
  *
- * <p>No GiST index on the range expression yet (the issue allows adding one "if the query plan
- * needs it") - activity is a small, unpartitioned table per athlete, nothing like record's
- * partition-fanout problem (#500), and combining it with the athlete_id equality column would
- * need the btree_gist extension, an operational step not worth taking pre-emptively.
+ * <p>The half-open UTC range matches V117's GiST expression index. Convert before
+ * adding elapsed seconds so the expression is immutable and spans DST consistently.
+ * Materializing anchors keeps a cached plan from probing once per other activity for a pinned ID.
  */
 public interface ActivityOverlapRepository extends Repository<Activity, String> {
 
@@ -82,9 +81,12 @@ public interface ActivityOverlapRepository extends Repository<Activity, String> 
 
 	@Query(
 			value = """
-					WITH anchor_act AS (
+					WITH anchor_act AS MATERIALIZED (
 					  SELECT id, sport, device, start_date, name, avg_power, primary_activity_id,
-					         COALESCE(elapsed_seconds, moving_time) AS duration_s
+					         COALESCE(elapsed_seconds, moving_time) AS duration_s,
+					         tsrange(start_date AT TIME ZONE 'UTC',
+					                 (start_date AT TIME ZONE 'UTC') + GREATEST(COALESCE(elapsed_seconds, moving_time), 0) * interval '1 second',
+					                 '[)') AS recording_span
 					  FROM activity
 					  WHERE athlete_id = :athleteId
 					    AND (CAST(:activityId AS text) IS NULL OR id = :activityId)
@@ -98,7 +100,10 @@ public interface ActivityOverlapRepository extends Repository<Activity, String> 
 					),
 					other_act AS (
 					  SELECT id, sport, device, start_date, name, avg_power, avg_hr, avg_cadence, avg_core_temp,
-					         primary_activity_id, COALESCE(elapsed_seconds, moving_time) AS duration_s
+					         primary_activity_id, COALESCE(elapsed_seconds, moving_time) AS duration_s,
+					         tsrange(start_date AT TIME ZONE 'UTC',
+					                 (start_date AT TIME ZONE 'UTC') + GREATEST(COALESCE(elapsed_seconds, moving_time), 0) * interval '1 second',
+					                 '[)') AS recording_span
 					  FROM activity
 					  WHERE athlete_id = :athleteId
 					    AND (CAST(:sportWire AS text) IS NULL OR :crossSport = true OR sport = :sportWire)
@@ -133,8 +138,7 @@ public interface ActivityOverlapRepository extends Repository<Activity, String> 
 					         THEN 'duplicate' ELSE 'unresolved' END AS status
 					  FROM anchor_act a
 					  JOIN other_act b ON b.id <> a.id
-					    AND tstzrange(a.start_date, a.start_date + a.duration_s * interval '1 second')
-					        && tstzrange(b.start_date, b.start_date + b.duration_s * interval '1 second')
+					    AND a.recording_span && b.recording_span
 					  WHERE :includeResolved = true
 					     OR (b.primary_activity_id IS DISTINCT FROM a.id
 					         AND a.primary_activity_id IS DISTINCT FROM b.id)
