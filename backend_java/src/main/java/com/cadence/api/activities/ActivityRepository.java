@@ -266,9 +266,13 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	// duplicate is already excluded (it contributes nothing to gear totals). Same per-activity
 	// gear-time rule, minus the distance - the export carries a bike's lifetime km already, so
 	// import re-adds only hours/rides, in the caller.
-	@Query("select a.bike.id, case when a.movingTime > 0 then a.movingTime else coalesce(a.elapsedSeconds, 0) end "
-			+ "from Activity a where a.id in :ids and a.bike is not null and a.primaryActivity is null")
-	List<Object[]> findBikeGearTotalsByIds(@Param("ids") java.util.Collection<String> ids);
+	// Native, with the ids bound as ONE Postgres array (= any), not JPQL "in :ids": Hibernate
+	// expands a collection parameter into one bind per element, and the wire protocol counts a
+	// statement's binds in 16 bits, so a large enough import would fail outright.
+	@Query(value = "select bike_id, case when moving_time > 0 then moving_time else coalesce(elapsed_seconds, 0) end "
+			+ "from activity where id = any(cast(:ids as varchar[])) and bike_id is not null "
+			+ "and primary_activity_id is null", nativeQuery = true)
+	List<Object[]> findBikeGearTotalsByIds(@Param("ids") String[] ids);
 
 	// Issue #503 (phase 2): RunningPowerSourceRecomputeService's candidate pool - every run whose
 	// resolved power source no longer matches the athlete's *current* preference. powerSource is

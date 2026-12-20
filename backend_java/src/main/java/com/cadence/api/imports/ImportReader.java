@@ -741,7 +741,7 @@ public class ImportReader {
 			return;
 		}
 		Map<String, double[]> bikeTotals = new HashMap<>();
-		for (Object[] row : activityRepository.findBikeGearTotalsByIds(newActivityIds)) {
+		for (Object[] row : activityRepository.findBikeGearTotalsByIds(newActivityIds.toArray(String[]::new))) {
 			double[] totals = bikeTotals.computeIfAbsent((String) row[0], k -> new double[2]);
 			totals[0] = Math.round((totals[0] + GearMileageService.roundGearHours((Integer) row[1])) * 100.0) / 100.0;
 			totals[1] += 1;

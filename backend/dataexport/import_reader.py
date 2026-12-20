@@ -539,12 +539,13 @@ def _add_imported_bike_totals(new_activity_ids: list[str]) -> None:
     # excluded by the query, exactly like delete-all's backout excludes it: import and
     # delete cancel to zero. Distance is deliberately not re-added - a bike's distance_km
     # arrives from the export already lifetime-summed, unlike hours/rides. Mirrors
-    # backend_java's ImportReader.addImportedBikeGearTotals.
+    # backend_java's ImportReader.addImportedBikeGearTotals. `pk__any` binds the ids as one
+    # array (core/lookups.py), so an import of any size stays one parameter.
     if not new_activity_ids:
         return
     bike_totals: dict[str, list] = defaultdict(lambda: [0.0, 0])  # [hours, rides]
     for bike_id, moving_time, elapsed_seconds in Activity.objects.filter(
-        pk__in=new_activity_ids, bike_id__isnull=False, primary_activity__isnull=True
+        pk__any=new_activity_ids, bike_id__isnull=False, primary_activity__isnull=True
     ).values_list("bike_id", "moving_time", "elapsed_seconds"):
         totals = bike_totals[bike_id]
         totals[0] = round(totals[0] + round_hours(gear_time_seconds(moving_time, elapsed_seconds)), 2)
