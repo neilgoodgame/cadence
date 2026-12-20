@@ -52,3 +52,15 @@ java AllocationSites.java "$recording" "$start" "$end"
 ```
 
 This reports inclusive stack weights for two specific methods. They can overlap. A sampled allocation is not retained memory. A missing stack or a renamed method can lower attribution.
+
+## Sustained load
+
+Run a single scenario for 60 one-minute load windows with three clients on the disposable stack. The default build uses the current checkout. Add `--reuse-image` only when the image already contains the code under test.
+
+```sh
+python3 run.py --case power_6h --clients 3 --warmup 3 --soak-minutes 60 > /tmp/cadence-soak.jsonl
+```
+
+After one warmup phase each worker sends requests back to back until the minute ends, finishing the last request. Between windows the runner briefly pauses for database and cgroup v2 snapshots and opens new HTTP connections. This mode supersedes `--repeat`. Allow extra time for setup, snapshots and a two-minute idle recovery phase. Use a single scenario and 1–300 minutes to stay within the synthetic account token lifetime.
+
+Each minute reports nearest-rank p50/p95/p99 latency, throughput, SQL deltas, GC time, thread count, heap low/high samples (roughly one second apart), container usage and the cumulative cgroup peak since startup. Idle samples every 30 seconds report cumulative GC and CPU counters. Compare early and late windows separately. Heap minima are sampled values, not guaranteed post-GC measurements. Check the exit status and all windows before reporting a pass. Request or validation errors abort the run.

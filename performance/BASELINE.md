@@ -58,3 +58,18 @@ All six runs completed. The previous 600 MiB reproduction failed, so there is no
 | Projection factory weight | 56.4% | 0.0% |
 
 One recording per version. The new recording contained 240 allocation samples. The service still buffers the selected arrays and accounted for 88.4% of sampled weight in this isolated workload. Cycling also skips the running power ceiling lookup. The observed gain reflects both changes. Use the README diagnostic commands and repeat with 100 requests per worker for the longer runs.
+
+## Sustained three-client stream failure (#716)
+
+**Failed in minute five.** The selective JDBC image (83f3858a-selective-jdbc, image 6f9841b64afe) passed the short runs above but did not sustain the same workload. The intended run was 60 one-minute windows at 600 MiB with default JVM and allocator settings, three sequential warmups and three workers fetching the six-hour power stream. See the sustained load command in README.md.
+
+Docker inspect confirmed API exit 137 and OOMKilled=true. PostgreSQL was healthy. The last four completed windows contained 43,253 successful requests. The partial fifth window and idle recovery measurements are unavailable.
+
+| Minute | Requests | p95 ms | p99 ms | Heap low MiB | Heap high MiB | Container end MiB | GC ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 10399 | 21.69 | 25.23 | 78.24 | 141.75 | 598.49 | 1298 |
+| 2 | 10741 | 20.84 | 24.15 | 79.48 | 141.51 | 599.73 | 1337 |
+| 3 | 11064 | 20.45 | 23.71 | 80.28 | 141.01 | 599.70 | 1359 |
+| 4 | 11049 | 20.4 | 23.52 | 79.82 | 140.50 | 600.00 | 1383 |
+
+The cgroup peak reached 600 MiB. The heap samples did not show comparable growth. This does not establish a native leak. Container charges can include file cache, allocator overhead and diagnostic processes. The brief cgroup reads run inside the container between windows. A follow-up should measure anonymous and file-backed usage externally and compare native memory categories over time.

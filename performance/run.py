@@ -76,11 +76,11 @@ def register(name):
         conn.close()
 
 
-def worker(token, path, expected, count):
+def worker(token, path, expected, count, deadline=None):
     conn = http.client.HTTPConnection("127.0.0.1", 18018, timeout=30)
     samples = []
     try:
-        for _ in range(count):
+        while (len(samples) < count if deadline is None else time.monotonic() < deadline):
             start = time.perf_counter()
             conn.request(
                 "GET", "/v1/" + path, headers={"Authorization": "Bearer " + token}
@@ -113,18 +113,37 @@ def sample(monitor, profile=False):
     return json.loads(line)
 
 
-def measure(compose, monitor, token, case, args):
+def container_memory(compose):
+    current, peak = subprocess.check_output(
+        [
+            *compose,
+            "exec",
+            "-T",
+            "api",
+            "cat",
+            "/sys/fs/cgroup/memory.current",
+            "/sys/fs/cgroup/memory.peak",
+        ],
+        timeout=10,
+        text=True,
+    ).split()
+    return {"container_bytes": int(current), "container_peak_bytes": int(peak)}
+
+
+def measure(compose, monitor, token, case, args, duration=None):
     path, expected = CASES[case]
-    worker(token, path, expected, args.warmup)
+    if duration is None:
+        worker(token, path, expected, args.warmup)
     before = json.loads(sql(compose, SNAPSHOT))
     jvm = [sample(monitor, args.profile)]
     with ThreadPoolExecutor(args.clients) as pool:
         start = time.perf_counter()
+        deadline = time.monotonic() + duration if duration else None
         jobs = [
-            pool.submit(worker, token, path, expected, args.repeat)
+            pool.submit(worker, token, path, expected, args.repeat, deadline)
             for _ in range(args.clients)
         ]
-        while wait(jobs, timeout=0.1).not_done:
+        while wait(jobs, timeout=1 if duration else 0.1).not_done:
             jvm.append(sample(monitor, args.profile and len(jvm) % 4 == 0))
         jvm.append(sample(monitor, args.profile and len(jvm) % 4 == 0))
         results = [job.result() for job in jobs]
@@ -134,6 +153,9 @@ def measure(compose, monitor, token, case, args):
     n = len(times)
     return {
         "case": case,
+        "elapsed_s": round(elapsed, 3),
+        "heap_low_bytes": min(s["heap_bytes"] for s in jvm),
+        "p99_ms": round(times[math.ceil(n * 0.99) - 1], 2),
         "rps": round(n / elapsed, 2),
         "requests": n,
         "p50_ms": round(times[math.ceil(n * 0.5) - 1], 2),
@@ -148,6 +170,25 @@ def measure(compose, monitor, token, case, args):
     }
 
 
+def soak(compose, monitor, token, case, args):
+    worker(token, *CASES[case], args.warmup)
+    for minute in range(1, args.soak_minutes + 1):
+        result = measure(compose, monitor, token, case, args, duration=60)
+        print(
+            json.dumps({"minute": minute, **result, **container_memory(compose)}),
+            flush=True,
+        )
+    for second in range(0, 121, 30):
+        if second:
+            time.sleep(30)
+        print(
+            json.dumps(
+                {"idle_s": second, **sample(monitor), **container_memory(compose)}
+            ),
+            flush=True,
+        )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--clients", type=int, default=1, choices=range(1, 11))
@@ -160,7 +201,12 @@ def main():
     parser.add_argument("--jfr", action="store_true")
     parser.add_argument("--memory-mb", type=int, default=600)
     parser.add_argument("--arenas", type=int, default=0)
+    parser.add_argument("--soak-minutes", type=int, default=0)
     args = parser.parse_args()
+    if args.soak_minutes and (
+        not 1 <= args.soak_minutes <= 300 or len(args.case or []) != 1
+    ):
+        parser.error("soak requires one --case and 1 to 300 minutes")
     if (
         args.memory_mb < 256
         or args.arenas < 0
@@ -252,6 +298,9 @@ def main():
             sample(monitor)
             for case in args.case or CASES:
                 print("Measuring", case, file=sys.stderr)
+                if args.soak_minutes:
+                    soak(compose, monitor, token, case, args)
+                    continue
                 print(
                     json.dumps(measure(compose, monitor, token, case, args)), flush=True
                 )
