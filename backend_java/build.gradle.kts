@@ -43,9 +43,9 @@ dependencies {
 
 	// Auth via the default credentials/region provider chain (the EC2 instance profile in
 	// prod, ~/.aws/credentials locally) - no static keys configured anywhere in this repo.
-	implementation("software.amazon.awssdk:sesv2:2.60.3")
+	implementation("software.amazon.awssdk:sesv2:2.61.2")
 
-	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.2.1")
+	implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.0")
 	implementation("com.garmin:fit:21.223.0")
 	// Course GPX parsing (races feature) - distance/elevation/track points off a course's
 	// uploaded GPX, separate from GpxFileParser (which builds an Activity's full sample
