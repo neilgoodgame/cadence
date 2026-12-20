@@ -27,6 +27,7 @@ import com.cadence.api.workouts.WorkoutService;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -363,7 +364,8 @@ public class ActivityService {
 		if (!wasDuplicate) {
 			if (bikeChanged) {
 				String newBikeId = saved.getBike() == null ? null : saved.getBike().getId();
-				gearMileageService.applyBikeChange(oldBikeId, newBikeId, saved.getDistanceKm(), saved.gearTimeSeconds());
+				gearMileageService.applyBikeChange(oldBikeId, newBikeId, saved.getDistanceKm(), saved.gearTimeSeconds(),
+						dateOf(saved));
 			}
 			if (shoeChanged) {
 				String newShoeId = saved.getShoe() == null ? null : saved.getShoe().getId();
@@ -388,7 +390,8 @@ public class ActivityService {
 		if (activity.getPrimaryActivity() == null) {
 			String bikeId = activity.getBike() == null ? null : activity.getBike().getId();
 			String shoeId = activity.getShoe() == null ? null : activity.getShoe().getId();
-			gearMileageService.applyBikeChange(bikeId, null, activity.getDistanceKm(), activity.gearTimeSeconds());
+			gearMileageService.applyBikeChange(bikeId, null, activity.getDistanceKm(), activity.gearTimeSeconds(),
+					dateOf(activity));
 			gearMileageService.applyShoeChange(shoeId, null, activity.getDistanceKm());
 		}
 		activityRepository.deleteById(id);
@@ -397,17 +400,26 @@ public class ActivityService {
 	@Transactional
 	public void deleteAllActivities(String athleteId) {
 		Map<String, double[]> bikeTotals = new HashMap<>();
-		for (Object[] row : activityRepository.findBikeGearTotalsByAthleteId(athleteId)) {
-			double[] totals = bikeTotals.computeIfAbsent((String) row[0], k -> new double[3]);
-			totals[0] += Math.round((float) (double) row[1]);
-			totals[1] = Math.round((totals[1] + GearMileageService.roundGearHours((Integer) row[2])) * 100.0) / 100.0;
+		List<GearMileageService.RideRow> componentRows = new ArrayList<>();
+		for (Object[] row : activityRepository.findVisibleBikeGearRowsByAthleteId(athleteId)) {
+			String bikeId = (String) row[0];
+			double km = (double) row[2];
+			int seconds = (Integer) row[3];
+			double[] totals = bikeTotals.computeIfAbsent(bikeId, k -> new double[3]);
+			totals[0] += Math.round((float) km);
+			totals[1] = Math.round((totals[1] + GearMileageService.roundGearHours(seconds)) * 100.0) / 100.0;
 			totals[2] += 1;
+			componentRows.add(GearMileageService.rowFrom(bikeId, row[1], km, seconds));
 		}
 		Map<String, Integer> shoeTotals = new HashMap<>();
 		for (Object[] row : activityRepository.findShoeIdAndDistanceKmByAthleteId(athleteId)) {
 			shoeTotals.merge((String) row[0], Math.round((float) (double) row[1]), Integer::sum);
 		}
 		bikeTotals.forEach((bikeId, totals) -> gearMileageService.removeBikeTotals(bikeId, totals[0], totals[1], (int) totals[2]));
+		// #690: components on these bikes lose the same per-activity contributions (their
+		// window covers the date), from the same rows - retracted once per component, after
+		// the bike backout, so the two aggregations can't drift apart.
+		gearMileageService.removeComponentTotals(componentRows);
 		shoeTotals.forEach((shoeId, total) -> gearMileageService.applyShoeChange(shoeId, null, total));
 		recordRepository.deleteByAthleteId(athleteId);
 		activityRepository.deleteAllByAthleteId(athleteId);
@@ -515,7 +527,8 @@ public class ActivityService {
 	void applyDuplicateGearMileageChange(Activity activity, boolean wasDuplicate, boolean isDuplicate) {
 		String bikeId = activity.getBike() == null ? null : activity.getBike().getId();
 		String shoeId = activity.getShoe() == null ? null : activity.getShoe().getId();
-		gearMileageService.applyDuplicateChange(bikeId, shoeId, activity.getDistanceKm(), activity.gearTimeSeconds(), wasDuplicate, isDuplicate);
+		gearMileageService.applyDuplicateChange(bikeId, shoeId, activity.getDistanceKm(), activity.gearTimeSeconds(),
+				dateOf(activity), wasDuplicate, isDuplicate);
 	}
 
 	/** Shared by markDuplicate/unmarkDuplicate/setPrimary, DuplicateResolutionBatchService's

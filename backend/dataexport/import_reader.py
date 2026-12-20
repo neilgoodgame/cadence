@@ -46,6 +46,7 @@ import ijson
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db import transaction
+from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime, parse_duration
 
 from accounts.models import User
@@ -60,8 +61,14 @@ from athletes.models import (
 )
 from athletes.zones import reference_for
 from courses.models import Course
-from gear.mileage import add_bike_totals, gear_time_seconds, round_hours
-from gear.models import Bike, Component, Shoe, ShoeModel, ShoeModelVersion
+
+# The one-per-type fit check lives in gear/views.py (Django's service code for the gear
+# app sits in its views, unlike Java's GearService); the import path shares it, same as
+# backend_java's importComponents sharing GearService.fitComponent.
+from gear.component_types import COMPONENT_TYPE_VALUES
+from gear.mileage import add_bike_totals, add_component_totals, gear_time_seconds, round_hours
+from gear.models import Bike, Component, ComponentInstallation, Shoe, ShoeModel, ShoeModelVersion
+from gear.views import _fit_component
 from races.models import Race, RaceComment
 from scheduling.models import ScheduledWorkout
 from workouts.calculations import (
@@ -152,6 +159,7 @@ def _import_equipment(
     shoes_by_old_id: dict[str, str],
     counts: dict,
     progress: _Progress,
+    new_components: list,
 ) -> None:
     with _stream(stored_path) as gz:
         for bike in ijson.items(gz, "equipment.bikes.item", use_float=True):
@@ -198,24 +206,77 @@ def _import_equipment(
 
     with _stream(stored_path) as gz:
         for component in ijson.items(gz, "equipment.components.item", use_float=True):
-            bike_id = bikes_by_old_id.get(component.get("bike_id"))
-            if not bike_id:
-                counts["items_skipped"] += 1
-                progress.tick()
-                continue
             try:
-                Component.objects.create(
-                    bike_id=bike_id,
-                    name=component["name"],
-                    km=component.get("km") or 0,
-                    limit_km=component["limit_km"],
-                    model=component.get("model") or "",
-                )
+                # One transaction per entry, so a later window's failure (a one-per-type
+                # conflict, two open windows in one entry, ...) rolls the whole component
+                # back instead of leaving a half-fitted part - matches the Java side's
+                # per-entry transactionTemplate around GearService.importComponents.
+                with transaction.atomic():
+                    created = _import_component(athlete_id, component, bikes_by_old_id)
+                if created is None:
+                    # Old-shape entry whose bike is not in this file (and wasn't
+                    # importable before either) - same skip as before #690.
+                    logger.warning("Skipped component import (old id %s)", component.get("id"))
+                    counts["items_skipped"] += 1
+                    progress.tick()
+                    continue
+                new_components.append(created)
                 counts["components_imported"] += 1
             except Exception:
                 logger.warning("Skipped component import (old id %s)", component.get("id"), exc_info=True)
                 counts["items_skipped"] += 1
             progress.tick()
+
+
+def _import_component(athlete_id: str, entry: dict, bikes_by_old_id: dict[str, str]) -> Component | None:
+    """Import-side counterpart of backend_java's GearService.importComponents (issue #690),
+    per file entry. Old-shape entries (pre-#690 files: flat bike_id/km/limit_km/name/model
+    and NO installations key) keep the old behavior - skipped unless their bike arrived in
+    the same file - plus a today-fitted installation so the part tracks from import on.
+    New-shape entries restore every window whose bike was restorable; a part whose windows
+    all pointed at unknown bikes is still created (parts exist in the drawer now, the
+    issue's own model). Carried km/hours/rides are ignored for new-shape entries - those
+    totals get recomputed from the installation windows by _add_imported_gear_totals below,
+    the same window sums done once per component after the activities section."""
+    if entry.get("installations") is None:
+        bike_id = bikes_by_old_id.get(entry.get("bike_id"))
+        if bike_id is None:
+            return None
+        component = Component.objects.create(
+            athlete_id=athlete_id,
+            type="other",
+            name=entry.get("name") or "",
+            model=entry.get("model") or "",
+            km=entry.get("km") or 0,
+            limit_km=entry.get("limit_km"),
+        )
+        ComponentInstallation.objects.create(component=component, bike_id=bike_id, installed_on=timezone.localdate())
+        return component
+    component_type = entry.get("type") if entry.get("type") in COMPONENT_TYPE_VALUES else "other"
+    component = Component.objects.create(
+        athlete_id=athlete_id,
+        type=component_type,
+        brand=entry.get("brand") or "",
+        name=entry.get("name") or "",
+        model=entry.get("model") or "",
+        limit_km=entry.get("limit_km"),
+        limit_hours=entry.get("limit_hours"),
+        limit_days=entry.get("limit_days"),
+        retired_on=parse_date(entry["retired_on"]) if entry.get("retired_on") else None,
+    )
+    for window in entry.get("installations") or []:
+        bike_id = bikes_by_old_id.get(window.get("bike_id"))
+        installed_on = parse_date(window["installed_on"]) if window.get("installed_on") else None
+        if bike_id is None or installed_on is None:
+            # Same guard as backend_java: no window without both a restorable bike and a
+            # fitting date.
+            continue
+        removed_on = parse_date(window["removed_on"]) if window.get("removed_on") else None
+        # The one-per-type check belongs to the fit (Java's fitComponent runs it on the
+        # import path too) - a conflict raises, and the caller's per-entry transaction
+        # skips the whole component.
+        _fit_component(component, bike_id, installed_on, removed_on)
+    return component
 
 
 def _create_steps(workout: Workout, steps: list[dict[str, Any]], parent: WorkoutStep | None = None) -> None:
@@ -531,27 +592,64 @@ def _resolve_deferred_links(deferred_links: list[tuple[str, str, bool]], activit
             Activity.objects.filter(pk=new_child_id).update(primary_activity_id=new_target_id)
 
 
-def _add_imported_bike_totals(new_activity_ids: list[str]) -> None:
+def _read_gear_rows(rows: list[tuple]) -> list[tuple]:
+    """Turns (bike_id, start_date, distance_km, moving_time, elapsed_seconds) query rows
+    into the (bike_id, day, distance_km, time_seconds) tuples the gear aggregation works
+    with - the import twin of backend_java's GearMileageService.rowStream."""
+    return [
+        (bike_id, start_date.date(), distance_km, gear_time_seconds(moving_time, elapsed_seconds))
+        for bike_id, start_date, distance_km, moving_time, elapsed_seconds in rows
+    ]
+
+
+def _add_imported_gear_totals(athlete_id: str, new_activity_ids: list[str], new_components: list) -> None:
     # PR #707 review (finding 3): imported activities get their bike link at row creation,
     # bypassing the per-link deltas the PATCH/delete paths apply, so the same hours/ride
     # totals are added here in one aggregated pass - after _resolve_deferred_links, so an
     # activity the import marks as a duplicate (via a deferred primary link) is already
     # excluded by the query, exactly like delete-all's backout excludes it: import and
     # delete cancel to zero. Distance is deliberately not re-added - a bike's distance_km
-    # arrives from the export already lifetime-summed, unlike hours/rides. Mirrors
-    # backend_java's ImportReader.addImportedBikeGearTotals. `pk__any` binds the ids as one
-    # array (core/lookups.py), so an import of any size stays one parameter.
-    if not new_activity_ids:
+    # arrives from the export already lifetime-summed, unlike hours/rides.
+    # #690: components take the same ride contributions in the same aggregated, trailing
+    # pass, so the import's up-front add mirrors what the incremental link paths would have
+    # done (component totals must be applied after imported activities exist - this runs
+    # last). Pre-existing components see only the imported rides (their pre-import rides
+    # were already counted when they arrived); the run's new components backfill over ALL
+    # visible rides in their windows instead - the import-path twin of the
+    # create-with-past-fitted-date rule. The two sets are disjoint per component, so no
+    # ride reaches the same component twice.
+    # Mirrors backend_java's ImportReader.addImportedGearTotals. `pk__any` binds the ids as
+    # one array (core/lookups.py), so an import of any size stays one parameter.
+    if not new_activity_ids and not new_components:
         return
+    imported_rows: list[tuple] = []
+    if new_activity_ids:
+        imported_rows = _read_gear_rows(
+            list(
+                Activity.objects.filter(
+                    pk__any=new_activity_ids, bike_id__isnull=False, primary_activity__isnull=True
+                ).values_list("bike_id", "start_date", "distance_km", "moving_time", "elapsed_seconds")
+            )
+        )
     bike_totals: dict[str, list] = defaultdict(lambda: [0.0, 0])  # [hours, rides]
-    for bike_id, moving_time, elapsed_seconds in Activity.objects.filter(
-        pk__any=new_activity_ids, bike_id__isnull=False, primary_activity__isnull=True
-    ).values_list("bike_id", "moving_time", "elapsed_seconds"):
+    for bike_id, _day, _distance_km, time_seconds in imported_rows:
         totals = bike_totals[bike_id]
-        totals[0] = round(totals[0] + round_hours(gear_time_seconds(moving_time, elapsed_seconds)), 2)
+        totals[0] = round(totals[0] + round_hours(time_seconds), 2)
         totals[1] += 1
     for bike_id, (total_hours, total_rides) in bike_totals.items():
         add_bike_totals(bike_id, total_hours, total_rides)
+    new_component_ids = {component.pk for component in new_components}
+    pre_existing = [c for c in Component.objects.filter(athlete_id=athlete_id) if c.pk not in new_component_ids]
+    add_component_totals(pre_existing, imported_rows)
+    if new_components:
+        all_rows = _read_gear_rows(
+            list(
+                Activity.objects.filter(
+                    athlete_id=athlete_id, bike_id__isnull=False, primary_activity__isnull=True
+                ).values_list("bike_id", "start_date", "distance_km", "moving_time", "elapsed_seconds")
+            )
+        )
+        add_component_totals(new_components, all_rows)
 
 
 def _import_courses(
@@ -892,6 +990,9 @@ def read_import(
     race_id_map: dict[str, str] = {}
     deferred_links: list[tuple[str, str, bool]] = []
     new_activity_ids: list[str] = []
+    # Components this run creates - the final totals pass backfills their counters from the
+    # rides inside their windows (see _add_imported_gear_totals).
+    new_components: list[Component] = []
     file_counts = _read_counts(stored_path) if on_total else None
 
     def start_section(step: str, total_key: str | None) -> "_Progress":
@@ -909,7 +1010,7 @@ def read_import(
         return _Progress(on_progress)
 
     progress = start_section("equipment", None)
-    _import_equipment(athlete_id, stored_path, bikes_by_old_id, shoes_by_old_id, counts, progress)
+    _import_equipment(athlete_id, stored_path, bikes_by_old_id, shoes_by_old_id, counts, progress, new_components)
     progress.flush()
 
     progress = start_section("workouts", "workouts")
@@ -944,7 +1045,7 @@ def read_import(
     _import_scheduled_workouts(athlete_id, stored_path, workouts_by_old_id, activity_id_map, counts, progress)
     progress.flush()
     _resolve_deferred_links(deferred_links, activity_id_map)
-    _add_imported_bike_totals(new_activity_ids)
+    _add_imported_gear_totals(athlete_id, new_activity_ids, new_components)
 
     progress = start_section("threshold_history", "threshold_history")
     _import_threshold_history(athlete_id, stored_path, activity_id_map, counts, progress)

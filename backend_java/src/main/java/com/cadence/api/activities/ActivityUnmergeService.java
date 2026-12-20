@@ -242,7 +242,8 @@ public class ActivityUnmergeService {
 				String newShoeId = target.getShoe() == null ? null : target.getShoe().getId();
 				if (!Objects.equals(oldBikeId, newBikeId)) {
 					gearMileageService.applyBikeChange(oldBikeId, newBikeId, target.getDistanceKm(),
-							target.gearTimeSeconds());
+							target.gearTimeSeconds(),
+							target.getStartDate().atZone(java.time.ZoneOffset.UTC).toLocalDate());
 				}
 				if (!Objects.equals(oldShoeId, newShoeId)) {
 					gearMileageService.applyShoeChange(oldShoeId, newShoeId, target.getDistanceKm());

@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User
@@ -11,7 +12,7 @@ from activities.models import Activity, BestEffort, Lap, Record
 from athletes.models import ExcludedThresholdCandidate, ThresholdHistory, ZoneSet
 from authn.oauth_utils import issue_token_pair
 from courses.models import Course
-from gear.models import Bike, Component, Shoe, ShoeModel, ShoeModelVersion
+from gear.models import Bike, Component, ComponentInstallation, Shoe, ShoeModel, ShoeModelVersion
 from races.models import Race, RaceComment
 from scheduling.models import ScheduledWorkout
 from workouts.models import Workout, WorkoutStep
@@ -54,7 +55,9 @@ def _make_activity(athlete: User, **kwargs) -> Activity:
 
 def _seed_full_account(athlete: User) -> dict:
     bike = Bike.objects.create(athlete=athlete, name="Road bike", kind="road")
-    Component.objects.create(bike=bike, name="Chain", limit_km=3000)
+    # #690 shape: the chain is athlete-owned with an installation window on the bike.
+    chain = Component.objects.create(athlete=athlete, name="Chain", type="chain", limit_km=3000)
+    ComponentInstallation.objects.create(component=chain, bike=bike, installed_on=date(2026, 1, 1))
 
     shoe_model = ShoeModel.objects.create(manufacturer="ImportTestCo", model="Roundtrip")
     smv = ShoeModelVersion.objects.create(shoe_model=shoe_model, version="v1")
@@ -1141,6 +1144,10 @@ class ImportGearTotalsTests(TestCase):
 
     def test_import_adds_bike_hours_and_rides_and_clear_all_cancels_them(self):
         bike = Bike.objects.create(athlete=self.source, name="Gear roundtrip bike", kind="road")
+        # #690: a chain fitted to the bike from 2026-01-01 - its export entry carries that
+        # installation window, and on the target the new component backfills from it.
+        chain = Component.objects.create(athlete=self.source, name="Gear chain", type="chain")
+        ComponentInstallation.objects.create(component=chain, bike=bike, installed_on=date(2026, 1, 1))
         primary = _make_activity(
             self.source,
             sport="bike",
@@ -1173,6 +1180,17 @@ class ImportGearTotalsTests(TestCase):
         self.assertEqual(target_bike.rides, 1)  # only the visible primary counts
         self.assertAlmostEqual(target_bike.hours, 1.17)  # 4200 s; the 4500 s duplicate adds nothing
 
+        # #690: the imported chain took its window from the file (mapped bike, same dates)
+        # and backfilled exactly the visible ride's contributions - once, and without the
+        # duplicate's, matching what the incremental link path would have produced.
+        target_chain = Component.objects.get(athlete=self.target)
+        self.assertEqual(target_chain.type, "chain")
+        self.assertEqual((target_chain.km, round(target_chain.hours, 2), target_chain.rides), (40, 1.17, 1))
+        window = target_chain.installations.get()
+        self.assertEqual(str(window.installed_on), "2026-01-01")
+        self.assertIsNone(window.removed_on)
+        self.assertEqual(window.bike_id, target_bike.id)
+
         client = _bearer_client(self.target)
         response = client.delete("/v1/activities")
         self.assertEqual(response.status_code, 204)
@@ -1180,7 +1198,160 @@ class ImportGearTotalsTests(TestCase):
         target_bike.refresh_from_db()
         self.assertEqual(target_bike.rides, 0)
         self.assertAlmostEqual(target_bike.hours, 0.0)  # the backout cancels the import exactly
+        target_chain.refresh_from_db()
+        self.assertEqual((target_chain.km, round(target_chain.hours, 2), target_chain.rides), (0, 0.0, 0))
 
         from django.core.files.storage import default_storage
 
         default_storage.delete(relative_path)
+
+
+class ComponentImportTests(TestCase):
+    """Issue #690: the import takes both file shapes. Pre-#690 component entries have no
+    "installations" key - carried km/limit_km/name/model, fitted to the mapped bike at
+    import day (and skipped when that bike is not in the file). New-shape entries restore
+    their windows where the bike maps and recompute totals from those windows (no carried
+    km). Mirrors backend_java's GearService.importComponents cases."""
+
+    def setUp(self):
+        self.target = _verified_user(email="component-import@example.cc", password="x", name="Target")
+
+    def _import(self, doc: dict, relative_path: str) -> dict:
+        import os
+
+        from django.core.files.storage import default_storage
+
+        full_path = default_storage.path(relative_path)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with gzip.GzipFile(full_path, mode="wb") as gz:
+            gz.write(json.dumps(doc).encode("utf-8"))
+
+        counts = read_import(self.target.id, relative_path)
+
+        default_storage.delete(relative_path)
+        return counts
+
+    def test_legacy_entry_imports_with_carried_km_and_a_today_fitted_window(self):
+        doc = {
+            "generated_at": "2026-01-01T00:00:00Z",
+            "athlete_id": "someone",
+            "equipment": {
+                "bikes": [{"id": "bike_old", "name": "Road", "kind": "road", "distance_km": 100}],
+                "shoes": [],
+                "components": [
+                    {
+                        "id": "cmp_old",
+                        "name": "Chain",
+                        "km": 100,
+                        "limit_km": 3000,
+                        "model": "KMC X11",
+                        "bike_id": "bike_old",
+                    }
+                ],
+            },
+            "workouts": [],
+            "activities": [],
+            "races": [],
+            "scheduled_workouts": [],
+        }
+
+        counts = self._import(doc, "exports/test/component-legacy.json.gz")
+
+        self.assertEqual(counts["components_imported"], 1)
+        self.assertEqual(counts["items_skipped"], 0)
+        component = Component.objects.get(athlete=self.target)
+        self.assertEqual(component.type, "other")  # a legacy file has no type - the #690 default
+        self.assertEqual(component.km, 100)  # carried over, not recomputed
+        self.assertEqual(component.limit_km, 3000)
+        self.assertEqual(component.model, "KMC X11")
+        window = component.installations.get()
+        self.assertEqual(window.installed_on, timezone.localdate())
+        self.assertIsNone(window.removed_on)
+        self.assertEqual(window.bike_id, Bike.objects.get(athlete=self.target, name="Road").id)
+
+    def test_legacy_entry_without_a_mapping_bike_is_skipped(self):
+        # Pre-#690 rule kept: a component whose bike is not in the file cannot be placed.
+        doc = {
+            "generated_at": "2026-01-01T00:00:00Z",
+            "athlete_id": "someone",
+            "equipment": {
+                "bikes": [],
+                "shoes": [],
+                "components": [{"id": "cmp_old", "name": "Chain", "km": 100, "bike_id": "bike_ghost"}],
+            },
+            "workouts": [],
+            "activities": [],
+            "races": [],
+            "scheduled_workouts": [],
+        }
+
+        counts = self._import(doc, "exports/test/component-legacy-orphan.json.gz")
+
+        self.assertEqual(counts["components_imported"], 0)
+        self.assertEqual(counts["items_skipped"], 1)
+        self.assertEqual(Component.objects.filter(athlete=self.target).count(), 0)
+
+    def test_new_shape_backfills_totals_from_the_windows(self):
+        # One ride inside the chain's open window, one inside the power meter's closed one.
+        # Both components are new for this target, so each backfills over all visible rides
+        # in its windows; the bike gets its hours/rides from the same rows, once each.
+        doc = {
+            "generated_at": "2026-01-01T00:00:00Z",
+            "athlete_id": "someone",
+            "equipment": {
+                "bikes": [{"id": "bike_old", "name": "Road", "kind": "road", "distance_km": 0}],
+                "shoes": [],
+                "components": [
+                    {
+                        "id": "cmp_chain",
+                        "type": "chain",
+                        "brand": "Shimano",
+                        "name": "Chain",
+                        "km": 999,  # ignored for new-shape entries (Java parity)
+                        "limit_km": 4000,
+                        "installations": [{"bike_id": "bike_old", "installed_on": "2026-01-01", "removed_on": None}],
+                    },
+                    {
+                        "id": "cmp_pm",
+                        "type": "groupset",  # unknown -> "other" (Java parity)
+                        "name": "Vague part",
+                        "retired_on": "2026-03-01",
+                        "installations": [
+                            {"bike_id": "bike_old", "installed_on": "2026-01-01", "removed_on": "2026-03-01"}
+                        ],
+                    },
+                ],
+            },
+            "workouts": [],
+            "activities": [
+                {
+                    "activity": {
+                        "id": "act_old",
+                        "sport": "bike",
+                        "name": "Backfill ride",
+                        "start_date": "2026-02-10T08:00:00+00:00",
+                        "distance_km": 40.4,
+                        "moving_time": 5400,
+                        "bike_id": "bike_old",
+                    }
+                }
+            ],
+            "races": [],
+            "scheduled_workouts": [],
+        }
+
+        counts = self._import(doc, "exports/test/component-newshape.json.gz")
+
+        self.assertEqual(counts["components_imported"], 2)
+        self.assertEqual(counts["activities_imported"], 1)
+        self.assertEqual(counts["items_skipped"], 0)
+
+        chain = Component.objects.get(athlete=self.target, name="Chain")
+        self.assertEqual((chain.km, round(chain.hours, 2), chain.rides), (40, 1.5, 1))
+        pm = Component.objects.get(athlete=self.target, name="Vague part")
+        self.assertEqual(pm.type, "other")
+        self.assertEqual(str(pm.retired_on), "2026-03-01")
+        self.assertEqual((pm.km, round(pm.hours, 2), pm.rides), (40, 1.5, 1))
+
+        bike = Bike.objects.get(athlete=self.target)
+        self.assertEqual((bike.distance_km, round(bike.hours, 2), bike.rides), (0, 1.5, 1))

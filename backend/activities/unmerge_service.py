@@ -162,11 +162,13 @@ def undo_merge(target_id: str, merge_id: str | None = None) -> Merge:
             target.save(update_fields=activity_fields)
             if target.primary_activity_id is None:
                 if target.bike_id != old_bike_id:
+                    # #690: the target's date keys the component installation windows.
                     apply_bike_change(
                         old_bike_id,
                         target.bike_id,
                         target.distance_km,
                         gear_time_seconds(target.moving_time, target.elapsed_seconds),
+                        target.start_date.date(),
                     )
                 if target.shoe_id != old_shoe_id:
                     apply_shoe_change(old_shoe_id, target.shoe_id, target.distance_km)

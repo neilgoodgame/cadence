@@ -24,6 +24,9 @@ import com.cadence.api.export.dto.ProfileExportEntry;
 import com.cadence.api.export.dto.ThresholdHistoryExportEntry;
 import com.cadence.api.export.dto.ZoneSetExportEntry;
 import com.cadence.api.gear.Bike;
+// The entity is spelled fully qualified in this file - `Component` alone would clash with the
+// org.springframework.stereotype.Component import below.
+import com.cadence.api.gear.ComponentRepository;
 import com.cadence.api.gear.GearMileageService;
 import com.cadence.api.gear.GearService;
 import com.cadence.api.gear.Shoe;
@@ -34,8 +37,6 @@ import com.cadence.api.gear.ShoeModelVersionRepository;
 import com.cadence.api.gear.ShoeService;
 import com.cadence.api.gear.dto.BikeCreateRequest;
 import com.cadence.api.gear.dto.BikeResponse;
-import com.cadence.api.gear.dto.ComponentCreateRequest;
-import com.cadence.api.gear.dto.ComponentResponse;
 import com.cadence.api.gear.dto.ShoeCreateRequest;
 import com.cadence.api.gear.dto.ShoeResponse;
 import com.cadence.api.imports.dto.ImportCounts;
@@ -113,6 +114,7 @@ public class ImportReader {
 
 	private final GearService gearService;
 	private final GearMileageService gearMileageService;
+	private final ComponentRepository componentRepository;
 	private final ShoeService shoeService;
 	private final ShoeModelRepository shoeModelRepository;
 	private final ShoeModelVersionRepository shoeModelVersionRepository;
@@ -147,7 +149,7 @@ public class ImportReader {
 			com.cadence.api.athletes.ThresholdSuggestionService thresholdSuggestionService,
 			PlatformTransactionManager transactionManager,
 			com.cadence.api.athletes.ExcludedThresholdCandidateRepository excludedThresholdCandidateRepository,
-			GearMileageService gearMileageService) {
+			GearMileageService gearMileageService, ComponentRepository componentRepository) {
 		this.gearService = gearService;
 		this.shoeService = shoeService;
 		this.shoeModelRepository = shoeModelRepository;
@@ -171,6 +173,7 @@ public class ImportReader {
 		this.transactionTemplate = new TransactionTemplate(transactionManager);
 		this.excludedThresholdCandidateRepository = excludedThresholdCandidateRepository;
 		this.gearMileageService = gearMileageService;
+		this.componentRepository = componentRepository;
 	}
 
 	private record DeferredActivityLink(String newChildId, String oldTargetId, boolean isParent) {
@@ -278,8 +281,12 @@ public class ImportReader {
 		Map<String, String> raceIdMap = new HashMap<>();
 		List<DeferredActivityLink> deferredLinks = new ArrayList<>();
 		// Ids of activities this run creates (not dedup-matched existing ones) - see
-		// addImportedBikeGearTotals after resolveDeferredLinks below.
+		// addImportedGearTotals after resolveDeferredLinks below.
 		List<String> newActivityIds = new ArrayList<>();
+		// Components this run creates - the final totals pass backfills their counters from the
+		// rides inside their installation windows (new-shape imports carry windows; old-shape
+		// files get their component treated as fitted today, matching #690's migration choice).
+		List<com.cadence.api.gear.Component> newComponents = new ArrayList<>();
 		// Populated by the "counts" case below, which the writer always emits before any section -
 		// null only for a file exported before that field existed.
 		ExportCounts fileCounts = null;
@@ -296,7 +303,7 @@ public class ImportReader {
 						Integer total = fileCounts == null ? null
 								: (int) (fileCounts.bikes() + fileCounts.shoes() + fileCounts.components());
 						Progress progress = startSection(onStep, onTotal, onProgress, "equipment", total);
-						importEquipment(parser, athlete, bikesByOldId, shoesByOldId, counts, progress);
+						importEquipment(parser, athlete, bikesByOldId, shoesByOldId, counts, progress, newComponents);
 						progress.flush();
 					}
 					case "workouts" -> {
@@ -363,7 +370,7 @@ public class ImportReader {
 		}
 
 		resolveDeferredLinks(deferredLinks, activityIdMap);
-		addImportedBikeGearTotals(newActivityIds);
+		addImportedGearTotals(athlete, newActivityIds, newComponents);
 
 		return new ImportCounts(counts.activities, counts.courses, counts.races, counts.raceComments, counts.workouts,
 				counts.scheduledWorkouts, counts.thresholdHistory, counts.bestEfforts, counts.bikes, counts.shoes,
@@ -380,7 +387,7 @@ public class ImportReader {
 	}
 
 	private void importEquipment(JsonParser parser, User athlete, Map<String, Bike> bikesByOldId,
-			Map<String, Shoe> shoesByOldId, Counts counts, Progress progress) {
+			Map<String, Shoe> shoesByOldId, Counts counts, Progress progress, List<com.cadence.api.gear.Component> newComponents) {
 		while (parser.nextToken() != JsonToken.END_OBJECT) {
 			String field = parser.currentName();
 			parser.nextToken();
@@ -425,17 +432,19 @@ public class ImportReader {
 				}
 				case "components" -> {
 					while (parser.nextToken() != JsonToken.END_ARRAY) {
-						ComponentResponse cr = parser.readValueAs(ComponentResponse.class);
-						Bike bike = bikesByOldId.get(cr.bikeId());
-						if (bike == null) {
-							counts.skipped++;
-							progress.tick();
-							continue;
-						}
+						ComponentImportEntry cr = parser.readValueAs(ComponentImportEntry.class);
 						try {
-							transactionTemplate.executeWithoutResult(status -> gearService.createComponent(
-									bike, new ComponentCreateRequest(cr.name(), cr.limitKm(), cr.km(), cr.model())));
-							counts.components++;
+							com.cadence.api.gear.Component created = transactionTemplate.execute(status -> gearService.importComponents(
+									athlete, cr, bikesByOldId));
+							if (created == null) {
+								// Old-shape entry whose bike is not in this file (and wasn't
+								// importable before either) - same skip as before #690.
+								counts.skipped++;
+							}
+							else {
+								newComponents.add(created);
+								counts.components++;
+							}
 						}
 						catch (Exception e) {
 							counts.skipped++;
@@ -736,17 +745,44 @@ public class ImportReader {
 	 * delete cancel to zero. Distance is deliberately not re-added - a bike's distance_km
 	 * arrives from the export already lifetime-summed, unlike hours/rides. Mirrors backend's
 	 * dataexport/import_reader.py _add_imported_bike_totals. */
-	private void addImportedBikeGearTotals(List<String> newActivityIds) {
-		if (newActivityIds.isEmpty()) {
+	private void addImportedGearTotals(User athlete, List<String> newActivityIds, List<com.cadence.api.gear.Component> newComponents) {
+		if (newActivityIds.isEmpty() && newComponents.isEmpty()) {
 			return;
 		}
-		Map<String, double[]> bikeTotals = new HashMap<>();
-		for (Object[] row : activityRepository.findBikeGearTotalsByIds(newActivityIds.toArray(String[]::new))) {
-			double[] totals = bikeTotals.computeIfAbsent((String) row[0], k -> new double[2]);
-			totals[0] = Math.round((totals[0] + GearMileageService.roundGearHours((Integer) row[1])) * 100.0) / 100.0;
-			totals[1] += 1;
-		}
-		bikeTotals.forEach((bikeId, totals) -> gearMileageService.addBikeTotals(bikeId, totals[0], (int) totals[1]));
+		// One trailing transaction for the gear aggregation; component counts are small by
+		// construction (they're a per-bike handful at most), so this stays far from the
+		// per-activity record-writing batches above.
+		transactionTemplate.executeWithoutResult(status -> {
+			List<GearMileageService.RideRow> importedRows = newActivityIds.isEmpty() ? List.of()
+					: GearMileageService.rowStream(
+							activityRepository.findVisibleBikeGearRowsByIds(newActivityIds.toArray(String[]::new)));
+			Map<String, double[]> bikeTotals = new HashMap<>();
+			for (GearMileageService.RideRow row : importedRows) {
+				double[] totals = bikeTotals.computeIfAbsent(row.bikeId(), k -> new double[2]);
+				totals[0] = Math.round((totals[0] + GearMileageService.roundGearHours(row.timeSeconds())) * 100.0) / 100.0;
+				totals[1] += 1;
+			}
+			bikeTotals.forEach((bikeId, totals) -> gearMileageService.addBikeTotals(bikeId, totals[0], (int) totals[1]));
+			// #690: components take the same ride contributions in the same aggregated pass, so
+			// the import's up-front add mirrors what the incremental link paths would have done.
+			// Pre-existing components see only the imported rides (their pre-import rides were
+			// already counted when they arrived); the run's new components backfill over ALL
+			// visible rides in their windows instead - the import-path twin of the
+			// create-with-past-installedOn rule. The two sets are disjoint, so no ride can
+			// reach the same component twice.
+			// (id compare, not entity equals - the list holds the entities created earlier, the
+			// query returns fresh instances).
+			java.util.Set<String> newComponentIds = newComponents.stream().map(com.cadence.api.gear.Component::getId)
+					.collect(java.util.stream.Collectors.toSet());
+			List<com.cadence.api.gear.Component> preExisting = componentRepository.findByAthleteIdOrderByIdDesc(athlete.getId())
+					.stream().filter(c -> !newComponentIds.contains(c.getId())).toList();
+			gearMileageService.addComponentTotals(preExisting, importedRows);
+			if (!newComponents.isEmpty()) {
+				List<GearMileageService.RideRow> allRows = GearMileageService.rowStream(
+						activityRepository.findVisibleBikeGearRowsByAthleteId(athlete.getId()));
+				gearMileageService.addComponentTotals(newComponents, allRows);
+			}
+		});
 	}
 
 	private void resolveDeferredLinks(List<DeferredActivityLink> links, Map<String, String> activityIdMap) {

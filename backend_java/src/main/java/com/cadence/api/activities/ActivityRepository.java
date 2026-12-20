@@ -245,17 +245,33 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	@Query("delete from Activity a where a.athlete.id = :athleteId")
 	void deleteAllByAthleteId(@Param("athleteId") String athleteId);
 
-	// deleteAllActivities' gear-mileage backout - aggregated per bike/shoe in
-	// GearMileageService's caller rather than here, so the sum exactly matches the sum of the
-	// individually-rounded deltas applyBikeChange/applyShoeChange already applied one activity
-	// at a time. Issue #689: bikes now also carry hours/rides, so the bike query returns the
-	// gear time per activity (moving time, or elapsed seconds when it has none - the
-	// Activity.gearTimeSeconds rule) and the caller rounds and counts per activity.
-	// PR #707 review (finding 1): duplicate-marked activities are excluded - marking already
-	// backed their contribution out, so including them here subtracted them a second time.
-	@Query("select a.bike.id, a.distanceKm, case when a.movingTime > 0 then a.movingTime else coalesce(a.elapsedSeconds, 0) end "
-			+ "from Activity a where a.athlete.id = :athleteId and a.bike is not null and a.primaryActivity is null")
-	List<Object[]> findBikeGearTotalsByAthleteId(@Param("athleteId") String athleteId);
+	// deleteAllActivities' gear-mileage backout - one row per visible linked activity (bike,
+	// UTC date, distance, gear time) rather than one per bike, so the caller can build BOTH the
+	// bike totals and #690's per-component windows from the same rows; the caller aggregates
+	// per bike, matching the sum of the individually-rounded deltas applyBikeChange/
+	// applyShoeChange already applied one activity at a time. Issue #689: the gear time is
+	// moving time, or elapsed seconds when it has none - the Activity.gearTimeSeconds rule -
+	// rounded and counted per activity in the caller. PR #707 review (finding 1):
+	// duplicate-marked activities are excluded - marking already backed their contribution
+	// out, so including them here subtracted them a second time. Issue #690 adds the UTC date
+	// (the column Java reads activity dates as, see ActivityService.dateOf) so a component's
+	// installation windows can be matched per ride.
+	@Query(value = "select bike_id, (start_date at time zone 'UTC')::date, distance_km, "
+			+ "case when moving_time > 0 then moving_time else coalesce(elapsed_seconds, 0) end "
+			+ "from activity where athlete_id = :athleteId and bike_id is not null "
+			+ "and primary_activity_id is null", nativeQuery = true)
+	List<Object[]> findVisibleBikeGearRowsByAthleteId(@Param("athleteId") String athleteId);
+
+	/** One bike's rows within an installation window (both bounds inclusive; pass a null
+	 * upper bound via the second query when no bound is wanted) - #690's create-backfill and
+	 * fitted-date re-sync read the window through this. */
+	@Query(value = "select bike_id, (start_date at time zone 'UTC')::date, distance_km, "
+			+ "case when moving_time > 0 then moving_time else coalesce(elapsed_seconds, 0) end "
+			+ "from activity where bike_id = :bikeId and primary_activity_id is null "
+			+ "and (start_date at time zone 'UTC')::date >= :from and (start_date at time zone 'UTC')::date <= :to",
+			nativeQuery = true)
+	List<Object[]> findVisibleBikeGearRowsByBikeSince(@Param("bikeId") String bikeId,
+			@Param("from") java.time.LocalDate from, @Param("to") java.time.LocalDate to);
 
 	@Query("select a.shoe.id, a.distanceKm from Activity a where a.athlete.id = :athleteId and a.shoe is not null "
 			+ "and a.primaryActivity is null")
@@ -264,15 +280,18 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	// Import's counterpart to the two queries above (PR #707 review, finding 3): scoped to the
 	// activities one import run created, read after its deferred-link pass so a freshly marked
 	// duplicate is already excluded (it contributes nothing to gear totals). Same per-activity
-	// gear-time rule, minus the distance - the export carries a bike's lifetime km already, so
-	// import re-adds only hours/rides, in the caller.
+	// gear-time rule and #690's UTC date column - the import builds both its bike totals and
+	// its component window backfills from these rows. Distance included: unlike the bike
+	// counters (whose km arrives lifetime-summed from the export), a fresh component's totals
+	// are built from the window, km included.
 	// Native, with the ids bound as ONE Postgres array (= any), not JPQL "in :ids": Hibernate
 	// expands a collection parameter into one bind per element, and the wire protocol counts a
 	// statement's binds in 16 bits, so a large enough import would fail outright.
-	@Query(value = "select bike_id, case when moving_time > 0 then moving_time else coalesce(elapsed_seconds, 0) end "
+	@Query(value = "select bike_id, (start_date at time zone 'UTC')::date, distance_km, "
+			+ "case when moving_time > 0 then moving_time else coalesce(elapsed_seconds, 0) end "
 			+ "from activity where id = any(cast(:ids as varchar[])) and bike_id is not null "
 			+ "and primary_activity_id is null", nativeQuery = true)
-	List<Object[]> findBikeGearTotalsByIds(@Param("ids") String[] ids);
+	List<Object[]> findVisibleBikeGearRowsByIds(@Param("ids") String[] ids);
 
 	// Issue #503 (phase 2): RunningPowerSourceRecomputeService's candidate pool - every run whose
 	// resolved power source no longer matches the athlete's *current* preference. powerSource is

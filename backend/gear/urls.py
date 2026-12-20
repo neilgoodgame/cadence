@@ -1,11 +1,13 @@
 from django.urls import path
 
 from .views import (
+    BikeComponentCreateView,
     BikeDetailView,
     BikeListCreateView,
     ComponentDetailView,
-    ComponentListCreateView,
+    ComponentListView,
     ComponentServiceView,
+    ComponentTypesView,
     ShoeCatalogView,
     ShoeDetailView,
     ShoeImportView,
@@ -18,7 +20,11 @@ from .views import (
 urlpatterns = [
     path("v1/gear/bikes", BikeListCreateView.as_view(), name="gear-bike-list"),
     path("v1/gear/bikes/<str:id>", BikeDetailView.as_view(), name="gear-bike-detail"),
-    path("v1/gear/bikes/<str:id>/components", ComponentListCreateView.as_view(), name="gear-component-list"),
+    path("v1/gear/components", ComponentListView.as_view(), name="gear-component-list"),
+    # Issue #690: the suggested-limit prefills, served as shared server data (#690's own
+    # requirement - no front-end copy of the ComponentTypes table).
+    path("v1/gear/component-types", ComponentTypesView.as_view(), name="gear-component-types"),
+    path("v1/gear/bikes/<str:id>/components", BikeComponentCreateView.as_view(), name="gear-bike-component-create"),
     path("v1/gear/components/<str:id>", ComponentDetailView.as_view(), name="gear-component-detail"),
     path("v1/gear/components/<str:id>/service", ComponentServiceView.as_view(), name="gear-component-service"),
     path("v1/gear/shoes", ShoeListCreateView.as_view(), name="gear-shoe-list"),

@@ -1,13 +1,16 @@
+from datetime import UTC, datetime
+
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import User, UserRelationship
+from activities.models import Activity
 from authn.jwt_utils import mint_jwt
 from authn.oauth_utils import issue_token_pair
 
-from .models import Bike, Component, Shoe, ShoeModel, ShoeModelVersion, ShoePhoto
+from .models import Bike, Component, ComponentInstallation, Shoe, ShoeModel, ShoeModelVersion, ShoePhoto
 
 # config.urls is wired up by a concurrent process; until that lands, point the
 # test client straight at this app's own urlconf so these tests are self-contained.
@@ -59,12 +62,24 @@ class BikeViewTests(TestCase):
         self.assertEqual(response.json()["components"], 0)
 
     def test_list_includes_components_count(self):
+        # #690: the count is OPEN installations on the bike (fitted parts), not rows on
+        # the removed Component.bike link.
         bike = Bike.objects.create(athlete=self.athlete, name="Tarmac")
-        Component.objects.create(bike=bike, name="Chain", limit_km=4000)
-        Component.objects.create(bike=bike, name="Cassette", limit_km=6000)
+        chain = Component.objects.create(athlete=self.athlete, name="Chain", type="chain", limit_km=4000)
+        cassette = Component.objects.create(athlete=self.athlete, name="Cassette", type="cassette", limit_km=6000)
+        retired = Component.objects.create(athlete=self.athlete, name="Old chain", type="chain")
+        ComponentInstallation.objects.create(component=chain, bike=bike, installed_on="2026-01-01")
+        ComponentInstallation.objects.create(component=cassette, bike=bike, installed_on="2026-01-01")
+        # A closed window (moved to another bike / retired) does not count.
+        other_bike = Bike.objects.create(athlete=self.athlete, name="Gravel")
+        ComponentInstallation.objects.create(
+            component=retired, bike=bike, installed_on="2026-01-01", removed_on="2026-02-01"
+        )
+        ComponentInstallation.objects.create(component=retired, bike=other_bike, installed_on="2026-02-01")
 
         response = _bearer_client(self.athlete).get("/v1/gear/bikes")
-        self.assertEqual(response.json()["data"][0]["components"], 2)
+        by_name = {b["name"]: b for b in response.json()["data"]}
+        self.assertEqual(by_name["Tarmac"]["components"], 2)
 
     def test_list_scoped_to_effective_athlete(self):
         Bike.objects.create(athlete=self.athlete, name="Tarmac")
@@ -76,15 +91,32 @@ class BikeViewTests(TestCase):
         self.assertEqual(names, ["Tarmac"])
 
     def test_get_detail_includes_nested_components(self):
+        # #690 wire shape: the parts currently fitted here (open installation), each with
+        # its full installation history; the old flat bike_id field is gone.
         bike = Bike.objects.create(athlete=self.athlete, name="Tarmac")
-        Component.objects.create(bike=bike, name="Chain", limit_km=4000, km=100)
+        other_bike = Bike.objects.create(athlete=self.athlete, name="Gravel")
+        chain = Component.objects.create(athlete=self.athlete, name="Chain", type="chain", limit_km=4000, km=100)
+        Component.objects.create(athlete=self.athlete, name="Spare tube", type="inner_tube")
+        moved = Component.objects.create(athlete=self.athlete, name="Wheelset", type="wheelset")
+        ComponentInstallation.objects.create(component=chain, bike=bike, installed_on="2026-01-01")
+        ComponentInstallation.objects.create(
+            component=moved, bike=bike, installed_on="2026-01-01", removed_on="2026-02-01"
+        )
+        ComponentInstallation.objects.create(component=moved, bike=other_bike, installed_on="2026-02-01")
 
         response = _bearer_client(self.athlete).get(f"/v1/gear/bikes/{bike.id}")
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertEqual(len(data["components"]), 1)
-        self.assertEqual(data["components"][0]["name"], "Chain")
-        self.assertEqual(data["components"][0]["bike_id"], bike.id)
+        names = sorted(c["name"] for c in data["components"])
+        # Only parts with an OPEN window here: the wheelset moved to the gravel bike (its
+        # open window is elsewhere), and the spare tube was never fitted anywhere.
+        self.assertEqual(names, ["Chain"])
+        chain_data = data["components"][0]
+        self.assertEqual(chain_data["current_bike_id"], bike.id)
+        self.assertEqual(
+            chain_data["installations"],
+            [{"bike_id": bike.id, "installed_on": "2026-01-01", "removed_on": None}],
+        )
 
     def test_get_detail_not_found(self):
         response = _bearer_client(self.athlete).get("/v1/gear/bikes/bike_doesnotexist")
@@ -98,14 +130,19 @@ class BikeViewTests(TestCase):
         bike.refresh_from_db()
         self.assertEqual(bike.distance_km, 500)
 
-    def test_delete_bike_cascades_components(self):
+    def test_delete_bike_removes_installations_but_keeps_components(self):
+        # #690: components are athlete-owned, not bike-owned - deleting the bike unfits
+        # the parts (their installation windows cascade) instead of deleting them, same as
+        # backend_java's deleteBike.
         bike = Bike.objects.create(athlete=self.athlete, name="Tarmac")
-        component = Component.objects.create(bike=bike, name="Chain", limit_km=4000)
+        component = Component.objects.create(athlete=self.athlete, name="Chain", type="chain", limit_km=4000)
+        ComponentInstallation.objects.create(component=component, bike=bike, installed_on="2026-01-01")
 
         response = _bearer_client(self.athlete).delete(f"/v1/gear/bikes/{bike.id}")
         self.assertEqual(response.status_code, 204)
         self.assertFalse(Bike.objects.filter(pk=bike.id).exists())
-        self.assertFalse(Component.objects.filter(pk=component.id).exists())
+        self.assertTrue(Component.objects.filter(pk=component.id).exists())
+        self.assertEqual(ComponentInstallation.objects.filter(component=component).count(), 0)
 
     def test_outsider_without_relationship_forbidden_on_list_and_create(self):
         client = _delegated_client(self.outsider, self.athlete, scopes=["activities:read"])
@@ -176,44 +213,279 @@ class BikeViewTests(TestCase):
 
 @gear_urlconf
 class ComponentViewTests(TestCase):
+    """Issue #690: components are athlete-owned parts with installation windows. These
+    mirror the backend_java ComponentController/GearService behavior point for point."""
+
     def setUp(self):
         self.athlete = User.objects.create_user(email="athlete@example.cc", password="x", name="Athlete")
         self.outsider = User.objects.create_user(email="outsider@example.cc", password="x", name="Outsider")
         self.bike = Bike.objects.create(athlete=self.athlete, name="Tarmac")
+        self.gravel = Bike.objects.create(athlete=self.athlete, name="Crocodile")
+
+    def _component(self, **kwargs):
+        defaults = {"athlete": self.athlete, "name": "Chain", "type": "chain"}
+        defaults.update(kwargs)
+        return Component.objects.create(**defaults)
+
+    def _fit(self, component, bike, installed_on="2026-01-01", removed_on=None):
+        return ComponentInstallation.objects.create(
+            component=component, bike=bike, installed_on=installed_on, removed_on=removed_on
+        )
+
+    def _ride(self, bike, start_day, **kwargs):
+        # Direct ORM insert, bike link included: these tests exercise the create-backfill
+        # read path, which reads the bike's rides straight from the database. The live
+        # link/mark/delete paths that drive the per-activity deltas are covered by
+        # ComponentMileageTests below, which therefore needs the full config.urls.
+        year, month, day = (int(p) for p in start_day.split("-"))
+        defaults = {"sport": "bike", "name": "Ride", "distance_km": 10.0, "moving_time": 3600}
+        defaults.update(kwargs)
+        return Activity.objects.create(
+            athlete=self.athlete,
+            bike=bike,
+            start_date=datetime(year, month, day, 8, 0, tzinfo=UTC),
+            **defaults,
+        )
 
     def test_create_component(self):
         response = _bearer_client(self.athlete).post(
             f"/v1/gear/bikes/{self.bike.id}/components",
-            {"name": "Chain", "limit_km": 4000, "km": 100, "model": "KMC X11SL"},
+            {"name": "Chain", "type": "chain", "limit_km": 4000, "km": 100, "model": "KMC X11SL"},
             format="json",
         )
         self.assertEqual(response.status_code, 201)
         data = response.json()
         self.assertEqual(data["name"], "Chain")
-        self.assertEqual(data["bike_id"], self.bike.id)
+        self.assertEqual(data["type"], "chain")
         self.assertEqual(data["km"], 100)
+        self.assertEqual(data["current_bike_id"], self.bike.id)
+        self.assertEqual(
+            data["installations"],
+            [
+                {
+                    "bike_id": self.bike.id,
+                    "installed_on": str(timezone.localdate()),
+                    "removed_on": None,
+                }
+            ],
+        )
 
-    def test_create_component_defaults_km_to_zero(self):
+    def test_create_component_defaults(self):
+        response = _bearer_client(self.athlete).post(f"/v1/gear/bikes/{self.bike.id}/components", {}, format="json")
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data["type"], "other")
+        self.assertEqual(data["km"], 0)
+        self.assertEqual(data["hours"], 0)
+        self.assertEqual(data["rides"], 0)
+        self.assertIsNone(data["limit_km"])
+        self.assertIsNone(data["limit_hours"])
+        self.assertIsNone(data["limit_days"])
+
+    def test_create_unfitted_component(self):
+        response = _bearer_client(self.athlete).post("/v1/gear/components", {"name": "Spare tube"}, format="json")
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertIsNone(data["current_bike_id"])
+        self.assertEqual(data["installations"], [])
+
+    def test_create_with_past_fitted_date_backfills_from_window(self):
+        # Issue #690's create-with-past-fitted-date rule: the part's totals start out as the
+        # rides on that bike since fitted_on - and ONLY those (a ride before the fitting
+        # date and a ride on another bike are ignored).
+        bike_b = self.bike
+        other = self.gravel
+        self._ride(bike_b, "2026-01-10", distance_km=40.4, moving_time=5400)  # round -> 40 km
+        self._ride(bike_b, "2025-12-20", distance_km=10.0, moving_time=3600)
+        self._ride(other, "2026-01-15", distance_km=25.0, moving_time=3600)
+
         response = _bearer_client(self.athlete).post(
-            f"/v1/gear/bikes/{self.bike.id}/components", {"name": "Tyres", "limit_km": 5000}, format="json"
+            "/v1/gear/components",
+            {"name": "Chain", "type": "chain", "bike_id": bike_b.id, "installed_on": "2026-01-01"},
+            format="json",
         )
         self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["km"], 0)
+        data = response.json()
+        self.assertEqual(data["km"], 40)
+        self.assertAlmostEqual(data["hours"], 1.5)
+        self.assertEqual(data["rides"], 1)
+        self.assertEqual(data["current_bike_id"], bike_b.id)
+
+    def test_backfill_adds_on_top_of_manual_starting_km(self):
+        self._ride(self.bike, "2026-01-10", distance_km=40.4, moving_time=5400)
+        response = _bearer_client(self.athlete).post(
+            "/v1/gear/components",
+            {
+                "name": "Used chain",
+                "type": "chain",
+                "bike_id": self.bike.id,
+                "km": 100,
+                "installed_on": "2026-01-01",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["km"], 140)
+
+    def test_create_unknown_type_is_400(self):
+        response = _bearer_client(self.athlete).post(
+            "/v1/gear/components", {"name": "X", "type": "groupset"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_one_per_type_conflict(self):
+        chain = self._component(name="Chain 1")
+        self._fit(chain, self.bike)
+        client = _bearer_client(self.athlete)
+
+        conflict = client.post(
+            "/v1/gear/components", {"name": "Chain 2", "type": "chain", "bike_id": self.bike.id}, format="json"
+        )
+        self.assertEqual(conflict.status_code, 409)
+        # A rolled-back conflict must not leave the second chain behind unfitted.
+        self.assertFalse(Component.objects.filter(name="Chain 2").exists())
+
+        # MULTI_ALLOWED types may be fitted twice...
+        tube1 = client.post(
+            "/v1/gear/components",
+            {"name": "Tube 1", "type": "inner_tube", "bike_id": self.bike.id},
+            format="json",
+        )
+        self.assertEqual(tube1.status_code, 201)
+        tube2 = client.post(
+            "/v1/gear/components",
+            {"name": "Tube 2", "type": "inner_tube", "bike_id": self.bike.id},
+            format="json",
+        )
+        self.assertEqual(tube2.status_code, 201)
+
+        # ...but only over the same dates on the same bike: a chain fitted to another bike
+        # never conflicts with one open on Tarmac...
+        gravel_chain = client.post(
+            "/v1/gear/components",
+            {"name": "Gravel chain", "type": "chain", "bike_id": self.gravel.id, "installed_on": "2026-03-01"},
+            format="json",
+        )
+        self.assertEqual(gravel_chain.status_code, 201)
+
+        # ...and on the same bike, a replacement fitted AFTER the current window closed is
+        # fine - the check is a window overlap, not a per-bike type quota.
+        ComponentInstallation.objects.filter(component=chain, bike=self.bike).update(removed_on="2026-06-01")
+        replacement = client.post(
+            "/v1/gear/components",
+            {"name": "Chain 3", "type": "chain", "bike_id": self.bike.id, "installed_on": "2026-08-01"},
+            format="json",
+        )
+        self.assertEqual(replacement.status_code, 201)
+
+    def test_body_bike_conflicts_with_path_bike(self):
+        response = _bearer_client(self.athlete).post(
+            f"/v1/gear/bikes/{self.bike.id}/components",
+            {"name": "Chain", "type": "chain", "bike_id": self.gravel.id},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_body_bike_of_another_athlete_is_400(self):
+        stranger = User.objects.create_user(email="stranger@example.cc", password="x", name="Stranger")
+        stranger_bike = Bike.objects.create(athlete=stranger, name="Stranger bike")
+        response = _bearer_client(self.athlete).post(
+            "/v1/gear/components", {"name": "Chain", "bike_id": stranger_bike.id}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_list_components_includes_fitted_unfitted_and_retired(self):
+        fitted = self._component(name="Fitted chain")
+        self._fit(fitted, self.bike)
+        self._component(name="Spare tube", type="inner_tube")
+        retired = self._component(name="Retired chain", retired_on="2026-01-15")
+        self._fit(retired, self.gravel, removed_on="2026-01-15")
+
+        response = _bearer_client(self.athlete).get("/v1/gear/components")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        # All three parts list, fitted or not. Order: Java's findByAthleteIdOrderByIdDesc
+        # leans on auto-increment ids; Django ids here are random prefixed strings, so the
+        # order_by("-id") (same pattern as the bikes list) is only a stable tie-break, not
+        # "newest first" - assert membership instead.
+        self.assertEqual(sorted(c["name"] for c in data), ["Fitted chain", "Retired chain", "Spare tube"])
+        by_name = {c["name"]: c for c in data}
+        self.assertEqual(by_name["Fitted chain"]["current_bike_id"], self.bike.id)
+        self.assertIsNone(by_name["Spare tube"]["current_bike_id"])
+        self.assertIsNone(by_name["Retired chain"]["current_bike_id"])
+
+    def test_component_types_endpoint(self):
+        response = _bearer_client(self.athlete).get("/v1/gear/component-types")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["data"]
+        self.assertEqual(len(data), 21)
+        self.assertEqual(data[0], {"type": "chain", "limit_km": 4000, "limit_days": None})
+        by_type = {entry["type"]: entry for entry in data}
+        self.assertEqual(by_type["tubeless_sealant"], {"type": "tubeless_sealant", "limit_km": None, "limit_days": 120})
+        self.assertEqual(by_type["bar_tape"], {"type": "bar_tape", "limit_km": 10000, "limit_days": 365})
+        self.assertEqual(by_type["saddle"], {"type": "saddle", "limit_km": None, "limit_days": None})
 
     def test_patch_component(self):
-        component = Component.objects.create(bike=self.bike, name="Chain", limit_km=4000, km=100)
+        component = self._component(name="Chain", limit_km=4000, km=100)
+        self._fit(component, self.bike)
         response = _bearer_client(self.athlete).patch(f"/v1/gear/components/{component.id}", {"km": 200}, format="json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["km"], 200)
 
+    def test_patch_window_shift_still_checks_one_per_type(self):
+        other_chain = self._component(name="Other chain")
+        self._fit(other_chain, self.bike, installed_on="2026-01-01", removed_on="2026-06-01")
+        my_chain = self._component(name="My chain")
+        self._fit(my_chain, self.bike, installed_on="2026-07-01")
+
+        response = _bearer_client(self.athlete).patch(
+            f"/v1/gear/components/{my_chain.id}", {"installed_on": "2026-03-01"}, format="json"
+        )
+        self.assertEqual(response.status_code, 409)
+        my_chain.refresh_from_db()
+        open_window = my_chain.installations.filter(removed_on__isnull=True).first()
+        self.assertEqual(str(open_window.installed_on), "2026-07-01")  # rolled back untouched
+
+    def test_patch_installed_on_when_not_fitted_is_400(self):
+        component = self._component(name="Drawer part")
+        response = _bearer_client(self.athlete).patch(
+            f"/v1/gear/components/{component.id}", {"installed_on": "2026-03-01"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_patch_installed_on_after_retired_on_is_400(self):
+        component = self._component(name="Backwards chain")
+        self._fit(component, self.bike, installed_on="2026-01-01")
+        response = _bearer_client(self.athlete).patch(
+            f"/v1/gear/components/{component.id}",
+            {"installed_on": "2026-05-01", "retired_on": "2026-04-01"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        component.refresh_from_db()
+        self.assertIsNone(component.retired_on)
+
+    def test_patch_type_is_ignored(self):
+        # Java parity: ComponentUpdateRequest declares `type` but updateComponent never
+        # reads it - parts get replaced by creating a new component, not retyped.
+        component = self._component(name="Chain")
+        response = _bearer_client(self.athlete).patch(
+            f"/v1/gear/components/{component.id}", {"type": "wheelset"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200)
+        component.refresh_from_db()
+        self.assertEqual(component.type, "chain")
+
     def test_delete_component(self):
-        component = Component.objects.create(bike=self.bike, name="Chain", limit_km=4000)
+        component = self._component(name="Chain")
+        self._fit(component, self.bike)
         response = _bearer_client(self.athlete).delete(f"/v1/gear/components/{component.id}")
         self.assertEqual(response.status_code, 204)
         self.assertFalse(Component.objects.filter(pk=component.id).exists())
+        self.assertEqual(ComponentInstallation.objects.count(), 0)
 
     def test_service_with_reset_zeroes_km_and_creates_record(self):
-        component = Component.objects.create(bike=self.bike, name="Chain", limit_km=4000, km=3800)
+        component = self._component(name="Chain", limit_km=4000, km=3800)
         response = _bearer_client(self.athlete).post(
             f"/v1/gear/components/{component.id}/service",
             {"action": "replaced", "reset": True, "note": "New chain"},
@@ -229,7 +501,7 @@ class ComponentViewTests(TestCase):
         self.assertEqual(component.service_records.count(), 1)
 
     def test_service_with_reset_omitted_defaults_to_true(self):
-        component = Component.objects.create(bike=self.bike, name="Chain", limit_km=4000, km=3800)
+        component = self._component(name="Chain", km=3800)
         response = _bearer_client(self.athlete).post(
             f"/v1/gear/components/{component.id}/service", {"action": "replaced"}, format="json"
         )
@@ -238,7 +510,7 @@ class ComponentViewTests(TestCase):
         self.assertEqual(component.km, 0)
 
     def test_service_without_reset_leaves_km_unchanged(self):
-        component = Component.objects.create(bike=self.bike, name="Chain", limit_km=4000, km=3800)
+        component = self._component(name="Chain", km=3800)
         response = _bearer_client(self.athlete).post(
             f"/v1/gear/components/{component.id}/service",
             {"action": "inspected", "reset": False},
@@ -250,9 +522,7 @@ class ComponentViewTests(TestCase):
         self.assertEqual(component.service_records.count(), 1)
 
     def test_service_date_defaults_to_today(self):
-        from django.utils import timezone
-
-        component = Component.objects.create(bike=self.bike, name="Chain", limit_km=4000)
+        component = self._component(name="Chain")
         response = _bearer_client(self.athlete).post(
             f"/v1/gear/components/{component.id}/service", {"action": "cleaned", "reset": False}, format="json"
         )
@@ -262,12 +532,14 @@ class ComponentViewTests(TestCase):
     def test_outsider_cannot_create_component(self):
         client = _delegated_client(self.outsider, self.athlete, scopes=["activities:read"])
         response = client.post(
-            f"/v1/gear/bikes/{self.bike.id}/components", {"name": "Chain", "limit_km": 4000}, format="json"
+            f"/v1/gear/bikes/{self.bike.id}/components", {"name": "Chain", "type": "chain"}, format="json"
         )
         self.assertEqual(response.status_code, 403)
 
-    def test_outsider_cannot_patch_or_service_component(self):
-        component = Component.objects.create(bike=self.bike, name="Chain", limit_km=4000)
+    def test_outsider_cannot_patch_or_service_unfitted_component(self):
+        # #690 permissions: component.athlete_id is checked directly - an unfitted part
+        # (no bike to hop through) is still protected.
+        component = self._component(name="Drawer part")
         client = _delegated_client(self.outsider, self.athlete, scopes=["activities:read"])
         self.assertEqual(client.patch(f"/v1/gear/components/{component.id}", {"km": 1}, format="json").status_code, 403)
         self.assertEqual(
@@ -276,6 +548,207 @@ class ComponentViewTests(TestCase):
             ).status_code,
             403,
         )
+
+
+class ComponentMileageTests(TestCase):
+    """#690: component km/hours/rides follow the same activity-change paths as the bike
+    counters (#689): link/unlink/swap (PATCH), duplicate mark/unmark, delete and delete-all,
+    plus the component PATCH window-shift re-sync. Driven through the API entry points like
+    activities/tests/test_gear_hours.py - this needs the full config.urls (activity
+    endpoints), so no gear_urlconf override here."""
+
+    def setUp(self):
+        self.athlete = User.objects.create_user(email="component-mileage@example.cc", password="x", name="Athlete")
+        self.client = _bearer_client(self.athlete)
+        self.bike = Bike.objects.create(athlete=self.athlete, name="Tarmac")
+        self.gravel = Bike.objects.create(athlete=self.athlete, name="Crocodile")
+
+    def _component(self, bike=None, installed_on="2026-01-01", removed_on=None, **kwargs):
+        defaults = {"name": "Chain", "type": "chain"}
+        defaults.update(kwargs)
+        component = Component.objects.create(athlete=self.athlete, **defaults)
+        if bike is not None:
+            ComponentInstallation.objects.create(
+                component=component, bike=bike, installed_on=installed_on, removed_on=removed_on
+            )
+        return component
+
+    def _ride(self, bike, start_day, **kwargs):
+        # Activities start UNLINKED (bike=None) so the test drives when the mileage deltas
+        # apply through the PATCH; the create-backfill tests in ComponentViewTests seed
+        # pre-linked rows straight through the ORM instead.
+        year, month, day = (int(p) for p in start_day.split("-"))
+        defaults = {"sport": "bike", "name": "Ride", "distance_km": 10.0, "moving_time": 3600}
+        defaults.update(kwargs)
+        return Activity.objects.create(
+            athlete=self.athlete,
+            bike=bike,
+            start_date=datetime(year, month, day, 8, 0, tzinfo=UTC),
+            **defaults,
+        )
+
+    def _link(self, activity, bike_id):
+        response = self.client.patch(f"/v1/activities/{activity.id}", {"bike_id": bike_id}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+
+    def _totals(self, component):
+        component.refresh_from_db()
+        return (component.km, round(component.hours, 2), component.rides)
+
+    def test_link_unlink_and_swap_move_component_totals_both_directions(self):
+        chain = self._component(self.bike)
+        gravel_chain = self._component(self.gravel, name="Gravel chain")
+        activity = self._ride(None, "2026-02-10", distance_km=40.4, moving_time=5400)
+
+        self._link(activity, self.bike.id)
+        self.assertEqual(self._totals(chain), (40, 1.5, 1))
+        # The component fitted to the OTHER bike is untouched by a Tarmac ride.
+        self.assertEqual(self._totals(gravel_chain), (0, 0.0, 0))
+
+        self._link(activity, self.gravel.id)  # swap: off the Tarmac chain, onto the gravel one
+        self.assertEqual(self._totals(chain), (0, 0.0, 0))
+        self.assertEqual(self._totals(gravel_chain), (40, 1.5, 1))
+
+        self._link(activity, None)  # unlink: back to zero, not negative
+        self.assertEqual(self._totals(gravel_chain), (0, 0.0, 0))
+
+    def test_ride_before_installed_on_not_counted(self):
+        chain = self._component(self.bike, installed_on="2026-03-01")
+        activity = self._ride(None, "2026-02-10")
+
+        self._link(activity, self.bike.id)
+
+        self.assertEqual(self._totals(chain), (0, 0.0, 0))
+        self.bike.refresh_from_db()
+        self.assertEqual((self.bike.distance_km, self.bike.rides), (10, 1))  # the bike still counts it
+
+    def test_ride_on_the_removed_day_is_not_counted(self):
+        # Windows are half-open: installed_on <= date < removed_on.
+        chain = self._component(self.bike, installed_on="2026-01-01", removed_on="2026-03-01")
+        inside = self._ride(None, "2026-02-28", distance_km=10.0)
+        on_removal_day = self._ride(None, "2026-03-01", distance_km=10.0)
+
+        self._link(inside, self.bike.id)
+        self.assertEqual(self._totals(chain), (10, 1.0, 1))
+        self._link(on_removal_day, self.bike.id)
+        self.assertEqual(self._totals(chain), (10, 1.0, 1))
+
+    def test_component_follows_windows_across_bikes(self):
+        chain = Component.objects.create(athlete=self.athlete, name="Chain", type="chain")
+        ComponentInstallation.objects.create(
+            component=chain, bike=self.bike, installed_on="2026-01-01", removed_on="2026-06-01"
+        )
+        ComponentInstallation.objects.create(component=chain, bike=self.gravel, installed_on="2026-07-01")
+        on_tarmac_in_window = self._ride(None, "2026-02-10", name="F1", distance_km=20.0)
+        on_gravel_in_window = self._ride(None, "2026-08-01", name="F2", distance_km=30.0)
+        on_tarmac_after_window = self._ride(None, "2026-08-15", name="F3", distance_km=40.0)
+
+        self._link(on_tarmac_in_window, self.bike.id)
+        self._link(on_gravel_in_window, self.gravel.id)
+        self._link(on_tarmac_after_window, self.bike.id)  # that bike's window closed: counts nowhere
+
+        # Only the two in-window rides count: 20 + 30 km, 2 x 1.0 h, 2 rides. The third ride
+        # is on a bike whose window for this chain closed before its date.
+        self.assertEqual(self._totals(chain), (50, 2.0, 2))
+
+    def test_duplicate_mark_retracts_and_unmark_restores(self):
+        chain = self._component(self.bike)
+        primary = self._ride(None, "2026-02-10", name="Primary", distance_km=20.0, moving_time=3600)
+        duplicate = self._ride(None, "2026-02-10", name="Duplicate", distance_km=10.0, moving_time=1800)
+        self._link(primary, self.bike.id)
+        self._link(duplicate, self.bike.id)
+        self.assertEqual(self._totals(chain), (30, 1.5, 2))
+
+        marked = self.client.patch(f"/v1/activities/{duplicate.id}", {"primary_activity_id": primary.id}, format="json")
+        self.assertEqual(marked.status_code, 200, marked.content)
+        self.assertEqual(self._totals(chain), (20, 1.0, 1))
+
+        unmarked = self.client.patch(f"/v1/activities/{duplicate.id}", {"primary_activity_id": None}, format="json")
+        self.assertEqual(unmarked.status_code, 200, unmarked.content)
+        self.assertEqual(self._totals(chain), (30, 1.5, 2))
+
+    def test_zero_distance_trainer_adds_hours_and_rides(self):
+        chain = self._component(self.bike)
+        activity = self._ride(None, "2026-02-10", distance_km=0.0, moving_time=5400)
+
+        self._link(activity, self.bike.id)
+
+        self.assertEqual(self._totals(chain), (0, 1.5, 1))
+
+    def test_zero_distance_and_zero_time_contributes_nothing(self):
+        # The single-activity guard: a ride with neither distance nor time contributes not
+        # even a ride, to any component.
+        chain = self._component(self.bike)
+        activity = self._ride(None, "2026-02-10", distance_km=0.0, moving_time=0, elapsed_seconds=0)
+
+        self._link(activity, self.bike.id)
+
+        self.assertEqual(self._totals(chain), (0, 0, 0))
+
+    def test_deleting_a_linked_activity_cancels_component_totals(self):
+        chain = self._component(self.bike)
+        activity = self._ride(None, "2026-02-10", distance_km=40.4, moving_time=5400)
+        self._link(activity, self.bike.id)
+
+        response = self.client.delete(f"/v1/activities/{activity.id}")
+
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(self._totals(chain), (0, 0.0, 0))
+
+    def test_delete_all_cancels_component_totals_exactly(self):
+        # Same rounding discipline as clear-all's bike backout: the aggregate is built from
+        # the same per-activity rounded values (hours re-rounded while summing), so awkward
+        # durations (37 s, 4321 s) cancel to exactly zero on every component.
+        chain_a = self._component(self.bike, name="Road chain")
+        chain_b = self._component(self.gravel, name="Gravel chain")
+        first = self._ride(None, "2026-02-10", name="C1", distance_km=10.0, moving_time=1800)
+        second = self._ride(None, "2026-02-11", name="C2", distance_km=0.2, moving_time=37)
+        third = self._ride(None, "2026-02-12", name="C3", distance_km=33.4, moving_time=4321, elapsed_seconds=4800)
+        self._link(first, self.bike.id)
+        self._link(second, self.bike.id)
+        self._link(third, self.gravel.id)
+        self.assertEqual(self._totals(chain_a), (10, 0.51, 2))
+        self.assertEqual(self._totals(chain_b), (33, 1.2, 1))
+
+        response = self.client.delete("/v1/activities")
+
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(self._totals(chain_a), (0, 0.0, 0))
+        self.assertEqual(self._totals(chain_b), (0, 0.0, 0))
+
+    def test_patch_window_backwards_adds_and_forwards_retracts(self):
+        chain = self._component(self.bike, installed_on="2026-02-01")  # the ride predates the window
+        activity = self._ride(None, "2026-01-15", distance_km=30.0, moving_time=3600)
+        self._link(activity, self.bike.id)
+        self.assertEqual(self._totals(chain), (0, 0.0, 0))
+
+        back = self.client.patch(f"/v1/gear/components/{chain.id}", {"installed_on": "2026-01-01"}, format="json")
+        self.assertEqual(back.status_code, 200, back.content)
+        self.assertEqual(self._totals(chain), (30, 1.0, 1))
+
+        forward = self.client.patch(f"/v1/gear/components/{chain.id}", {"installed_on": "2026-02-01"}, format="json")
+        self.assertEqual(forward.status_code, 200)
+        self.assertEqual(self._totals(chain), (0, 0.0, 0))
+
+    def test_patch_retire_closes_the_open_window(self):
+        activity = self._ride(None, "2026-03-15", distance_km=50.0, moving_time=7200)
+        self._link(activity, self.bike.id)
+        # Fitted after the ride was linked, with a manual baseline: retiring only closes the
+        # window - it never rewrites the part's accumulated totals.
+        chain = self._component(self.bike, installed_on="2026-01-01", name="Dead chain", km=200, hours=2.0, rides=2)
+
+        response = self.client.patch(f"/v1/gear/components/{chain.id}", {"retired_on": "2026-04-01"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["retired_on"], "2026-04-01")
+        self.assertIsNone(data["current_bike_id"])
+        self.assertEqual(data["km"], 200)
+        window = chain.installations.first()
+        self.assertEqual(str(window.removed_on), "2026-04-01")
+
+        bike_list = self.client.get("/v1/gear/bikes")
+        by_id = {b["id"]: b for b in bike_list.json()["data"]}
+        self.assertEqual(by_id[self.bike.id]["components"], 0)
 
 
 @gear_urlconf

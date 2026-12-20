@@ -1244,16 +1244,78 @@ export interface Bike {
   components: number;
 }
 
+/** The component types the backends know (issue #690) - mirrors ComponentTypes.ALL in
+ * backend_java/ComponentTypes.java and the Django equivalent. Sending an unknown type to
+ * POST/PATCH /v1/gear/components is a 400. Keep in sync with both backends. */
+export const COMPONENT_TYPES = [
+  "chain",
+  "cassette",
+  "chainrings",
+  "tyre_front",
+  "tyre_rear",
+  "inner_tube",
+  "tubeless_sealant",
+  "brake_pads",
+  "brake_rotors",
+  "brake_fluid",
+  "bar_tape",
+  "cables_housing",
+  "bottom_bracket",
+  "jockey_wheels",
+  "headset",
+  "hubs_bearings",
+  "saddle",
+  "pedals",
+  "wheelset",
+  "power_meter",
+  "other",
+] as const;
+export type ComponentType = (typeof COMPONENT_TYPES)[number];
+
+/** One entry of a component's fitting history, oldest first. removed_on null = the part is on
+ * that bike; the last entry with removed_on null is the current fitting (there is none once the
+ * part is retired or unfitted). */
+export interface Installation {
+  bike_id: string;
+  installed_on: string;
+  removed_on: string | null;
+}
+
+/** Issue #690 component wire shape. The old `bike_id` field is gone - where the part lives now
+ * comes from current_bike_id / installations. km/hours/rides are the part's lifetime totals;
+ * the per-component limits are null when unset, and a non-null retired_on ends its life
+ * (retiring also closes the current fitting, so a retired part has current_bike_id null). */
 export interface Component {
   id: string;
-  bike_id: string;
+  type: ComponentType;
+  brand: string;
   name: string;
-  km: number;
-  limit_km: number;
   model: string;
+  km: number;
+  /** Hours, one decimal on the wire. */
+  hours: number;
+  rides: number;
+  limit_km: number | null;
+  limit_hours: number | null;
+  limit_days: number | null;
+  /** "YYYY-MM-DD"; non-null = end of life. */
+  retired_on: string | null;
+  /** Null when the part is not currently fitted to any bike. */
+  current_bike_id: string | null;
+  installations: Installation[];
+}
+
+/** One entry of GET /v1/gear/component-types - the create-form's suggested limits (prefills
+ * only, null = no suggested limit on that axis). The frontend must not hard-code its own copy
+ * of this table (issue #690); there is no suggested limit_hours today. */
+export interface ComponentTypeLimits {
+  type: ComponentType;
+  limit_km: number | null;
+  limit_days: number | null;
 }
 
 export interface BikeDetail extends Omit<Bike, "components"> {
+  /** The parts currently fitted to this bike (open installation), full component objects. */
   components: Component[];
 }
 

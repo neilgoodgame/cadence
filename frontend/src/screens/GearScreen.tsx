@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { BikesSection } from "./gear/BikesSection";
 import { ShoesSection } from "./gear/ShoesSection";
+import { UnfittedSection } from "./gear/UnfittedSection";
 import { type GearView, loadGearView, saveGearView } from "./gear/viewMode";
 
 const VIEWS: { value: GearView; label: string }[] = [
@@ -42,6 +43,7 @@ export function GearScreen() {
         </div>
       </div>
       <BikesSection view={view} />
+      <UnfittedSection />
       <ShoesSection view={view} />
     </div>
   );

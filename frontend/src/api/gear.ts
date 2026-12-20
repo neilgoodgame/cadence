@@ -4,6 +4,8 @@ import type {
   BikeDetail,
   BikeKind,
   Component,
+  ComponentType,
+  ComponentTypeLimits,
   DataList,
   ServiceAction,
   ServiceRecord,
@@ -41,18 +43,58 @@ export function deleteBike(id: string): Promise<void> {
   return apiFetch<void>(`/v1/gear/bikes/${id}`, { method: "DELETE" });
 }
 
+/** The athlete's components, fitted or not (issue #690). The bike-detail embed
+ * (getBike) only lists currently-fitted parts, so this is what feeds the "Not fitted" list. */
+export function listComponents(): Promise<DataList<Component>> {
+  return apiFetch<DataList<Component>>("/v1/gear/components");
+}
+
+/** Per-type suggested limits for the add-component form - prefills only, and the source of
+ * truth (the frontend must not hard-code its own copy of the table, issue #690). */
+export function listComponentTypes(): Promise<DataList<ComponentTypeLimits>> {
+  return apiFetch<DataList<ComponentTypeLimits>>("/v1/gear/component-types");
+}
+
+/** Body for POST /v1/gear/bikes/{bikeId}/components (and POST /v1/gear/components). An unknown
+ * `type` is a 400; a second one-per-type part on one bike with an overlapping window is a 409. */
 export interface ComponentInput {
-  name: string;
-  limit_km: number;
-  km?: number;
+  name?: string;
+  type?: ComponentType;
+  brand?: string;
   model?: string;
+  km?: number;
+  limit_km?: number;
+  limit_hours?: number;
+  limit_days?: number;
+  /** "YYYY-MM-DD"; defaults to today on the server when a bike is given. */
+  installed_on?: string;
+  /** Only meaningful on POST /v1/gear/components - the bikes/{bikeId}/components shortcut takes
+   * the bike from the path, and a body bike_id that conflicts with it is a 400. */
+  bike_id?: string;
+}
+
+/** Body for PATCH /v1/gear/components/{id}. The backends treat an omitted field AND an explicit
+ * null as "leave unchanged", so clearing a limit must be sent as 0 - the UI reads limit <= 0 as
+ * "no limit". `installed_on` edits the current fitting's date (re-runs its totals);
+ * `retired_on` closes the fitting (end of life). */
+export interface ComponentUpdateInput {
+  name?: string;
+  type?: ComponentType;
+  brand?: string;
+  model?: string;
+  km?: number;
+  limit_km?: number;
+  limit_hours?: number;
+  limit_days?: number;
+  installed_on?: string;
+  retired_on?: string;
 }
 
 export function createComponent(bikeId: string, input: ComponentInput): Promise<Component> {
   return apiFetch<Component>(`/v1/gear/bikes/${bikeId}/components`, { method: "POST", body: input });
 }
 
-export function updateComponent(id: string, input: Partial<ComponentInput>): Promise<Component> {
+export function updateComponent(id: string, input: ComponentUpdateInput): Promise<Component> {
   return apiFetch<Component>(`/v1/gear/components/${id}`, { method: "PATCH", body: input });
 }
 
