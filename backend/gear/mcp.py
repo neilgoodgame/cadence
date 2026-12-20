@@ -30,7 +30,9 @@ def _bike_summary(bike: Bike) -> dict[str, Any]:
         "distance_km": bike.distance_km,
         "hours": bike.hours,
         "rides": bike.rides,
-        "components": bike.components.count(),
+        # #690: "components on this bike" means open installations on it (a part that moved
+        # away or was retired stops counting) - same rule as gear/serializers.py.
+        "components": bike.component_installations.filter(removed_on__isnull=True).count(),
     }
 
 

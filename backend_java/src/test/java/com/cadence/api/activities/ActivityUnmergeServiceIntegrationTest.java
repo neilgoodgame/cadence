@@ -10,6 +10,10 @@ import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.UnprocessableEntityException;
 import com.cadence.api.gear.Bike;
 import com.cadence.api.gear.BikeRepository;
+import com.cadence.api.gear.Component;
+import com.cadence.api.gear.ComponentInstallation;
+import com.cadence.api.gear.ComponentInstallationRepository;
+import com.cadence.api.gear.ComponentRepository;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.uploads.Upload;
 import com.cadence.api.uploads.UploadRepository;
@@ -20,6 +24,8 @@ import com.cadence.api.users.UserRepository;
 import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +60,10 @@ class ActivityUnmergeServiceIntegrationTest extends IntegrationTest {
 	private ActivityService activityService;
 	@Autowired
 	private BikeRepository bikeRepository;
+	@Autowired
+	private ComponentRepository componentRepository;
+	@Autowired
+	private ComponentInstallationRepository installationRepository;
 
 	private User newAthlete(String email) {
 		User user = new User();
@@ -127,6 +137,27 @@ class ActivityUnmergeServiceIntegrationTest extends IntegrationTest {
 	private void link(Activity activity, String bikeId) {
 		activityService.updateActivity(activityRepository.findById(activity.getId()).orElseThrow(),
 				Map.of("bike_id", bikeId));
+	}
+
+	private Component newComponent(User athlete, String type, String name) {
+		Component component = new Component();
+		component.setAthlete(athlete);
+		component.setType(type);
+		component.setName(name);
+		return componentRepository.save(component);
+	}
+
+	private void fit(Component component, Bike bike, LocalDate from, LocalDate to) {
+		ComponentInstallation installation = new ComponentInstallation();
+		installation.setComponent(component);
+		installation.setBike(bike);
+		installation.setInstalledOn(from);
+		installation.setRemovedOn(to);
+		installationRepository.save(installation);
+	}
+
+	private Component reload(Component component) {
+		return componentRepository.findById(component.getId()).orElseThrow();
 	}
 
 	@Test
@@ -375,5 +406,55 @@ class ActivityUnmergeServiceIntegrationTest extends IntegrationTest {
 		assertThat(reload(bikeA).getHours()).isCloseTo(hoursA, within(1e-6));
 		assertThat(reload(bikeB).getRides()).isEqualTo(1);
 		assertThat(reload(bikeB).getHours()).isCloseTo(hoursB, within(1e-6));
+	}
+
+	@Test
+	void mergeMovesComponentContributionsWithTheBikeCopyAndUndoMovesThemBack() throws Exception {
+		// #690 counterpart to mergeMovesGearTotalsOntoTheCopiedBikeAndUndoMovesThemBack: the
+		// merge/undo bike-copy path drives components through the same applyBikeChange, so a
+		// component's ride contribution travels with the bike its installation is on. Copying
+		// bike_id off bikeA onto bikeB drags the target ride's component contribution off
+		// bikeA's part and onto bikeB's, and undo hands it back exactly.
+		User athlete = newAthlete("component-merge-copy@example.cc");
+		Activity target = uploadedTarget(athlete);
+		LocalDate rideDate = target.getStartDate().atZone(ZoneOffset.UTC).toLocalDate();
+		Bike bikeA = newBike(athlete, "Comp merge A");
+		Bike bikeB = newBike(athlete, "Comp merge B");
+		Activity source = sourceWithRecords(athlete, target.getStartDate(), 999, 500);
+		source.setMovingTime(1800);
+		source.setElapsedSeconds(1800);
+		source = activityRepository.save(source);
+
+		Component chainOnA = newComponent(athlete, "chain", "Comp merge chain A");
+		Component chainOnB = newComponent(athlete, "chain", "Comp merge chain B");
+		fit(chainOnA, bikeA, rideDate, null); // open window covering both rides' date
+		fit(chainOnB, bikeB, rideDate, null);
+
+		link(target, bikeA.getId()); // target's contribution lands on chainOnA
+		link(source, bikeB.getId()); // source's contribution lands on chainOnB
+		double hoursOnA = reload(chainOnA).getHours();
+		double hoursOnB = reload(chainOnB).getHours();
+		assertThat(reload(chainOnA).getRides()).isEqualTo(1);
+		assertThat(reload(chainOnB).getRides()).isEqualTo(1);
+		assertThat(hoursOnA).isGreaterThan(0.0);
+		assertThat(hoursOnB).isGreaterThan(0.0);
+
+		mergeService.runMerge(target.getId(), source.getId(), List.of("bike_id"), NullPolicy.OVERWRITE, 0, false, false);
+
+		// The copy moved target's bike A -> B: its contribution left chainOnA and joined
+		// source's on chainOnB (two rides now), exactly mirroring the bike-counter move.
+		assertThat(reload(chainOnA).getRides()).isZero();
+		assertThat(reload(chainOnA).getHours()).isCloseTo(0.0, within(1e-6));
+		assertThat(reload(chainOnB).getRides()).isEqualTo(2);
+		assertThat(reload(chainOnB).getHours()).isCloseTo(hoursOnA + hoursOnB, within(1e-6));
+
+		unmergeService.undoMerge(target.getId());
+
+		Activity restored = activityRepository.findById(target.getId()).orElseThrow();
+		assertThat(restored.getBike().getId()).isEqualTo(bikeA.getId()); // snapshot restored the link
+		assertThat(reload(chainOnA).getRides()).isEqualTo(1); // and undo moved the part's contribution back
+		assertThat(reload(chainOnA).getHours()).isCloseTo(hoursOnA, within(1e-6));
+		assertThat(reload(chainOnB).getRides()).isEqualTo(1);
+		assertThat(reload(chainOnB).getHours()).isCloseTo(hoursOnB, within(1e-6));
 	}
 }

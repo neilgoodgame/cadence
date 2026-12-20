@@ -27,6 +27,8 @@ import com.cadence.api.gear.Bike;
 import com.cadence.api.gear.BikeKind;
 import com.cadence.api.gear.BikeRepository;
 import com.cadence.api.gear.Component;
+import com.cadence.api.gear.ComponentInstallation;
+import com.cadence.api.gear.ComponentInstallationRepository;
 import com.cadence.api.gear.ComponentRepository;
 import com.cadence.api.gear.Shoe;
 import com.cadence.api.gear.ShoeModel;
@@ -96,6 +98,8 @@ class ImportReaderIntegrationTest extends IntegrationTest {
 	@Autowired
 	private ComponentRepository componentRepository;
 	@Autowired
+	private ComponentInstallationRepository installationRepository;
+	@Autowired
 	private ShoeRepository shoeRepository;
 	@Autowired
 	private ShoeModelRepository shoeModelRepository;
@@ -128,9 +132,15 @@ class ImportReaderIntegrationTest extends IntegrationTest {
 		bike = bikeRepository.save(bike);
 
 		Component component = new Component();
-		component.setBike(bike);
+		component.setAthlete(source);
 		component.setName("Chain");
-		componentRepository.save(component);
+		component = componentRepository.save(component);
+
+		ComponentInstallation chainFitting = new ComponentInstallation();
+		chainFitting.setComponent(component);
+		chainFitting.setBike(bike);
+		chainFitting.setInstalledOn(LocalDate.of(2026, 1, 1));
+		installationRepository.save(chainFitting);
 
 		ShoeModel shoeModel = new ShoeModel();
 		shoeModel.setManufacturer("ImportTestCo");
@@ -403,9 +413,15 @@ class ImportReaderIntegrationTest extends IntegrationTest {
 		bike = bikeRepository.save(bike);
 
 		Component component = new Component();
-		component.setBike(bike);
+		component.setAthlete(source);
 		component.setName("Chain");
-		componentRepository.save(component);
+		component = componentRepository.save(component);
+
+		ComponentInstallation chainFitting = new ComponentInstallation();
+		chainFitting.setComponent(component);
+		chainFitting.setBike(bike);
+		chainFitting.setInstalledOn(LocalDate.of(2026, 1, 1));
+		installationRepository.save(chainFitting);
 
 		ShoeModel shoeModel = new ShoeModel();
 		shoeModel.setManufacturer("ImportProgressCo");

@@ -199,7 +199,8 @@ public class ActivityOverlapDetectionService {
 		Activity saved = activityRepository.save(duplicate);
 		String bikeId = saved.getBike() == null ? null : saved.getBike().getId();
 		String shoeId = saved.getShoe() == null ? null : saved.getShoe().getId();
-		gearMileageService.applyDuplicateChange(bikeId, shoeId, saved.getDistanceKm(), saved.gearTimeSeconds(), false, true);
+		gearMileageService.applyDuplicateChange(bikeId, shoeId, saved.getDistanceKm(), saved.gearTimeSeconds(),
+				saved.getStartDate().atZone(java.time.ZoneOffset.UTC).toLocalDate(), false, true);
 		return primary;
 	}
 

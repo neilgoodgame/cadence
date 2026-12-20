@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createComponent, getBike, updateBike } from "../../api/gear";
+import { createComponent, getBike, listComponentTypes, updateBike, type ComponentInput } from "../../api/gear";
 import { Card } from "../../components/Card";
-import type { Bike } from "../../api/types";
+import { COMPONENT_TYPES, type Bike, type ComponentType } from "../../api/types";
+import { todayIso } from "../../lib/dates";
+import { WEAR_STATUS_COLOR, WEAR_STATUS_LABEL, type WearStatus, componentWearStatus } from "../../lib/gear";
 import { ComponentRow } from "./ComponentRow";
-import { WEAR_STATUS_COLOR, WEAR_STATUS_LABEL, type WearStatus, wearStatus } from "../../lib/gear";
 
 const inputStyle: React.CSSProperties = {
   padding: "6px 10px",
@@ -22,11 +23,41 @@ function worstStatus(statuses: WearStatus[]): WearStatus | null {
   return null;
 }
 
+const typeLabel = (t: string) => t.replace(/_/g, " ");
+
+interface AddComponentForm {
+  type: ComponentType;
+  name: string;
+  brand: string;
+  model: string;
+  limitKm: string;
+  limitHours: string;
+  limitDays: string;
+  fittedOn: string;
+}
+
+function emptyAddForm(): AddComponentForm {
+  return { type: "chain", name: "", brand: "", model: "", limitKm: "", limitHours: "", limitDays: "", fittedOn: todayIso() };
+}
+
+/** Suggested limits from GET /v1/gear/component-types for one type - prefills only, and only
+ * km/days axes have suggestions today (issue #690: the table is server data, not a frontend copy). */
+function prefillsFor(types: { type: ComponentType; limit_km: number | null; limit_days: number | null }[] | undefined, type: ComponentType) {
+  const entry = types?.find((t) => t.type === type);
+  return {
+    limitKm: entry?.limit_km != null ? String(entry.limit_km) : "",
+    limitHours: "",
+    limitDays: entry?.limit_days != null ? String(entry.limit_days) : "",
+  };
+}
+
 export function BikeCard({ bike }: { bike: Bike }) {
   const [expanded, setExpanded] = useState(false);
   const [adding, setAdding] = useState(false);
-  const [name, setName] = useState("");
-  const [limitKm, setLimitKm] = useState("");
+  const [form, setForm] = useState<AddComponentForm>(emptyAddForm);
+  // True once the athlete has typed in a limit field - then loading/re-switching the type stops
+  // overwriting their numbers with prefills.
+  const limitsTouched = useRef(false);
   const [editingDistance, setEditingDistance] = useState(false);
   const [distanceKmInput, setDistanceKmInput] = useState("");
   const queryClient = useQueryClient();
@@ -37,13 +68,32 @@ export function BikeCard({ bike }: { bike: Bike }) {
     enabled: expanded,
   });
 
+  const { data: componentTypes } = useQuery({
+    queryKey: ["component-types"],
+    queryFn: listComponentTypes,
+    enabled: expanded,
+  });
+
+  // First time the suggested-limit table arrives, seed the untouched add form with the current
+  // type's prefills (a fresh form may have mounted before the fetch resolved).
+  useEffect(() => {
+    if (!componentTypes || limitsTouched.current) return;
+    setForm((f) => ({ ...f, ...prefillsFor(componentTypes.data, f.type) }));
+  }, [componentTypes]);
+
+  const invalidateGearLists = () => {
+    queryClient.invalidateQueries({ queryKey: ["components"] });
+    queryClient.invalidateQueries({ queryKey: ["bikes"] });
+    queryClient.invalidateQueries({ queryKey: ["bike", bike.id] });
+  };
+
   const addMutation = useMutation({
-    mutationFn: () => createComponent(bike.id, { name, limit_km: Number(limitKm) }),
+    mutationFn: () => createComponent(bike.id, buildAddBody(form)),
     onSuccess: () => {
-      setName("");
-      setLimitKm("");
+      setForm(emptyAddForm());
+      limitsTouched.current = false;
       setAdding(false);
-      queryClient.invalidateQueries({ queryKey: ["bike", bike.id] });
+      invalidateGearLists();
     },
   });
 
@@ -61,7 +111,16 @@ export function BikeCard({ bike }: { bike: Bike }) {
     setEditingDistance(true);
   }
 
-  const overall = detail ? worstStatus(detail.components.map((c) => wearStatus(c.km, c.limit_km))) : null;
+  function chooseType(next: ComponentType) {
+    // Switching type re-seeds the limit prefills for the new type (that's the point of the
+    // suggestions), even over a touched-but-unparsed entry.
+    limitsTouched.current = false;
+    setForm((f) => ({ ...f, type: next, ...prefillsFor(componentTypes?.data, next) }));
+  }
+
+  const overall = detail
+    ? worstStatus(detail.components.map((c) => componentWearStatus(c)).filter((s): s is WearStatus => s !== null))
+    : null;
 
   return (
     <Card>
@@ -134,33 +193,125 @@ export function BikeCard({ bike }: { bike: Bike }) {
       {expanded && detail && (
         <div style={{ marginTop: 14 }}>
           {detail.components.map((component) => (
-            <ComponentRow key={component.id} bikeId={bike.id} component={component} />
+            <ComponentRow key={component.id} component={component} />
           ))}
 
           {adding ? (
-            <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center" }}>
-              <input placeholder="Chain" value={name} onChange={(e) => setName(e.target.value)} style={inputStyle} />
-              <input
-                placeholder="Limit km"
-                type="number"
-                value={limitKm}
-                onChange={(e) => setLimitKm(e.target.value)}
-                style={{ ...inputStyle, width: 100 }}
-              />
-              <button
-                onClick={() => addMutation.mutate()}
-                disabled={!name.trim() || !limitKm || addMutation.isPending}
-                style={{ border: "none", borderRadius: 6, background: "var(--ember)", color: "#fff", fontSize: 12, fontWeight: 700, padding: "6px 12px" }}
-              >
-                Add
-              </button>
-              <button onClick={() => setAdding(false)} style={{ border: "none", background: "none", color: "var(--ink3)", fontSize: 12 }}>
-                Cancel
-              </button>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10 }}>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <select
+                  aria-label="Component type"
+                  value={form.type}
+                  onChange={(e) => chooseType(e.target.value as ComponentType)}
+                  style={inputStyle}
+                >
+                  {COMPONENT_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {typeLabel(t)}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  aria-label="Name"
+                  placeholder="Name (empty = brand + model)"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  style={{ ...inputStyle, width: 180 }}
+                />
+                <input
+                  aria-label="Brand"
+                  placeholder="Brand"
+                  value={form.brand}
+                  onChange={(e) => setForm({ ...form, brand: e.target.value })}
+                  style={{ ...inputStyle, width: 100 }}
+                />
+                <input
+                  aria-label="Model"
+                  placeholder="Model"
+                  value={form.model}
+                  onChange={(e) => setForm({ ...form, model: e.target.value })}
+                  style={{ ...inputStyle, width: 160 }}
+                />
+              </div>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <label style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12, color: "var(--ink2)" }}>
+                  Limit km
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.limitKm}
+                    onChange={(e) => {
+                      limitsTouched.current = true;
+                      setForm({ ...form, limitKm: e.target.value });
+                    }}
+                    style={{ ...inputStyle, width: 80 }}
+                  />
+                </label>
+                <label style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12, color: "var(--ink2)" }}>
+                  Limit h
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.5}
+                    value={form.limitHours}
+                    onChange={(e) => {
+                      limitsTouched.current = true;
+                      setForm({ ...form, limitHours: e.target.value });
+                    }}
+                    style={{ ...inputStyle, width: 72 }}
+                  />
+                </label>
+                <label style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12, color: "var(--ink2)" }}>
+                  Limit days
+                  <input
+                    type="number"
+                    min={0}
+                    value={form.limitDays}
+                    onChange={(e) => {
+                      limitsTouched.current = true;
+                      setForm({ ...form, limitDays: e.target.value });
+                    }}
+                    style={{ ...inputStyle, width: 72 }}
+                  />
+                </label>
+                <label style={{ display: "flex", gap: 4, alignItems: "center", fontSize: 12, color: "var(--ink2)" }}>
+                  Fitted on
+                  <input
+                    type="date"
+                    value={form.fittedOn}
+                    onChange={(e) => setForm({ ...form, fittedOn: e.target.value })}
+                    style={inputStyle}
+                  />
+                </label>
+                <button
+                  onClick={() => addMutation.mutate()}
+                  disabled={!(form.name.trim() || form.model.trim() || form.brand.trim()) || addMutation.isPending}
+                  style={{ border: "none", borderRadius: 6, background: "var(--ember)", color: "#fff", fontSize: 12, fontWeight: 700, padding: "6px 12px" }}
+                >
+                  Add
+                </button>
+                <button
+                  onClick={() => {
+                    setAdding(false);
+                    setForm(emptyAddForm());
+                    limitsTouched.current = false;
+                  }}
+                  style={{ border: "none", background: "none", color: "var(--ink3)", fontSize: 12 }}
+                >
+                  Cancel
+                </button>
+              </div>
+              {addMutation.isError && addMutation.error && (
+                <div style={{ fontSize: 12, color: "#e0442e" }}>{addMutation.error.message}</div>
+              )}
             </div>
           ) : (
             <button
-              onClick={() => setAdding(true)}
+              onClick={() => {
+                setForm(emptyAddForm());
+                limitsTouched.current = false;
+                setAdding(true);
+              }}
               style={{ border: "none", background: "none", color: "var(--ember)", fontSize: 12, fontWeight: 600, marginTop: 10, padding: 0 }}
             >
               + Add component
@@ -170,4 +321,20 @@ export function BikeCard({ bike }: { bike: Bike }) {
       )}
     </Card>
   );
+}
+
+/** Only non-empty fields go on the wire; limits must be positive to count ("no limit" is left
+ * out entirely on create). */
+function buildAddBody(form: AddComponentForm): ComponentInput {
+  const body: ComponentInput = { type: form.type, installed_on: form.fittedOn };
+  if (form.name.trim()) body.name = form.name.trim();
+  if (form.brand.trim()) body.brand = form.brand.trim();
+  if (form.model.trim()) body.model = form.model.trim();
+  const km = Number(form.limitKm);
+  if (form.limitKm.trim() !== "" && km > 0) body.limit_km = km;
+  const hours = Number(form.limitHours);
+  if (form.limitHours.trim() !== "" && hours > 0) body.limit_hours = hours;
+  const days = Number(form.limitDays);
+  if (form.limitDays.trim() !== "" && days > 0) body.limit_days = days;
+  return body;
 }

@@ -350,7 +350,7 @@ public class ExportWriter {
 		long raceComments = raceCommentRepository.countByRaceAthleteId(athleteId);
 		return new ExportCounts(activities, courses, races, raceComments, workouts, scheduledWorkouts, thresholdHistory,
 				bestEfforts, bikeRepository.countByAthleteId(athleteId), shoeRepository.countByAthleteIdAndRetiredFalse(athleteId),
-				componentRepository.countByBikeAthleteId(athleteId));
+				componentRepository.countByAthleteId(athleteId));
 	}
 
 	private void writeActivities(String athleteId, Sport sportFilter, JsonGenerator generator, Progress progress) {
@@ -512,10 +512,10 @@ public class ExportWriter {
 		generator.writePOJOProperty("shoes", shoeResponses);
 		progress.tick(shoeResponses.size());
 
-		List<ComponentResponse> componentResponses = bikes.stream()
-				.flatMap(bike -> componentRepository.findByBikeId(bike.getId()).stream())
-				.map(gearMapper::toResponse)
-				.toList();
+		// #690: components are athlete-owned now - every component of the athlete exports,
+		// fitted or not, each with its full installation history (which bike it was on when).
+		// The old chain skipped un-fitted parts by walking bikes.
+		List<ComponentResponse> componentResponses = gearService.listComponentResponsesForAthlete(athleteId);
 		generator.writePOJOProperty("components", componentResponses);
 		progress.tick(componentResponses.size());
 

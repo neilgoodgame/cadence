@@ -24,6 +24,7 @@ from gear.mileage import (
     apply_shoe_change,
     gear_time_seconds,
     remove_bike_totals,
+    remove_component_totals,
     round_hours,
 )
 from gear.models import Bike, Shoe
@@ -382,20 +383,24 @@ class ActivityListView(APIView):
         # Aggregated per-gear (not a single rounded sum) so this exactly cancels out the
         # incremental deltas apply_bike_change/apply_shoe_change already applied one activity
         # at a time. Issue #689: bikes also carry hours/ride deltas, built with the same
-        # per-activity rounding rule for the same reason.
+        # per-activity rounding rule for the same reason. Issue #690: the same per-activity
+        # rows feed the component backout, which needs each ride's date to match installation
+        # windows — one query builds both accumulators.
         bike_totals: dict[str, list] = defaultdict(lambda: [0, 0.0, 0])  # [km, hours, rides]
         shoe_totals: dict[str, int] = defaultdict(int)
         # PR #707 review (finding 1): duplicate-marked activities are excluded - marking
         # already backed their contribution out of the gear totals (apply_duplicate_change),
         # so including them here subtracted them a second time.
-        for bike_id, distance_km, moving_time, elapsed_seconds in Activity.objects.filter(
+        component_rows: list[tuple] = []
+        for bike_id, start_date, distance_km, moving_time, elapsed_seconds in Activity.objects.filter(
             athlete_id=athlete_id, bike_id__isnull=False, primary_activity__isnull=True
-        ).values_list("bike_id", "distance_km", "moving_time", "elapsed_seconds"):
+        ).values_list("bike_id", "start_date", "distance_km", "moving_time", "elapsed_seconds"):
+            time_seconds = gear_time_seconds(moving_time, elapsed_seconds)
             totals = bike_totals[bike_id]
             totals[0] += round(distance_km)
-            time_seconds = gear_time_seconds(moving_time, elapsed_seconds)
             totals[1] = round(totals[1] + round_hours(time_seconds), 2)
             totals[2] += 1
+            component_rows.append((bike_id, start_date.date(), distance_km, time_seconds))
         for shoe_id, distance_km in Activity.objects.filter(
             athlete_id=athlete_id, shoe_id__isnull=False, primary_activity__isnull=True
         ).values_list("shoe_id", "distance_km"):
@@ -404,6 +409,7 @@ class ActivityListView(APIView):
             remove_bike_totals(bike_id, total_km, total_hours, total_rides)
         for shoe_id, total in shoe_totals.items():
             apply_shoe_change(shoe_id, None, total)
+        remove_component_totals(component_rows)
 
         # record is range-partitioned on ts into ~126 monthly partitions, so per-activity
         # cascade deletes each visit every partition; clear the records in one set-based statement
@@ -585,11 +591,14 @@ class ActivityDetailView(APIView):
             activity.save(update_fields=update_fields)
         if not was_duplicate:
             if "bike_id" in data:
+                # #690: the activity's date drives the component installation windows on
+                # both sides of the swap.
                 apply_bike_change(
                     old_bike_id,
                     new_bike_id,
                     activity.distance_km,
                     gear_time_seconds(activity.moving_time, activity.elapsed_seconds),
+                    activity.start_date.date(),
                 )
             if "shoe_id" in data:
                 apply_shoe_change(old_shoe_id, new_shoe_id, activity.distance_km)
@@ -613,7 +622,9 @@ class ActivityDetailView(APIView):
         # again - that was a double-retract, visible as negative rides/hours since #689.
         if activity.primary_activity_id is None:
             bike_time_seconds = gear_time_seconds(activity.moving_time, activity.elapsed_seconds)
-            apply_bike_change(activity.bike_id, None, activity.distance_km, bike_time_seconds)
+            apply_bike_change(
+                activity.bike_id, None, activity.distance_km, bike_time_seconds, activity.start_date.date()
+            )
             apply_shoe_change(activity.shoe_id, None, activity.distance_km)
         activity.delete()
         return Response(status=204)

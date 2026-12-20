@@ -67,12 +67,12 @@ class ActivityBikeGearTotalsByIdsIntegrationTest extends IntegrationTest {
 		ids.add(elapsedOnly.getId());
 		ids.add(duplicate.getId());
 
-		List<Object[]> rows = activityRepository.findBikeGearTotalsByIds(ids.toArray(String[]::new));
+		List<Object[]> rows = activityRepository.findVisibleBikeGearRowsByIds(ids.toArray(String[]::new));
 
 		assertThat(rows).hasSize(2); // the duplicate and the unrequested activity are left out
 		String bikeId = bike.getId();
 		assertThat(rows).allSatisfy(row -> assertThat(row[0]).isEqualTo(bikeId));
-		assertThat(rows.stream().map(row -> ((Number) row[1]).intValue()))
+		assertThat(rows.stream().map(row -> ((Number) row[3]).intValue()))
 				.containsExactlyInAnyOrder(3600, 1800); // moving time, else elapsed seconds
 		assertThat(unrequested.getId()).isNotIn(ids);
 	}

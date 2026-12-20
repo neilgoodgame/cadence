@@ -442,7 +442,8 @@ public class ActivityMergeApplyService {
 				if (result.newActivityValues().containsKey("bike_id")) {
 					String newBikeId = target.getBike() == null ? null : target.getBike().getId();
 					if (!Objects.equals(oldBikeId, newBikeId)) {
-						gearMileageService.applyBikeChange(oldBikeId, newBikeId, distanceKm, timeSeconds);
+						gearMileageService.applyBikeChange(oldBikeId, newBikeId, distanceKm, timeSeconds,
+								target.getStartDate().atZone(java.time.ZoneOffset.UTC).toLocalDate());
 					}
 				}
 				if (result.newActivityValues().containsKey("shoe_id")) {

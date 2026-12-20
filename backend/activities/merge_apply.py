@@ -248,13 +248,15 @@ def apply_merge_fields(
             old_shoe_id = target.shoe_id
             distance_km = target.distance_km
             time_seconds = gear_time_seconds(target.moving_time, target.elapsed_seconds)
+            # #690: the target's date keys the component installation windows on both sides.
+            activity_day = target.start_date.date()
             target_visible = target.primary_activity_id is None
             for field, value in new_activity_values.items():
                 setattr(target, field, value)
             target.save(update_fields=list(new_activity_values.keys()))
             if target_visible:
                 if "bike_id" in new_activity_values and target.bike_id != old_bike_id:
-                    apply_bike_change(old_bike_id, target.bike_id, distance_km, time_seconds)
+                    apply_bike_change(old_bike_id, target.bike_id, distance_km, time_seconds, activity_day)
                 if "shoe_id" in new_activity_values and target.shoe_id != old_shoe_id:
                     apply_shoe_change(old_shoe_id, target.shoe_id, distance_km)
 

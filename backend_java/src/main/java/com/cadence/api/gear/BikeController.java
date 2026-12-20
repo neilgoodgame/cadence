@@ -55,7 +55,9 @@ public class BikeController {
 	public BikeDetailResponse getBike(@PathVariable String id) {
 		Bike bike = gearService.getBike(id);
 		accessGuard.requireRead(bike.getAthlete().getId());
-		var components = gearService.listComponents(id).stream().map(gearMapper::toResponse).toList();
+		// #690: the parts on this bike are the ones with an open installation here now; each
+		// response also carries the part's full installation history.
+		var components = gearService.listComponentResponsesForBike(id);
 		var summary = new BikeDetailResponse.BikeSummary(bike.getId(), bike.getAthlete().getId(), bike.getName(),
 				bike.getKind(), bike.getGroupset(), bike.getDistanceKm(), bike.getHours(), bike.getRides());
 		return new BikeDetailResponse(summary, components);

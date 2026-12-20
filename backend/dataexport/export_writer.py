@@ -139,7 +139,9 @@ def _shoes_qs(athlete_id: str):
 
 
 def _components_qs(athlete_id: str):
-    return Component.objects.filter(bike__athlete_id=athlete_id)
+    # #690: components are athlete-owned now - every component of the athlete exports,
+    # fitted or not (the old chain walked bikes and skipped unfitted parts).
+    return Component.objects.filter(athlete_id=athlete_id)
 
 
 def _workouts_qs(athlete_id: str, sport: str | None):

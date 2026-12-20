@@ -4363,6 +4363,95 @@ paths:
         "204":
           description: Deleted.
 
+  /v1/gear/components:
+    get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
+      tags: [Gear]
+      summary: List components
+      operationId: listComponents
+      description: >
+        The athlete's components, fitted or not (#690). A component belongs to the athlete
+        and carries its fitting history (`installations`); `current_bike_id` is the bike
+        it is on now, or null when unfitted.
+      responses:
+        "200":
+          description: Components.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Component"
+    post:
+      security:
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
+      tags: [Gear]
+      summary: Add a component
+      operationId: createComponentFree
+      description: >
+        Adds a component to the athlete's gear, optionally already fitted: `bike_id` (+
+        `installed_on`) creates its first installation window. A part created fitted with a
+        PAST `installed_on` backfills its km/hours/rides from the non-duplicate rides on
+        that bike since then; the `km` body field remains a manual starting value added on
+        top. Unknown `type` is a 400; fitting a second component of a one-per-type type
+        onto the same bike over overlapping dates is a 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ComponentCreateBody"
+      responses:
+        "201":
+          description: Component added.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Component"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: A component of that type is already fitted to that bike over those dates.
+
+  /v1/gear/component-types:
+    get:
+      security:
+        - oauth2: [activities:read]
+        - bearerAuth: [activities:read]
+        - oauth2: [gear:write]
+        - bearerAuth: [gear:write]
+      tags: [Gear]
+      summary: List component types with suggested limits
+      operationId: listComponentTypes
+      description: >
+        The component type vocabulary with each type's suggested create-form limits
+        (null = no suggested limit on that axis). Prefills only - limits are free to
+        set; the data lives server-side (#690), not hard-coded in clients.
+      responses:
+        "200":
+          description: Type defaults.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type: { type: string, example: chain }
+                        limit_km: { type: integer, nullable: true, example: 4000 }
+                        limit_days: { type: integer, nullable: true }
+
   /v1/gear/bikes/{id}/components:
     parameters:
       - name: id
@@ -4377,20 +4466,16 @@ paths:
       summary: Add a component
       operationId: createComponent
       description: >
-        Tracks a wear part on the bike (chain, tyres, cassette, …) with a distance
-        limit so the app can flag service.
+        Shortcut for adding a component already fitted to this bike (#690): the path bike
+        becomes the component's installation bike; the body fields and backfill behavior are
+        identical to POST /v1/gear/components. A body `bike_id` conflicting with the path
+        bike is a 400.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [name, limit_km]
-              properties:
-                name: { type: string, example: Chain }
-                limit_km: { type: integer, example: 4000 }
-                km: { type: integer, default: 0, description: Distance already on the part. }
-                model: { type: string, example: KMC X11SL }
+              $ref: "#/components/schemas/ComponentCreateBody"
       responses:
         "201":
           description: Component added.
@@ -4398,6 +4483,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Component"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: A component of that type is already fitted to that bike over those dates.
 
   /v1/gear/components/{id}:
     parameters:
@@ -4412,7 +4501,12 @@ paths:
       tags: [Gear]
       summary: Update a component
       operationId: updateComponent
-      description: Adjust the limit, correct mileage, or change the fitted model.
+      description: >
+        Adjust the limits, correct mileage, or re-edit the fitting. `installed_on` edits
+        the CURRENT installation's fitted date and re-runs the totals over the changed
+        window dates (400 when the part is not currently fitted); `retired_on` marks the
+        part retired (end of life) and closes its open installation. Moving a part between
+        bikes is not part of this endpoint.
       requestBody:
         required: true
         content:
@@ -4421,9 +4515,15 @@ paths:
               type: object
               properties:
                 name: { type: string }
+                type: { type: string }
+                brand: { type: string }
                 limit_km: { type: integer }
+                limit_hours: { type: number }
+                limit_days: { type: integer }
                 km: { type: integer }
                 model: { type: string }
+                installed_on: { type: string, format: date }
+                retired_on: { type: string, format: date }
       responses:
         "200":
           description: Updated component.
@@ -7103,15 +7203,55 @@ components:
         rides: { type: integer }
         components: { type: integer, description: Count of tracked wear components., example: 5 }
 
+    ComponentCreateBody:
+      type: object
+      description: >
+        Create body for both POST /v1/gear/components and the bikes/{id}/components shortcut.
+        All fields optional; an unknown `type` is a 400.
+      properties:
+        name: { type: string, example: Chain, description: Optional - display falls back to "brand model". }
+        type:
+          type: string
+          description: Defaults to "other".
+          enum: [chain, cassette, chainrings, tyre_front, tyre_rear, inner_tube, tubeless_sealant, brake_pads, brake_rotors, brake_fluid, bar_tape, cables_housing, bottom_bracket, jockey_wheels, headset, hubs_bearings, saddle, pedals, wheelset, power_meter, other]
+        brand: { type: string, example: Shimano }
+        model: { type: string, example: CN-HG601 105/SLX 11-speed }
+        km: { type: integer, default: 0, description: Manual starting distance, added on top of any window backfill. }
+        limit_km: { type: integer, example: 4000, description: Prefillable per type via GET /v1/gear/component-types. }
+        limit_hours: { type: number }
+        limit_days: { type: integer }
+        bike_id: { type: string, nullable: true, description: Fitting bike (unfitted when absent). }
+        installed_on: { type: string, format: date, nullable: true, description: Fitting date; defaults to today when a bike is given. A past date backfills totals from the non-duplicate rides on that bike since then. }
+
     Component:
       type: object
+      description: >
+        A wear part owned by the athlete (#690). Totals (km/hours/rides) track the
+        non-duplicate activities on the bike the part was on that day, per
+        `installations`; a part with no open installation is unfitted but still exists.
       properties:
         id: { type: string }
-        bike_id: { type: string }
+        type: { type: string, example: chain }
+        brand: { type: string, example: Shimano }
         name: { type: string, example: Chain }
-        km: { type: integer, example: 4080 }
-        limit_km: { type: integer, example: 4000 }
         model: { type: string, example: KMC X11SL }
+        km: { type: integer, example: 2140 }
+        hours: { type: number, example: 78.5 }
+        rides: { type: integer, example: 41 }
+        limit_km: { type: integer, nullable: true, example: 4000 }
+        limit_hours: { type: number, nullable: true }
+        limit_days: { type: integer, nullable: true }
+        retired_on: { type: string, format: date, nullable: true, description: End of life; null while in service. }
+        current_bike_id: { type: string, nullable: true, example: bike_a }
+        installations:
+          type: array
+          description: Fitting windows, oldest first; the entry with null removed_on is the current one.
+          items:
+            type: object
+            properties:
+              bike_id: { type: string }
+              installed_on: { type: string, format: date }
+              removed_on: { type: string, format: date, nullable: true }
 
     Shoe:
       type: object

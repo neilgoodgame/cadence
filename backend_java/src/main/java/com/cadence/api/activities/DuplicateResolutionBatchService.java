@@ -201,7 +201,8 @@ public class DuplicateResolutionBatchService {
 			Activity saved = activityRepository.save(activity);
 			String bikeId = saved.getBike() == null ? null : saved.getBike().getId();
 			String shoeId = saved.getShoe() == null ? null : saved.getShoe().getId();
-			gearMileageService.applyDuplicateChange(bikeId, shoeId, saved.getDistanceKm(), saved.gearTimeSeconds(), true, false);
+			gearMileageService.applyDuplicateChange(bikeId, shoeId, saved.getDistanceKm(), saved.gearTimeSeconds(),
+					dateOf(saved), true, false);
 			reverted++;
 			affected = true;
 			LocalDate changedDate = dateOf(saved);

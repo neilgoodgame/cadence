@@ -3,6 +3,8 @@ from django.db import models
 from accounts.models import User
 from core.models import PrefixedIDModel
 
+from .component_types import COMPONENT_TYPE_CHOICES
+
 
 class Bike(PrefixedIDModel):
     id_prefix = "bike"
@@ -29,16 +31,68 @@ class Bike(PrefixedIDModel):
 
 
 class Component(PrefixedIDModel):
+    """Issue #690: athlete-owned parts, no longer tied to one bike. A part's bike fittings
+    live in ComponentInstallation rows (see below), so it can follow its athlete from bike
+    to bike; km/hours/rides stay in sync with the activities on the bike it was on that
+    day (gear/mileage.py)."""
+
     id_prefix = "cmp"
 
-    bike = models.ForeignKey(Bike, on_delete=models.CASCADE, related_name="components")
-    name = models.CharField(max_length=150)
+    athlete = models.ForeignKey(User, on_delete=models.CASCADE, related_name="components")
+    type = models.CharField(max_length=20, choices=COMPONENT_TYPE_CHOICES, blank=True, default="other")
+    name = models.CharField(max_length=150, blank=True, default="")
+    brand = models.CharField(max_length=150, blank=True, default="")
     km = models.IntegerField(default=0)
-    limit_km = models.IntegerField()
+    hours = models.FloatField(default=0)
+    rides = models.IntegerField(default=0)
+    limit_km = models.IntegerField(null=True, blank=True)
+    limit_hours = models.FloatField(null=True, blank=True)
+    limit_days = models.IntegerField(null=True, blank=True)
     model = models.CharField(max_length=150, blank=True, default="")
+    # End of life (#690). Non-null means the part is no longer in service; retiring it is
+    # applied together with closing the open installation so window math stays honest.
+    retired_on = models.DateField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(type__in=[choice[0] for choice in COMPONENT_TYPE_CHOICES]),
+                name="component_type_check",
+            ),
+        ]
 
     def __str__(self) -> str:
-        return f"{self.name} ({self.bike_id})"
+        return f"{self.name or self.type} ({self.athlete_id})"
+
+
+class ComponentInstallation(models.Model):
+    """One period during which a component was fitted to a bike (issue #690). The
+    component's totals track the activities on the bike it was on that day, so ride
+    contributions follow the part across bikes through these windows; a ride only counts
+    for the bike (and the parts fitted there) it was actually on. Windows never overlap
+    per component and there is at most one open (removed_on NULL) window, enforced in the
+    service layer and hard-guaranteed for the open case by the partial unique constraint
+    below. No Stripe-style id: windows are never addressed as API resources (same
+    internal-table convention as backend_java's ComponentInstallation entity)."""
+
+    component = models.ForeignKey(Component, on_delete=models.CASCADE, related_name="installations")
+    bike = models.ForeignKey(Bike, on_delete=models.CASCADE, related_name="component_installations")
+    installed_on = models.DateField()
+    # Null = still fitted. Exclusive upper bound of the window, like the mileage code's
+    # "date < removed_on" reading of the issue rule.
+    removed_on = models.DateField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["component"],
+                condition=models.Q(removed_on__isnull=True),
+                name="uq_one_open_installation",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.component_id} on {self.bike_id} from {self.installed_on}"
 
 
 class ServiceRecord(PrefixedIDModel):

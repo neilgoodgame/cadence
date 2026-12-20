@@ -1,6 +1,8 @@
+from datetime import date, timedelta
 from typing import Any
 
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import Prefetch, Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -16,7 +18,9 @@ from core.auth_context import authenticated_user, get_effective_athlete_id
 from core.exceptions import ConflictError, PayloadTooLargeError
 from core.permissions import user_is_admin, user_may_read, user_may_write
 
-from .models import Bike, Component, ServiceRecord, Shoe, ShoeModel, ShoeModelVersion, ShoePhoto
+from . import mileage
+from .component_types import COMPONENT_TYPE_VALUES, MULTI_ALLOWED_TYPES, suggested_limits
+from .models import Bike, Component, ComponentInstallation, ServiceRecord, Shoe, ShoeModel, ShoeModelVersion, ShoePhoto
 from .serializers import (
     BikeCreateSerializer,
     BikeDetailSerializer,
@@ -116,16 +120,138 @@ class BikeDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class ComponentListCreateView(APIView):
+# ---- components (issue #690: athlete-owned parts with installation windows) ----
+
+
+def _require_no_type_conflict(
+    bike_id: str, component_type: str, from_day: date, exclude_component_id: str | None
+) -> None:
+    """One-per-type (issue #690): at most one component of each type - except the
+    MULTI_ALLOWED_TYPES ones - may be fitted to a bike over any date range. Checked per
+    installation, against same-type windows overlapping [from_day, open) on that bike
+    (backend_java's findTypeConflicts: installed_on < to AND (removed_on IS NULL OR
+    removed_on > from), with to = far-future = no upper bound, and the fitted component
+    itself excluded)."""
+    if component_type in MULTI_ALLOWED_TYPES:
+        return
+    conflicts = (
+        ComponentInstallation.objects.filter(bike_id=bike_id)
+        .filter(component__type=component_type)
+        .exclude(component_id=exclude_component_id)
+        .filter(Q(removed_on__isnull=True) | Q(removed_on__gt=from_day))
+    )
+    if conflicts.exists():
+        raise ConflictError(f"A {component_type} is already fitted to that bike over those dates.")
+
+
+def _fit_component(component: Component, bike_id: str, installed_on: date, removed_on: date | None) -> None:
+    """Opens an installation window (after the one-per-type check). Backfill is the
+    caller's business - see _create_component and dataexport/import_reader.py."""
+    _require_no_type_conflict(bike_id, component.type, installed_on, component.id)
+    ComponentInstallation.objects.create(
+        component=component, bike_id=bike_id, installed_on=installed_on, removed_on=removed_on
+    )
+
+
+def _create_component(request: Request, component_athlete_id: str, shortcut_bike: Bike | None) -> Component:
+    """Mirrors backend_java's GearService.createComponent: type default "other", unknown
+    type -> 400; installed_on defaults to today when a bike is given; a body bike_id that
+    conflicts with the path bike -> 400; another athlete's bike -> 400; one-per-type ->
+    409; then a create-with-past-fitted-date backfill adds the window's rides on top of
+    any manual starting km in the body."""
+    serializer = ComponentCreateSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = serializer.validated_data
+
+    component_type = data.get("type") or "other"
+    if component_type not in COMPONENT_TYPE_VALUES:
+        raise ValidationError({"type": f"Unknown component type: {component_type}"})
+
+    bike = shortcut_bike
+    body_bike_id = data.get("bike_id")
+    if body_bike_id:
+        if bike is not None and bike.id != body_bike_id:
+            raise ValidationError({"bike_id": "bike_id in the body conflicts with the bike in the path."})
+        bike = get_object_or_404(Bike, pk=body_bike_id)
+        if bike.athlete_id != component_athlete_id:
+            raise ValidationError({"bike_id": "That bike belongs to another athlete."})
+
+    with transaction.atomic():
+        component = Component.objects.create(
+            athlete_id=component_athlete_id,
+            type=component_type,
+            brand=data.get("brand") or "",
+            name=data.get("name") or "",
+            model=data.get("model") or "",
+            km=data.get("km") or 0,
+            limit_km=data.get("limit_km"),
+            limit_hours=data.get("limit_hours"),
+            limit_days=data.get("limit_days"),
+        )
+        if bike is not None:
+            installed_on = data.get("installed_on") or timezone.localdate()
+            _fit_component(component, bike.id, installed_on, None)
+            rows = mileage.component_window_rows(bike.id, installed_on, None)
+            mileage.apply_component_rides(component, rows)
+    return component
+
+
+class ComponentListView(APIView):
+    """GET /v1/gear/components + POST /v1/gear/components (issue #690): the athlete's
+    components, fitted or not (#695's move/unfit features lean on this being a full list;
+    the UI gear screen groups by bike with current_bike_id/installations telling it where
+    each part lives)."""
+
+    def get(self, request: Request) -> Response:
+        _, athlete_id = get_effective_athlete_id(request)
+        _require_read(request, athlete_id)
+        # One assembly per athlete rather than one per component (Java does one
+        # assembly; prefetch keeps Django to the same shape). Oldest window first, so the
+        # response's installations list matches findByComponentIdOrderByInstalledOnAsc.
+        components = (
+            Component.objects.filter(athlete_id=athlete_id)
+            .order_by("-id")
+            .prefetch_related(
+                Prefetch("installations", queryset=ComponentInstallation.objects.order_by("installed_on", "id"))
+            )
+        )
+        return Response({"data": ComponentSerializer(components, many=True).data})
+
+    def post(self, request: Request) -> Response:
+        _, athlete_id = get_effective_athlete_id(request)
+        _require_write(request, athlete_id)
+        component = _create_component(request, athlete_id, None)
+        return Response(ComponentSerializer(component).data, status=status.HTTP_201_CREATED)
+
+
+class ComponentTypesView(APIView):
+    """GET /v1/gear/component-types (issue #690): the suggested-limit prefills as shared
+    server data - the add form reads this instead of carrying its own copy of the table."""
+
+    def get(self, request: Request) -> Response:
+        _, athlete_id = get_effective_athlete_id(request)
+        _require_read(request, athlete_id)
+        data = []
+        for component_type in COMPONENT_TYPE_VALUES:
+            limit_km, limit_days = suggested_limits(component_type)
+            data.append({"type": component_type, "limit_km": limit_km, "limit_days": limit_days})
+        return Response({"data": data})
+
+
+class BikeComponentCreateView(APIView):
+    """POST /v1/gear/bikes/{bikeId}/components - shortcut kept for parity with the old
+    shape (issue #690): "add a component to this bike" in one step, the path bike also
+    becomes the component's installation bike. A body bike_id conflicting with the path
+    bike is a 400, not a silent choice."""
+
     def post(self, request: Request, id: str) -> Response:
         bike = get_object_or_404(Bike, pk=id)
         sub, _ = get_effective_athlete_id(request)
         if not user_may_write(sub, bike.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
-
-        serializer = ComponentCreateSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        component = Component.objects.create(bike=bike, **serializer.validated_data)
+        # Java creates the part for the BIKE's athlete (a coach's writes land in the
+        # athlete's garage, not the coach's own).
+        component = _create_component(request, bike.athlete_id, bike)
         return Response(ComponentSerializer(component).data, status=status.HTTP_201_CREATED)
 
 
@@ -133,18 +259,70 @@ class ComponentDetailView(APIView):
     def patch(self, request: Request, id: str) -> Response:
         component = get_object_or_404(Component, pk=id)
         sub, _ = get_effective_athlete_id(request)
-        if not user_may_write(sub, component.bike.athlete_id):
+        if not user_may_write(sub, component.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
 
-        serializer = ComponentUpdateSerializer(component, data=request.data, partial=True)
+        serializer = ComponentUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        serializer.save()
+        data = serializer.validated_data
+
+        with transaction.atomic():
+            self._apply_fields(component, data)
+            self._apply_window(component, data)
+            component.save()
         return Response(ComponentSerializer(component).data)
+
+    def _apply_fields(self, component: Component, data: dict) -> None:
+        # Mirrors backend_java's updateComponent field block: a null (or absent) value
+        # means "not provided" and leaves the field alone; `type` is accepted on the wire
+        # and ignored there, so it's ignored here too.
+        for field in ("name", "model", "brand", "limit_km", "limit_hours", "limit_days", "km"):
+            value = data.get(field)
+            if value is not None:
+                setattr(component, field, value)
+        if data.get("retired_on") is not None:
+            component.retired_on = data["retired_on"]
+
+    def _apply_window(self, component: Component, data: dict) -> None:
+        # Date edit = window shift. The moved-over dates are the only totals that change:
+        # retract them from the old side before the edit, add them from the new side after,
+        # so an overlap of old and new window is counted exactly once either way. Both
+        # 400/409 checks run inside the view's transaction, so a rejected patch can never
+        # leave a half-moved window (Java rolls the whole method back).
+        installed_on = data.get("installed_on")
+        retired_on = data.get("retired_on")
+        if installed_on is None and retired_on is None:
+            return
+        open_installation = component.installations.filter(removed_on__isnull=True).first()
+        if open_installation is None:
+            raise ValidationError(
+                "That component is not currently fitted to a bike; "
+                "moving or refitting parts comes with their own actions."
+            )
+        bike_id = open_installation.bike_id
+        if installed_on is not None and installed_on != open_installation.installed_on:
+            old_from = open_installation.installed_on
+            if installed_on > old_from:
+                rows = mileage.component_window_rows(bike_id, old_from, installed_on - timedelta(days=1))
+                mileage.apply_component_rides(component, rows, -1)
+            else:
+                rows = mileage.component_window_rows(bike_id, installed_on, old_from - timedelta(days=1))
+                mileage.apply_component_rides(component, rows, 1)
+            _require_no_type_conflict(bike_id, component.type, installed_on, component.id)
+            open_installation.installed_on = installed_on
+        if retired_on is not None:
+            # End of life closes the open window (the issue's own rule); a fitting-date
+            # edit in the same patch then applies to the NEW window this leaves for a
+            # future refit - both flags at once must keep installed_on < retired_on.
+            if installed_on is not None and installed_on >= retired_on:
+                raise ValidationError({"installed_on": "installed_on must be earlier than retired_on."})
+            open_installation.removed_on = retired_on
+        open_installation.save(update_fields=["installed_on", "removed_on"])
 
     def delete(self, request: Request, id: str) -> Response:
         component = get_object_or_404(Component, pk=id)
         sub, _ = get_effective_athlete_id(request)
-        if not user_may_write(sub, component.bike.athlete_id):
+        if not user_may_write(sub, component.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
         component.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -154,7 +332,7 @@ class ComponentServiceView(APIView):
     def post(self, request: Request, id: str) -> Response:
         component = get_object_or_404(Component, pk=id)
         sub, _ = get_effective_athlete_id(request)
-        if not user_may_write(sub, component.bike.athlete_id):
+        if not user_may_write(sub, component.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
 
         serializer = ServiceRecordCreateSerializer(data=request.data)
