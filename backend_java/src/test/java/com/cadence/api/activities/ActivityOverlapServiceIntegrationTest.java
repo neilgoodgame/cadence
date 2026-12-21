@@ -74,13 +74,13 @@ class ActivityOverlapServiceIntegrationTest extends IntegrationTest {
 		assertThat(anchored(anchor, null).data()).isEmpty();
 		other.setElapsedSeconds(300);
 		activityRepository.save(other);
-		newActivity(athlete, Sport.BIKE, "C", start.plusSeconds(15), 300);
+		Activity third = newActivity(athlete, Sport.BIKE, "C", start.plusSeconds(15), 300);
 		var first = anchored(anchor, null);
 		assertThat(first.hasMore()).isTrue();
 		var second = anchored(anchor, first.nextCursor());
 		assertThat(second.hasMore()).isFalse();
 		assertThat(List.of(first.data().getFirst().other().id(), second.data().getFirst().other().id()))
-				.doesNotHaveDuplicates().contains(other.getId());
+				.containsExactlyInAnyOrder(other.getId(), third.getId());
 	}
 
 	@Test
