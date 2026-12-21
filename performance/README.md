@@ -1,6 +1,6 @@
 # Local Spring Boot benchmark (#718)
 
-This first baseline covers activity pages (#709, #710), workouts (#717), historical and anchored overlap searches (#712) and a six-hour power stream (#711, #716). It uses Python 3.11+ standard library HTTP clients, Docker Compose v2, PostgreSQL 16 and a local JDK 25 for the JMX sampler. Run from this directory.
+This first baseline covers activity pages (#709, #710), workouts (#717), historical and anchored overlap searches (#712) and a six-hour power stream (#711, #716). It uses Python 3.11+ standard library HTTP clients, Docker Compose v2, PostgreSQL 16 and a separate JDK 25 container for the JMX sampler. Run from this directory.
 
 ```sh
 python3 run.py > /tmp/cadence-smoke.jsonl
@@ -35,7 +35,7 @@ The profiles cannot reproduce burst credits, Graviton throughput, RDS service ov
 
 ## Isolation and cleanup
 
-Every invocation creates a random Compose project. The database uses trust authentication inside its Docker network and no published database port. API and unauthenticated JMX ports bind to host loopback only (18018 and 19018). Use a trusted local Docker engine. Never expose these ports or attach other services to the network. The script has no remote target or external account option. It registers two synthetic athletes and keeps bearer tokens in memory. It does not read the local Cadence database, .env credentials or any exports.
+Every invocation creates a random Compose project. The database uses trust authentication inside its Docker network and no published database port. Only the API is published to host loopback (18018). JMX binds to loopback inside the API network namespace. The sampler shares that namespace and has a separate memory budget. Use a trusted local Docker engine. Never expose the API port or attach other services to the network. The script has no remote target or external account option. It registers two synthetic athletes and keeps bearer tokens in memory. It does not read the local Cadence database, .env credentials or any exports.
 
 The runner tears down only its own project on completion or error. After a forced kill, use the exact disposable project name printed on stderr, from this directory. For AWS profiles substitute compose.aws.yaml for compose.local.yaml.
 

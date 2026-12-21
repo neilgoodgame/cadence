@@ -31,9 +31,16 @@ services:
         -Dcom.sun.management.jmxremote
         -Dcom.sun.management.jmxremote.port=19018
         -Dcom.sun.management.jmxremote.rmi.port=19018
+        -Dcom.sun.management.jmxremote.host=127.0.0.1
         -Djava.rmi.server.hostname=127.0.0.1
         -Dcom.sun.management.jmxremote.authenticate=false
         -Dcom.sun.management.jmxremote.ssl=false
     ports:
       - "127.0.0.1:18018:8080"
-      - "127.0.0.1:19018:19018"
+  monitor:
+    profiles: [monitor]
+    image: eclipse-temurin:25-jdk-noble
+    network_mode: service:api
+    volumes:
+      - ./Monitor.java:/Monitor.java:ro
+    entrypoint: ["java", "/Monitor.java"]

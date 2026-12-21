@@ -386,7 +386,7 @@ def main():
                 stdout=sys.stderr,
             )
         with subprocess.Popen(
-            ["java", "Monitor.java"]
+            [*compose, "run", "--rm", "--no-deps", "-T", "monitor"]
             + (["soak" if args.soak_minutes else "profile"] if args.profile else []),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
