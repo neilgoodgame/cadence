@@ -36,6 +36,24 @@ PARAMS.update(
 PARAMS.update({k: False for k in PARAMS if k.startswith("require_other")})
 
 
+def check_expressions():
+    """Check both backend sources when running after the query rollout."""
+    if JOIN not in SQL:
+        return
+    java = ROOT / "backend_java/src/main"
+    sources = [
+        (ROOT / "backend/activities/overlaps.py", 2),
+        (java / "java/com/cadence/api/activities/ActivityOverlapRepository.java", 2),
+        (ROOT / "backend/activities/migrations/0040_activity_recording_span.py", 1),
+        (java / "resources/db/migration/V117__activity_recording_span.sql", 1),
+    ]
+    expected = " ".join(SPAN.lower().split())
+    for path, count in sources:
+        source = " ".join(path.read_text().lower().split())
+        if source.count(expected) != count:
+            raise AssertionError(f"Recording range expression changed in {path}")
+
+
 def queries():
     # Work on both sides of the query rollout. Only substitute the candidate predicate.
     if LEGACY in SQL:
@@ -62,8 +80,8 @@ def queries():
 
 
 def seed(db, size, users, density):
-    db.execute("DROP TABLE IF EXISTS pg_temp.activities_activity")
-    db.execute("""CREATE TEMP TABLE activities_activity (
+    db.execute("DROP TABLE IF EXISTS activities_activity")
+    db.execute("""CREATE TABLE activities_activity (
         id varchar(40) PRIMARY KEY, athlete_id varchar(40), sport text, device text, name text,
         start_date timestamptz NOT NULL, elapsed_seconds integer, moving_time integer NOT NULL,
         environment text, avg_power integer, avg_hr integer, avg_cadence integer, avg_core_temp float8,
@@ -147,17 +165,21 @@ def compare(db, output, runs):
                         output / f"{path}-{label}.json",
                     )
                 )
+            if name == "expression" and size == 2000 and users == 1 and density == 0:
+                if not results[2] or not results[5]:
+                    raise AssertionError(
+                        f"Missing GiST scan in {path} history or anchor plan"
+                    )
             space = (
                 db.execute("SELECT pg_relation_size('span_idx')").fetchone()[0]
                 if definition
                 else 0
             )
-            db.execute("SAVEPOINT writes")
-            write = db.execute("""EXPLAIN (ANALYZE,TIMING OFF,FORMAT JSON) UPDATE activities_activity
+            with db.transaction(force_rollback=True):
+                write = db.execute("""EXPLAIN (ANALYZE,TIMING OFF,FORMAT JSON) UPDATE activities_activity
                 SET moving_time=moving_time+1 WHERE athlete_id='u1'""").fetchone()[0][
-                0
-            ]["Execution Time"]
-            db.execute("ROLLBACK TO writes")
+                    0
+                ]["Execution Time"]
             insert = db.execute("""EXPLAIN (ANALYZE,TIMING OFF,FORMAT JSON)
                 INSERT INTO activities_activity (id, athlete_id, moving_time, start_date)
                 SELECT 'new-' || i, 'u1', 3600, timestamptz '2025-01-01' + i * interval '1 day'
@@ -233,16 +255,14 @@ def write_probe(db, runs):
             db.execute(f"CREATE INDEX ON write_activity USING gist ({SPAN})")
         times = []
         for n in range(runs + 1):
-            db.execute("SAVEPOINT batch")
-            start = time.perf_counter()
-            db.execute(
-                """INSERT INTO write_activity VALUES (0,'u',timestamptz '2025-01-01',3600,NULL)"""
-            )
-            db.execute("""INSERT INTO write_record SELECT 0,timestamptz '2025-01-01'+i*interval '1 second',
+            with db.transaction(force_rollback=True):
+                start = time.perf_counter()
+                db.execute(
+                    """INSERT INTO write_activity VALUES (0,'u',timestamptz '2025-01-01',3600,NULL)"""
+                )
+                db.execute("""INSERT INTO write_record SELECT 0,timestamptz '2025-01-01'+i*interval '1 second',
                 i, 150+i%100 FROM generate_series(0,3599) i""")
-            times.append(1000 * (time.perf_counter() - start))
-            db.execute("ROLLBACK TO batch")
-            db.execute("RELEASE batch")
+                times.append(1000 * (time.perf_counter() - start))
             db.execute("TRUNCATE write_record")
         print(
             "Activity + 3600 samples, indexed",
@@ -253,6 +273,7 @@ def write_probe(db, runs):
 
 
 def main():
+    check_expressions()
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("--runs", type=int, default=10)
@@ -281,7 +302,10 @@ def main():
         )
         try:
             with psycopg.connect(
-                host=directory, dbname="postgres", prepare_threshold=None
+                host=directory,
+                dbname="postgres",
+                prepare_threshold=None,
+                autocommit=True,
             ) as db:
                 print(db.info.server_version)
                 differential(db)
