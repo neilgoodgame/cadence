@@ -18,7 +18,9 @@ Investigate an unexpected pre-existing index or malformed recordings. The indexe
 
 ## Scheduling
 
-Use a quiet deployment window. A normal transactional CREATE INDEX keeps reads available but holds up writes during construction. The three-second lock timeout bounds lock acquisition only. It does not bound build duration. If lock acquisition times out, let the transaction roll back, inspect blockers and retry the migration later. Do not mark a failed migration as successful.
+Use a quiet deployment window. A normal transactional CREATE INDEX keeps reads available but holds up writes during construction. The three-second lock timeout bounds lock acquisition only. It does not bound build duration. Pause uploads and let active writes finish before starting the release. Keep the previous version available until the new instance passes its health check.
+
+Flyway runs V117 at startup. A lock timeout rolls back the migration and **prevents the new Spring Boot instance from starting**. Check the startup log for V117 and a lock timeout, identify active writers in pg_stat_activity and let them finish. Restart the new instance to retry Flyway, then verify its health and the index below before resuming uploads. If the release window closes, restore the previous version while V117 remains unapplied. For Django, rerun migrate once the blocker clears. Do not mark a failed migration as successful.
 
 On a local PostgreSQL 16.15 synthetic table with 20,000 existing rows the two migration definitions took 74–77 ms. A concurrent writer waited, then committed an edit and new rows. The updated interval was found through the index. This small-table timing is not a production estimate. Rehearse at representative size before rollout. If that blocking time is unacceptable, plan a separate nontransactional concurrent build and invalid-index recovery before applying these migrations.
 
