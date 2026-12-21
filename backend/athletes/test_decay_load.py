@@ -161,11 +161,11 @@ class LoadByDayForAthleteTests(TestCase):
             start=date(2026, 1, 1),
             end=date(2026, 1, 3),
         )
-        # decay_load_series only spans the activities' own earliest-to-latest date, not the full
-        # requested [start, end] window - there's nothing to smooth on a day with no activity and
-        # no prior EWMA state to carry forward from.
-        self.assertEqual(set(series.keys()), {date(2026, 1, 1), date(2026, 1, 2)})
+        # The series runs from the first activity through `end`: a rest day after the last activity
+        # eases the load down a little, rather than reading as none at all (issue #732).
+        self.assertEqual(set(series.keys()), {date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 3)})
         self.assertGreater(series[date(2026, 1, 2)], series[date(2026, 1, 1)])
+        self.assertAlmostEqual(series[date(2026, 1, 3)], series[date(2026, 1, 2)] * 41 / 42)
 
     def test_non_qualifying_sport_is_excluded(self):
         activity = self._make_bike_activity(datetime(2026, 1, 1, 8, 0), seconds=600)

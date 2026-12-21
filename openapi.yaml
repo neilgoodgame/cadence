@@ -7835,7 +7835,8 @@ components:
           enum: [queued, not_needed, null]
           description: >-
             queued (poll threshold_rebuild_job_id), or not_needed (the action changed nothing that
-            feeds a threshold). Null for a preview.
+            feeds a threshold - for example a heart-rate repair on an activity with power). Null for a
+            preview.
         threshold_rebuild_job_id:
           type: [string, "null"]
           description: Set only when threshold_rebuild is queued.

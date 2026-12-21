@@ -69,6 +69,16 @@ def activity_load(
     return 0.0
 
 
+def heartrate_feeds_load(athlete: User, activity: Activity, field: str) -> bool:
+    """Whether `activity`'s heart rate counts towards `field`'s decay load - activity_load's HR
+    fallback, which applies only without usable power (none recorded, or excluded from this
+    field's detection), and only for a decay-enabled athlete with an LTHR. Issue #732: this is the
+    one way a heart-rate edit can change a threshold ledger."""
+    if not athlete.threshold_decay_enabled or not athlete.lthr:
+        return False
+    return not ensure_histogram(activity).power_30s or activity.id in _excluded_activity_ids(athlete, field)
+
+
 def above_z2_load_for_activity(
     activity: Activity,
     athlete: User,
@@ -113,17 +123,21 @@ def above_z2_load_for_activity(
     return activity_load(power, histogram.heartrate, effective_reference, athlete.lthr)
 
 
-def decay_load_series(daily_loads: dict[date, float]) -> dict[date, float]:
+def decay_load_series(daily_loads: dict[date, float], through: date | None = None) -> dict[date, float]:
     """The 42-day EWMA of daily load - same recurrence as core.derived.compute_fitness_series's
     CTL (`x += (new - x) / days`, walked day by day from a true 0 baseline), duplicated locally
     rather than reused: that function is hardwired to TSS-by-day queries, not a reusable
     EWMA(dict, days) helper (matches this codebase's own convention of small local duplicates over
     reaching into another module's implementation detail - see threshold_history.py's and
     TssCalculator's own docstrings for the same call). Walks every day from the earliest to the
-    latest key in `daily_loads`, treating a missing day as zero load."""
+    latest key in `daily_loads`, or to `through` if that is later, treating a missing day as zero
+    load. Without `through` the series stops at the last activity, so a rest day after it would
+    read as no load at all rather than a slightly lower one (issue #732)."""
     if not daily_loads:
         return {}
     start, end = min(daily_loads), max(daily_loads)
+    if through is not None:
+        end = max(end, through)
     result: dict[date, float] = {}
     load = 0.0
     d = start
@@ -166,4 +180,4 @@ def load_by_day_for_athlete(
         activity_date = activity.start_date.date()
         daily_loads[activity_date] = daily_loads.get(activity_date, 0.0) + load
 
-    return decay_load_series(daily_loads)
+    return decay_load_series(daily_loads, through=end)

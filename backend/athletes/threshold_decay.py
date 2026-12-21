@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -45,6 +46,9 @@ _PACE_FIELD = "threshold_pace"
 MEASURED = "measured"
 MANUAL = "manual"
 DECAYED = "decayed"
+
+# (anchor value in native units, anchor date) -> the load series measured against that anchor.
+LoadForAnchor = Callable[[float, date], dict[date, float]]
 
 
 @dataclass(frozen=True)
@@ -252,6 +256,8 @@ def simulate(
     end: date,
     seed_v_value: float | None = None,
     corrections: list[ManualEntry] | None = None,
+    load_for_anchor: LoadForAnchor | None = None,
+    emit_from: date | None = None,
 ) -> list[Step]:
     """The one entry point - see the module docstring for the effort-unit design and the
     `start`/seed contract. `seed_anchor_value`/`date`/`kind` describe the anchor already on file
@@ -264,7 +270,17 @@ def simulate(
     `start` (the latest of those still matters, see `_simulate_enabled`). They only ever act as
     the sanity-band reference, never as an anchor or a value, so they never emit a `Step`. Only
     honoured in enabled mode: the disabled branch is never reached by a real caller (every one
-    either only runs for a decay-enabled athlete or forces `enabled=True`)."""
+    either only runs for a decay-enabled athlete or forces `enabled=True`).
+
+    `load_for_anchor` (issue #732), if given, replaces `load_by_day`: the load is measured against
+    an anchor, and the anchor can change mid-simulation (or not exist yet on a cold start), so the
+    loop asks for each expired anchor's own series.
+
+    `emit_from` (issue #732) resumes a ledger part-way through: the loop replays from `start` (the
+    day after the seed anchor) to rebuild the exact value and successor window, but only days from
+    `emit_from` on emit a `Step`. `seed_v_value` is then the ledger's value as of `emit_from - 1`.
+    Earlier days are history the ledger already records, so nothing in them can move the anchor.
+    Enabled mode only, like `corrections`."""
     candidates_by_day = _group_by_day(candidates)
     manual_by_day = {m.date: m for m in sorted(manual_entries, key=lambda m: m.date)}
     if settings.enabled:
@@ -280,6 +296,8 @@ def simulate(
             end,
             seed_v_value,
             sorted(corrections or [], key=lambda c: c.date),
+            load_for_anchor,
+            emit_from,
         )
     return _simulate_disabled(
         field,
@@ -306,6 +324,8 @@ def _simulate_enabled(
     end: date,
     seed_v_value: float | None = None,
     corrections: list[ManualEntry] | None = None,
+    load_for_anchor: LoadForAnchor | None = None,
+    emit_from: date | None = None,
 ) -> list[Step]:
     """`corrections` must be sorted by date. The sanity-band reference is normally `v` itself,
     but a correction-only row overrides it from its own date until the next anchor reset (a
@@ -330,14 +350,27 @@ def _simulate_enabled(
     anchor_effort = _to_effort(field, seed_anchor_value) if seed_anchor_value is not None else None
     effective_seed_v = seed_v_value if seed_v_value is not None else seed_anchor_value
     v_effort = _to_effort(field, effective_seed_v) if effective_seed_v is not None else None
+    ledger_effort = v_effort
+    emit_from = max(emit_from or start, start)
+    if emit_from > start:
+        v_effort = anchor_effort  # replayed from the anchor; the ledger's value is reconciled at emit_from
     # The successor pool: qualifying *activities* only (not manual entries - see 2.1 of the plan
     # doc), sliding-window-maximum pruned exactly like threshold_history.py's own window scan.
     window: list[tuple[date, float, str | None]] = []
-    last_emitted_native = _round_native(field, _from_effort(field, v_effort)) if v_effort is not None else None
+    last_emitted_native = (
+        _round_native(field, _from_effort(field, ledger_effort)) if ledger_effort is not None else None
+    )
     steps: list[Step] = []
+    load_anchor: tuple[float, date] | None = None  # the anchor load_by_day was last fetched for
 
     corroboration = _seeded_corroboration(settings, candidates_by_day, start)
     for d in _daterange(start, end):
+        if d == emit_from and d > start and v_effort is not None and ledger_effort is not None:
+            # A ledger written under different inputs can sit below the replayed value. A decayed
+            # value never rises, so carry on from the ledger's. When the two agree this is a no-op.
+            if _to_effort(field, _round_native(field, _from_effort(field, v_effort))) > ledger_effort:
+                v_effort = ledger_effort
+
         anchor_event: tuple[str, str | None, date] | None = None
         # Set when an already-recorded manual entry resets the anchor this day - its own ledger
         # row already exists, so the dedup fallback below must not mistake the resulting value
@@ -378,11 +411,13 @@ def _simulate_enabled(
             ):
                 continue
             candidate_effort = _to_effort(field, candidate.implied_value)
-            window = [w for w in window if w[1] >= candidate_effort]
-            window.append((d, candidate_effort, candidate.activity_id))
             is_upward_reset = v_effort is None or candidate_effort >= _to_effort(
                 field, _round_native(field, _from_effort(field, v_effort))
             )
+            if is_upward_reset and d < emit_from:
+                continue  # the ledger, already written for this day, didn't take it as an anchor
+            window = [w for w in window if w[1] >= candidate_effort]
+            window.append((d, candidate_effort, candidate.activity_id))
             if is_upward_reset:
                 anchor_effort = candidate_effort
                 a = d
@@ -399,6 +434,10 @@ def _simulate_enabled(
             if d < expiry:
                 v_effort = anchor_effort
             else:
+                if load_for_anchor is not None:
+                    anchor_key = (_round_native(field, _from_effort(field, anchor_effort)), a)
+                    if anchor_key != load_anchor:
+                        load_by_day, load_anchor = load_for_anchor(*anchor_key), anchor_key
                 load_today = load_by_day.get(d, 0.0)
                 load_at_anchor = load_by_day.get(a, 0.0)
                 ratio = 1.0 if load_at_anchor < 1 else min(1.0, max(0.0, load_today / load_at_anchor))
@@ -413,7 +452,7 @@ def _simulate_enabled(
                 decay_factor = math.exp(-1.0 / settings.tau_days)
                 v_effort = min(v_effort, target_effort + (v_effort - target_effort) * decay_factor)
 
-        if v_effort is not None and d >= start:
+        if v_effort is not None and d >= emit_from:
             new_native = _round_native(field, _from_effort(field, v_effort))
             if anchor_event is not None:
                 kind, activity_id, effective_from = anchor_event

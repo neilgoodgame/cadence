@@ -1,5 +1,6 @@
 package com.cadence.api.activities;
 
+import com.cadence.api.athletes.DecayLoadService;
 import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ThresholdHistoryService;
 import com.cadence.api.athletes.ThresholdSuggestionService;
@@ -32,13 +33,14 @@ public class ActivityPostProcessingService {
 	private final ThresholdHistoryService thresholdHistoryService;
 	private final ThresholdSuggestionService thresholdSuggestionService;
 	private final DeferredThresholdRebuild deferredRebuild;
+	private final DecayLoadService decayLoadService;
 
 	public ActivityPostProcessingService(ActivityRepository activityRepository, ActivityService activityService,
 			DerivedStatsRecomputeService derivedStatsRecomputeService,
 			DurationCurveRecomputeService durationCurveRecomputeService,
 			BestEffortRecomputeService bestEffortRecomputeService, WorkoutAutoMatchService workoutAutoMatchService,
 			ThresholdHistoryService thresholdHistoryService, ThresholdSuggestionService thresholdSuggestionService,
-			DeferredThresholdRebuild deferredRebuild) {
+			DeferredThresholdRebuild deferredRebuild, DecayLoadService decayLoadService) {
 		this.activityRepository = activityRepository;
 		this.activityService = activityService;
 		this.derivedStatsRecomputeService = derivedStatsRecomputeService;
@@ -48,6 +50,7 @@ public class ActivityPostProcessingService {
 		this.thresholdHistoryService = thresholdHistoryService;
 		this.thresholdSuggestionService = thresholdSuggestionService;
 		this.deferredRebuild = deferredRebuild;
+		this.decayLoadService = decayLoadService;
 	}
 
 	/** Avg/norm/max power, avg/max HR, cadence, elevation, calories, TRIMP, run air temp/
@@ -146,6 +149,29 @@ public class ActivityPostProcessingService {
 		}
 
 		workoutAutoMatchService.attemptMatch(targetId);
+	}
+
+	/** {@link #recomputeAfterMerge} for an edit to one stream (patch, clean, or undoing either),
+	 * with the cascade scoped to the threshold ledgers that stream can change (issue #732): an HR
+	 * repair used to rebuild every ledger, and could so replace a power threshold it had no
+	 * bearing on. Mirrors Django's recompute_after_stream_edit. */
+	@Transactional
+	public void recomputeAfterStreamEdit(String activityId, String streamField) {
+		Activity activity = activityRepository.findById(activityId)
+				.orElseThrow(() -> new NotFoundException("No such activity."));
+		recomputeAfterMerge(activityId, thresholdFieldsForStreamEdit(activity, streamField));
+	}
+
+	private java.util.Set<ThresholdField> thresholdFieldsForStreamEdit(Activity activity, String streamField) {
+		java.util.Set<ThresholdField> fields = ThresholdField.forSport(activity.getSport());
+		return switch (streamField) {
+			case "power" -> fields;
+			case "heartrate" -> {
+				fields.removeIf(field -> !decayLoadService.heartrateFeedsLoad(activity.getAthlete(), activity, field));
+				yield fields;
+			}
+			default -> java.util.EnumSet.noneOf(ThresholdField.class); // cadence: no threshold reads it
+		};
 	}
 
 	/** {@link #recomputeAfterMerge} without the athlete-wide cascade: the target's own stats and

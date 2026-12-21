@@ -208,7 +208,8 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 		Map<LocalDate, Double> series = decayLoadService.loadByDayForAthlete(
 				athlete, ThresholdField.FTP, 260.0, 160.0, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 3));
 
-		assertThat(series.keySet()).containsExactly(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2));
+		assertThat(series.keySet()).containsExactly(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2),
+				LocalDate.of(2026, 1, 3)); // through `end`, not just the last activity (issue #732)
 		assertThat(series.get(LocalDate.of(2026, 1, 2))).isGreaterThan(series.get(LocalDate.of(2026, 1, 1)));
 	}
 
