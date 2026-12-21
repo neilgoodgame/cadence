@@ -10,6 +10,7 @@ changing either.
 from collections.abc import Iterable
 
 from athletes import threshold_suggestions
+from athletes.decay_load import heartrate_feeds_load
 from athletes.threshold_history import FIELD_SPORT, recompute_for_activity
 from uploads.processing import (
     _write_duration_curves,
@@ -130,6 +131,24 @@ def recompute_after_merge(target_id: str, threshold_fields: Iterable[str] | None
         recompute_after_duplicate_change(activity.athlete, threshold_fields, from_date=from_date)
 
     attempt_workout_match(activity, activity.athlete)
+
+
+def recompute_after_stream_edit(activity_id: str, stream_field: str) -> None:
+    """recompute_after_merge for an edit to one stream (patch, clean, or undoing either), with the
+    cascade scoped to the threshold ledgers that stream can change (issue #732): an HR repair used
+    to rebuild every ledger, and could so replace a power threshold it had no bearing on. Mirrors
+    backend_java's ActivityPostProcessingService.recomputeAfterStreamEdit."""
+    activity = Activity.objects.select_related("athlete").get(pk=activity_id)
+    recompute_after_merge(activity_id, _threshold_fields_for_stream_edit(activity, stream_field))
+
+
+def _threshold_fields_for_stream_edit(activity: Activity, stream_field: str) -> list[str]:
+    fields = threshold_fields_for_sports(activity.sport)
+    if stream_field == "power":
+        return fields
+    if stream_field == "heartrate":
+        return [field for field in fields if heartrate_feeds_load(activity.athlete, activity, field)]
+    return []  # cadence: no threshold reads it
 
 
 def recompute_after_merge_without_cascade(target_id: str) -> None:

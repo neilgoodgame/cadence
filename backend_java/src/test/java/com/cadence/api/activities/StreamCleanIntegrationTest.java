@@ -355,8 +355,9 @@ class StreamCleanIntegrationTest extends IntegrationTest {
 				null, null, null);
 		StreamCleanResult applied = appliedWithRebuild.result();
 		assertThat(applied.patchId()).isNotNull();
-		assertThat(appliedWithRebuild.thresholdRebuild()).isEqualTo("queued");
-		assertThat(appliedWithRebuild.thresholdRebuildJobId()).isNotNull();
+		// Issue #732: decay is off, so heart rate can't change any threshold ledger.
+		assertThat(appliedWithRebuild.thresholdRebuild()).isEqualTo("not_needed");
+		assertThat(appliedWithRebuild.thresholdRebuildJobId()).isNull();
 		assertThat(activityReadTools.listStreamPatches(activity.getId(), null).get("data")).asList().hasSize(1);
 
 		assertThatThrownBy(() -> activityWriteTools.cleanStream(activity.getId(), "heartrate", "garbage", null, null,

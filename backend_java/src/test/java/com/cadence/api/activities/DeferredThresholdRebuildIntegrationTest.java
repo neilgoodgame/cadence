@@ -100,6 +100,11 @@ class DeferredThresholdRebuildIntegrationTest extends IntegrationTest {
 	@Test
 	void aStreamCleanQueuesOneRebuildJobAndAPreviewQueuesNone() throws Exception {
 		User athlete = newAthlete("java-deferred-rebuild-clean@example.cc");
+		// Issue #732: heart rate only reaches a threshold ledger through the decay load, and only
+		// for an activity without usable power - which is what newActivity makes.
+		athlete.setThresholdDecayEnabled(true);
+		athlete.setLthr(165);
+		athlete = userRepository.save(athlete);
 		Activity activity = newActivity(athlete, START);
 		String token = bearer(athlete);
 		String clean = "/v1/activities/" + activity.getId() + "/streams/clean";
@@ -119,7 +124,7 @@ class DeferredThresholdRebuildIntegrationTest extends IntegrationTest {
 		ThresholdRebuildJob job = jobRepository.findById(jobId).orElseThrow();
 		assertThat(job.getActivity().getId()).isEqualTo(activity.getId());
 		assertThat(job.getFromDate()).isEqualTo(LocalDate.of(2026, 6, 1));
-		assertThat(job.getFields()).containsExactly("ftp", "critical_run_power", "threshold_pace");
+		assertThat(job.getFields()).containsExactly("critical_run_power", "threshold_pace");
 
 		String undone = mockMvc
 				.perform(post("/v1/activities/" + activity.getId() + "/streams/unpatch").header("Authorization", token)

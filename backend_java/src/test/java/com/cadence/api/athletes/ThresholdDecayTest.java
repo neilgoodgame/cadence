@@ -503,4 +503,82 @@ class ThresholdDecayTest {
 
 		assertThat(steps).extracting(ThresholdDecay.Step::activityId).containsExactly("r3");
 	}
+
+	// Issue #732: a ledger extended one day at a time must equal a full replay of the same inputs.
+	// Mirrors Django's ResumeMatchesReplayTests.
+	private static final ThresholdDecay.DecaySettings RESUME_SETTINGS =
+			new ThresholdDecay.DecaySettings(112, 50, 28.0, 3.0, 12.0, true);
+
+	/** Full load up to day 150, then half - measured from the anchor's own date only. */
+	private static Map<LocalDate, Double> loadFrom(double anchorValue, LocalDate anchorDate) {
+		Map<LocalDate, Double> load = new HashMap<>();
+		for (LocalDate d = anchorDate; d.isBefore(ANCHOR.plusDays(400)); d = d.plusDays(1)) {
+			load.put(d, d.isBefore(ANCHOR.plusDays(150)) ? 50.0 : 25.0);
+		}
+		return load;
+	}
+
+	private static ThresholdDecay.DecayCandidate candidate(int day, double value, String id) {
+		return new ThresholdDecay.DecayCandidate(ANCHOR.plusDays(day), value, id, false);
+	}
+
+	private static List<ThresholdDecay.Step> assertDailyEqualsReplay(
+			ThresholdField field, List<ThresholdDecay.DecayCandidate> candidates) {
+		List<ThresholdDecay.Step> replay = ThresholdDecay.resume(field, RESUME_SETTINGS, null, null, candidates, List.of(),
+				ThresholdDecayTest::loadFrom, ANCHOR, ANCHOR, ANCHOR.plusDays(330), null, List.of());
+		List<ThresholdDecay.Step> ledger = new ArrayList<>();
+		for (int n = 0; n <= 330; n++) {
+			LocalDate today = ANCHOR.plusDays(n);
+			ThresholdDecay.Step anchor = ledger.stream().filter(s -> "measured".equals(s.kind()))
+					.reduce((first, second) -> second).orElse(null);
+			List<ThresholdDecay.DecayCandidate> known = candidates.stream().filter(c -> !c.date().isAfter(today)
+					&& (anchor == null || c.date().isAfter(anchor.effectiveFrom()))).toList();
+			ledger.addAll(ThresholdDecay.resume(field, RESUME_SETTINGS, anchor != null ? anchor.value() : null,
+					anchor != null ? anchor.effectiveFrom() : null, known, List.of(), ThresholdDecayTest::loadFrom,
+					anchor != null ? anchor.effectiveFrom().plusDays(1) : today, today, today,
+					ledger.isEmpty() ? null : ledger.get(ledger.size() - 1).value(), List.of()));
+		}
+		assertThat(ledger).isEqualTo(replay);
+		assertThat(replay).anyMatch(s -> "decayed".equals(s.kind()));
+		return replay;
+	}
+
+	@Test
+	void dailyResumeEqualsReplayWithRecurringSuccessors() {
+		List<ThresholdDecay.DecayCandidate> candidates = new ArrayList<>(List.of(candidate(10, 330, "anchor")));
+		for (int n = 17; n < 330; n += 7) {
+			candidates.add(candidate(n, 300, "s" + n));
+		}
+		assertDailyEqualsReplay(ThresholdField.CRITICAL_RUN_POWER, candidates);
+	}
+
+	@Test
+	void dailyResumeEqualsReplayForPaceWithAnUpwardResetMidDecay() {
+		List<ThresholdDecay.DecayCandidate> candidates =
+				new ArrayList<>(List.of(candidate(0, 240, "anchor"), candidate(170, 241, "reset")));
+		for (int n = 7; n < 330; n += 9) {
+			candidates.add(candidate(n, 262, "s" + n));
+		}
+		List<ThresholdDecay.Step> replay = assertDailyEqualsReplay(ThresholdField.THRESHOLD_PACE, candidates);
+		assertThat(replay.stream().filter(s -> "measured".equals(s.kind())).map(ThresholdDecay.Step::activityId))
+				.containsExactly("anchor", "reset");
+	}
+
+	@Test
+	void dailyResumeEqualsReplayForTheIssuesOwnFixture() {
+		assertDailyEqualsReplay(ThresholdField.CRITICAL_RUN_POWER,
+				List.of(candidate(10, 330, "old"), candidate(265, 270, "recent"), candidate(285, 268, "later")));
+	}
+
+	@Test
+	void aLedgerAlreadyBelowTheReplayedValueDoesNotRise() {
+		List<ThresholdDecay.DecayCandidate> candidates = new ArrayList<>();
+		for (int n = 7; n < 200; n += 7) {
+			candidates.add(candidate(n, 320, "s" + n));
+		}
+		List<ThresholdDecay.Step> steps = ThresholdDecay.resume(ThresholdField.FTP, RESUME_SETTINGS, 330.0, ANCHOR, candidates,
+				List.of(), ThresholdDecayTest::loadFrom, ANCHOR.plusDays(1), ANCHOR.plusDays(195), ANCHOR.plusDays(200), 300.0,
+				List.of());
+		assertThat(steps).allMatch(s -> s.value() <= 300 || "measured".equals(s.kind()));
+	}
 }

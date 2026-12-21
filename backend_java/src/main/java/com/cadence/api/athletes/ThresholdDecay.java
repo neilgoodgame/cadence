@@ -225,7 +225,7 @@ public final class ThresholdDecay {
 			List<ManualEntry> sortedCorrections = new ArrayList<>(corrections != null ? corrections : List.of());
 			sortedCorrections.sort(Comparator.comparing(ManualEntry::date));
 			return simulateEnabled(field, settings, seedAnchorValue, seedAnchorDate, candidatesByDay, manualByDay,
-					loadByDay, start, end, seedVValue, sortedCorrections);
+					(anchorValue, anchorDate) -> loadByDay, start, start, end, seedVValue, sortedCorrections);
 		}
 		return simulateDisabled(
 				field, settings, seedAnchorValue, seedAnchorDate, seedAnchorKind, candidatesByDay, manualByDay, start, end);
@@ -241,11 +241,37 @@ public final class ThresholdDecay {
 	 * (issue #605, following #494). A correction never touches {@code v}, the anchor, or the
 	 * successor window, so it can let a later ride qualify but can never itself become the
 	 * value. */
+	/** The load series measured against one anchor (its value in native units, and its date). */
+	@FunctionalInterface
+	public interface LoadForAnchor {
+		Map<LocalDate, Double> loadByDay(double anchorValue, LocalDate anchorDate);
+	}
+
+	/** Issue #732: resumes a ledger part-way through (enabled mode only). The loop replays from
+	 * {@code start} (the day after the seed anchor) to rebuild the exact value and successor
+	 * window, but only days from {@code emitFrom} on emit a {@link Step}. {@code seedVValue} is
+	 * then the ledger's value as of {@code emitFrom} minus one day. Earlier days are history the
+	 * ledger already records, so nothing in them can move the anchor.
+	 *
+	 * <p>{@code loadForAnchor} replaces the fixed load map: the load is measured against an
+	 * anchor, and the anchor can change mid-simulation (or not exist yet on a cold start), so the
+	 * loop asks for each expired anchor's own series. */
+	public static List<Step> resume(
+			ThresholdField field, DecaySettings settings, Double seedAnchorValue, LocalDate seedAnchorDate,
+			List<DecayCandidate> candidates, List<ManualEntry> manualEntries, LoadForAnchor loadForAnchor,
+			LocalDate start, LocalDate emitFrom, LocalDate end, Double seedVValue, List<ManualEntry> corrections) {
+		List<ManualEntry> sortedCorrections = new ArrayList<>(corrections);
+		sortedCorrections.sort(Comparator.comparing(ManualEntry::date));
+		return simulateEnabled(field, settings, seedAnchorValue, seedAnchorDate, groupByDay(candidates),
+				indexByDay(manualEntries), loadForAnchor, start, emitFrom, end, seedVValue, sortedCorrections);
+	}
+
 	private static List<Step> simulateEnabled(
 			ThresholdField field, DecaySettings settings, Double seedAnchorValue, LocalDate seedAnchorDate,
 			Map<LocalDate, List<DecayCandidate>> candidatesByDay, Map<LocalDate, ManualEntry> manualByDay,
-			Map<LocalDate, Double> loadByDay, LocalDate start, LocalDate end, Double seedVValue,
+			LoadForAnchor loadForAnchor, LocalDate start, LocalDate requestedEmitFrom, LocalDate end, Double seedVValue,
 			List<ManualEntry> corrections) {
+		LocalDate emitFrom = requestedEmitFrom.isAfter(start) ? requestedEmitFrom : start;
 		// Seed the override from the latest correction before start, unless the seed anchor is at
 		// least as recent (ties go to the correction, same as the decay-off replay's own rule).
 		Double sanityOverride = null;
@@ -260,16 +286,29 @@ public final class ThresholdDecay {
 		LocalDate a = seedAnchorDate;
 		Double anchorEffort = seedAnchorValue != null ? toEffort(field, seedAnchorValue) : null;
 		Double effectiveSeedV = seedVValue != null ? seedVValue : seedAnchorValue;
-		Double vEffort = effectiveSeedV != null ? toEffort(field, effectiveSeedV) : null;
+		Double ledgerEffort = effectiveSeedV != null ? toEffort(field, effectiveSeedV) : null;
+		// A resumed run is replayed from the anchor; the ledger's value is reconciled at emitFrom.
+		Double vEffort = emitFrom.isAfter(start) ? anchorEffort : ledgerEffort;
 		// The successor pool: qualifying *activities* only (not manual entries - see 2.1 of the
 		// plan doc), sliding-window-maximum pruned exactly like ThresholdHistoryCalculator's own
 		// window scan.
 		List<WindowEntry> window = new ArrayList<>();
-		Double lastEmittedNative = vEffort != null ? roundNative(fromEffort(field, vEffort)) : null;
+		Double lastEmittedNative = ledgerEffort != null ? roundNative(fromEffort(field, ledgerEffort)) : null;
+		// The current anchor's load series, fetched only once that anchor has expired.
+		Map<LocalDate, Double> loadByDay = null;
+		Double loadAnchorValue = null;
+		LocalDate loadAnchorDate = null;
 		List<Step> steps = new ArrayList<>();
 
 		SanityCorroboration corroboration = seededCorroboration(settings, candidatesByDay, start);
 		for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
+			// A ledger written under different inputs can sit below the replayed value. A decayed
+			// value never rises, so carry on from the ledger's. When the two agree this is a no-op.
+			if (d.equals(emitFrom) && d.isAfter(start) && vEffort != null && ledgerEffort != null
+					&& toEffort(field, roundNative(fromEffort(field, vEffort))) > ledgerEffort) {
+				vEffort = ledgerEffort;
+			}
+
 			String eventKind = null;
 			String eventActivityId = null;
 			LocalDate eventEffectiveFrom = null;
@@ -312,9 +351,12 @@ public final class ThresholdDecay {
 					continue;
 				}
 				double candidateEffort = toEffort(field, candidate.impliedValue());
+				boolean isUpwardReset = vEffort == null || candidateEffort >= toEffort(field, roundNative(fromEffort(field, vEffort)));
+				if (isUpwardReset && d.isBefore(emitFrom)) {
+					continue; // the ledger, already written for this day, didn't take it as an anchor
+				}
 				window = window.stream().filter(w -> w.effort() >= candidateEffort).collect(Collectors.toCollection(ArrayList::new));
 				window.add(new WindowEntry(d, candidateEffort, candidate.activityId()));
-				boolean isUpwardReset = vEffort == null || candidateEffort >= toEffort(field, roundNative(fromEffort(field, vEffort)));
 				if (isUpwardReset) {
 					anchorEffort = candidateEffort;
 					a = d;
@@ -336,6 +378,12 @@ public final class ThresholdDecay {
 					vEffort = anchorEffort;
 				}
 				else {
+					double anchorValue = roundNative(fromEffort(field, anchorEffort));
+					if (loadByDay == null || anchorValue != loadAnchorValue || !a.equals(loadAnchorDate)) {
+						loadByDay = loadForAnchor.loadByDay(anchorValue, a);
+						loadAnchorValue = anchorValue;
+						loadAnchorDate = a;
+					}
 					double loadToday = loadByDay.getOrDefault(d, 0.0);
 					double loadAtAnchor = loadByDay.getOrDefault(a, 0.0);
 					double ratio = loadAtAnchor < 1 ? 1.0 : Math.min(1.0, Math.max(0.0, loadToday / loadAtAnchor));
@@ -349,7 +397,7 @@ public final class ThresholdDecay {
 				}
 			}
 
-			if (vEffort != null && !d.isBefore(start)) {
+			if (vEffort != null && !d.isBefore(emitFrom)) {
 				double newNative = roundNative(fromEffort(field, vEffort));
 				if (eventKind != null) {
 					steps.add(new Step(newNative, eventKind, eventActivityId, eventEffectiveFrom, d));

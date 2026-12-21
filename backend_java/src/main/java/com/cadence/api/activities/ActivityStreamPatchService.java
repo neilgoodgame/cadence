@@ -290,7 +290,7 @@ public class ActivityStreamPatchService {
 					resolved.detectedKind(), resolved.segments(), counts));
 		}
 
-		postProcessingService.recomputeAfterMerge(activityId);
+		postProcessingService.recomputeAfterStreamEdit(activityId, field);
 
 		StreamPatch patch = new StreamPatch();
 		patch.setActivity(sourceStream.getActivity());
@@ -403,7 +403,7 @@ public class ActivityStreamPatchService {
 		restorePreviousValues(activityId, patch);
 		patch.setUndoneAt(Instant.now());
 		patch = streamPatchRepository.save(patch);
-		postProcessingService.recomputeAfterMerge(activityId);
+		postProcessingService.recomputeAfterStreamEdit(activityId, patch.getField());
 		return patch;
 	}
 

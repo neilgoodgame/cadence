@@ -553,4 +553,33 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 		assertThat(result.settingsUsed().enabled()).isTrue();
 		assertThat(result.steps()).anyMatch(step -> step.kind().equals(ThresholdDecay.DECAYED));
 	}
+
+	/** Issue #732: the daily job's ledger and a cold rebuild of it must agree, and rebuilding
+	 * again must change nothing. */
+	@Test
+	void dailyResimulationEqualsARebuildFromTheFirstActivity() {
+		User athlete = newDecayAthlete("decay-732-daily@example.cc");
+		LocalDate day0 = LocalDate.of(2026, 1, 1);
+		LocalDate end = day0.plusDays(35);
+		for (LocalDate today = day0; !today.isAfter(end); today = today.plusDays(1)) {
+			long n = java.time.temporal.ChronoUnit.DAYS.between(day0, today);
+			if (n == 0 || (n < 30 && n % 3 == 2)) {
+				newPowerActivity(athlete, today.atStartOfDay(ZoneOffset.UTC).toInstant(), n == 0 ? 260 : 235, 1200);
+			}
+			decayRecomputeService.resimulateSuffix(athlete, ThresholdField.FTP, today, today, null, null, true, false, false);
+		}
+
+		List<String> incremental = ledgerOf(athlete);
+		assertThat(incremental).anyMatch(row -> row.startsWith("DECAYED"));
+		for (int i = 0; i < 2; i++) {
+			decayRecomputeService.resimulateSuffix(athlete, ThresholdField.FTP, day0, end, null, null, true, false, false);
+			assertThat(ledgerOf(athlete)).isEqualTo(incremental);
+		}
+	}
+
+	private List<String> ledgerOf(User athlete) {
+		return thresholdHistoryRepository
+				.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(athlete.getId(), ThresholdField.FTP).stream()
+				.map(r -> r.getKind() + " " + r.getValueNumeric() + " " + r.getCurrentFrom()).toList();
+	}
 }

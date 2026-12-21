@@ -653,3 +653,30 @@ class GatherPreviewStepsTests(TestCase):
 
         self.assertTrue(settings.enabled)
         self.assertTrue(any(step.kind == "decayed" for step in steps))
+
+
+class IncrementalMatchesRebuildTests(TestCase):
+    """Issue #732: the daily job's ledger and a cold rebuild of it must agree."""
+
+    def test_daily_resimulation_equals_a_rebuild_from_the_first_activity(self):
+        athlete = _decay_athlete(email="decay-732@example.cc")
+        day0 = date(2026, 1, 1)
+        rides = [(0, 260), *[(n, 235) for n in range(2, 30, 3)]]
+        by_day = dict(rides)
+        end = 35
+        for n in range(end + 1):
+            today = day0 + timedelta(days=n)
+            if n in by_day:
+                start = datetime(today.year, today.month, today.day, 7, tzinfo=UTC)
+                _make_power_activity(athlete, start, power=by_day[n])
+            resimulate_suffix(athlete, "ftp", today, end=today)
+
+        def ledger():
+            rows = ThresholdHistory.objects.filter(athlete=athlete, field="ftp").order_by("current_from", "id")
+            return [(r.kind, r.value_numeric, r.current_from, r.source_activity_id) for r in rows]
+
+        incremental = ledger()
+        self.assertIn("decayed", {row[0] for row in incremental})
+        for _ in range(2):  # and rebuilding again changes nothing
+            resimulate_suffix(athlete, "ftp", day0, end=day0 + timedelta(days=end))
+            self.assertEqual(ledger(), incremental)

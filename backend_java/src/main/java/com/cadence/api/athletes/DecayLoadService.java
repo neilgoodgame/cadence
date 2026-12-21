@@ -79,7 +79,20 @@ public class DecayLoadService {
 			dailyLoads.merge(activityDate, load, Double::sum);
 		}
 
-		return DecayLoad.decayLoadSeries(dailyLoads);
+		return DecayLoad.decayLoadSeries(dailyLoads, end);
+	}
+
+	/** Whether {@code activity}'s heart rate counts towards {@code field}'s decay load - {@link
+	 * DecayLoad#activityLoad}'s HR fallback, which applies only without usable power (none
+	 * recorded, or excluded from this field's detection), and only for a decay-enabled athlete
+	 * with an LTHR. Issue #732: this is the one way a heart-rate edit can change a threshold
+	 * ledger. */
+	public boolean heartrateFeedsLoad(User athlete, Activity activity, ThresholdField field) {
+		if (!athlete.isThresholdDecayEnabled() || athlete.getLthr() == null || athlete.getLthr() == 0) {
+			return false;
+		}
+		Map<Integer, Integer> power = histogramService.ensureHistogram(activity).getPower30s();
+		return power == null || power.isEmpty() || excludedActivityIds(athlete, field).contains(activity.getId());
 	}
 
 	/** Issue #487: {@link DecayLoad#activityLoad} for exactly one activity, resolving its own
