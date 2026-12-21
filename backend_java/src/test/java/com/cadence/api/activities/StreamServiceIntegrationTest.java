@@ -47,6 +47,9 @@ class StreamServiceIntegrationTest extends IntegrationTest {
 		withFix.setId(new RecordId(activity.getId(), activity.getStartDate()));
 		withFix.setActivity(activity);
 		withFix.setT(0);
+		withFix.setDistanceKm(0.25);
+		withFix.setAirTemp(17.5);
+		withFix.setHumidity(50);
 		withFix.setLat(51.5);
 		withFix.setLng(-0.1);
 		recordRepository.save(withFix);
@@ -55,7 +58,7 @@ class StreamServiceIntegrationTest extends IntegrationTest {
 		dropout.setId(new RecordId(activity.getId(), activity.getStartDate().plusSeconds(1)));
 		dropout.setActivity(activity);
 		dropout.setT(1);
-		dropout.setLat(null);
+		dropout.setLat(51.6);
 		dropout.setLng(null);
 		recordRepository.save(dropout);
 
@@ -65,6 +68,16 @@ class StreamServiceIntegrationTest extends IntegrationTest {
 		@SuppressWarnings("unchecked")
 		List<List<Double>> latlng = (List<List<Double>>) streams.fields().get("latlng");
 		assertThat(latlng).containsExactly(List.of(51.5, -0.1));
+
+		var mixed = streamService.getStreams(activity, "distance,latlng,air_temp,humidity,time,distance", "high").fields();
+		assertThat(mixed.keySet()).containsExactly("latlng", "distance", "air_temp", "humidity", "time");
+		assertThat(mixed.get("latlng")).isEqualTo(latlng);
+		assertThat(mixed.get("distance")).isEqualTo(java.util.Arrays.asList(0.25, null));
+		assertThat(mixed.get("air_temp")).isEqualTo(java.util.Arrays.asList(17.5, null));
+		assertThat(mixed.get("humidity")).isEqualTo(java.util.Arrays.asList(50, null));
+		assertThat(mixed.get("time")).isEqualTo(List.of(0, 1));
+		var defaults = streamService.getStreams(activity, null, "high").fields();
+		assertThat(defaults).hasSize(13).containsAllEntriesOf(mixed);
 	}
 
 	@Test
@@ -114,7 +127,7 @@ class StreamServiceIntegrationTest extends IntegrationTest {
 		// Regression test: decimation moved from loading every 1Hz record via
 		// findByActivityIdOrderByT and slicing in application code to a DB-side MOD filter, to
 		// stop a long activity's full record set from being materialized just to throw most of
-		// it away (this was taking the backend OOM in production). t starts at 100, not 0, to
+		// it away (this was taking the backend OOM in production). t starts at 101, not 0, to
 		// prove the kept samples are anchored to the activity's own first sample rather than to
 		// t=0 - a plain "t % step == 0" would keep the wrong points here.
 		User athlete = new User();
@@ -133,16 +146,20 @@ class StreamServiceIntegrationTest extends IntegrationTest {
 
 		for (int i = 0; i < 20; i++) {
 			Record record = new Record();
-			record.setId(new RecordId(activity.getId(), activity.getStartDate().plusSeconds(100 + i)));
+			record.setId(new RecordId(activity.getId(), activity.getStartDate().plusSeconds(101 + i)));
 			record.setActivity(activity);
-			record.setT(100 + i);
-			record.setPower(i);
+			record.setT(101 + i);
+			record.setPower(2000 + i);
 			recordRepository.save(record);
 		}
 
 		var streams = streamService.getStreams(activity, "time", "medium");
 		@SuppressWarnings("unchecked")
 		List<Integer> time = (List<Integer>) streams.fields().get("time");
-		assertThat(time).containsExactly(100, 105, 110, 115);
+		assertThat(time).containsExactly(101, 106, 111, 116);
+		var low = streamService.getStreams(activity, "power,latlng,time", "low").fields();
+		assertThat(low.keySet()).containsExactly("power", "time");
+		assertThat(low.get("power")).isEqualTo(List.of(2000, 2015));
+		assertThat(low.get("time")).isEqualTo(List.of(101, 116));
 	}
 }

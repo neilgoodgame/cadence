@@ -1090,8 +1090,8 @@ class StreamsView(APIView):
 
         step = STREAM_RESOLUTION_STEP[resolution]
         # Only the columns actually requested, as plain dicts via .values() rather than full
-        # Record model instances - same idea as the Java backend's RecordRepository.StreamRow
-        # projection (see its docstring): per-instance ORM overhead across a multi-hour
+        # Record model instances. Java's StreamService similarly reads selected JDBC columns.
+        # Per-instance ORM overhead across a multi-hour
         # activity's full 1Hz record set was the dominant cost of a real OOM reproduced locally
         # (infra/scripts/stress-test-backend.sh) hammering this endpoint at full resolution.
         value_fields = {SCALAR_STREAM_FIELDS[c] for c in scalar_channels}
@@ -1115,9 +1115,8 @@ class StreamsView(APIView):
 
         # .iterator(): a server-side cursor that fetches in chunks instead of Django's normal
         # QuerySet evaluation, which materializes and caches the *entire* result set in memory
-        # before returning the first row - the direct equivalent of the Java side's JPA
-        # Stream<> + fetchSize hint, and necessary for .values() alone to actually bound memory
-        # here rather than just avoiding model-instance overhead.
+        # before returning the first row. Java's StreamService uses a JDBC fetch size for
+        # the same reason. The response arrays still grow with the sample count.
         rows = queryset.values(*value_fields).iterator(chunk_size=500)
 
         def generate():
