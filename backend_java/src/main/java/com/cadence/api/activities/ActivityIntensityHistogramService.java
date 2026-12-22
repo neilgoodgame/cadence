@@ -99,6 +99,24 @@ public class ActivityIntensityHistogramService {
 		});
 	}
 
+	/** {@link #ensureHistogram} for many activities, keyed by activity id: the stored histograms in
+	 * one query per 1000 activities, and only the missing ones built one by one. For a caller
+	 * reading a long range (DecayLoadService.loadInputs, issue #732 review), where a findById per
+	 * activity was most of the cost. */
+	@Transactional
+	public Map<String, ActivityIntensityHistogram> ensureHistograms(List<Activity> activities) {
+		Map<String, ActivityIntensityHistogram> byId = new HashMap<>();
+		for (int offset = 0; offset < activities.size(); offset += 1000) {
+			List<String> ids = activities.subList(offset, Math.min(offset + 1000, activities.size())).stream()
+					.map(Activity::getId).toList();
+			histogramRepository.findAllById(ids).forEach(h -> byId.put(h.getActivityId(), h));
+		}
+		for (Activity activity : activities) {
+			byId.computeIfAbsent(activity.getId(), id -> ensureHistogram(activity));
+		}
+		return byId;
+	}
+
 	/** {"watts": seconds, ...} for the jsonb columns - the same shape Hibernate writes for these
 	 * Map<Integer, Integer> fields. */
 	static String toJson(Map<Integer, Integer> histogram) {

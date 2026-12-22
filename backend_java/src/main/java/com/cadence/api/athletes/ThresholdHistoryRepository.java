@@ -181,6 +181,11 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	List<ThresholdHistory> findByAthleteIdAndFieldAndKindAndCurrentFromGreaterThanEqualOrderByEffectiveFromAsc(
 			String athleteId, ThresholdField field, ThresholdHistoryKind kind, LocalDate currentFrom);
 
+	// DecayLoadService.heartrateFeedsLoad (issue #732 review): whether threshold_pace's load has
+	// any critical-run-power anchor to measure run power against.
+	boolean existsByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotAndValueNumericGreaterThan(
+			String athleteId, ThresholdField field, ThresholdHistoryKind kind, Integer value);
+
 	// isStale/upcomingDrop's "the current one, if non-decayed" lookup (issue #485).
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromDescIdDesc(
 			String athleteId, ThresholdField field, ThresholdHistoryKind kind);

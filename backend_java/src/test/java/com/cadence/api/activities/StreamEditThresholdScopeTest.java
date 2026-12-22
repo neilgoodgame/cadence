@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import com.cadence.api.athletes.DecayLoadService;
 import com.cadence.api.athletes.ExcludedThresholdCandidateRepository;
 import com.cadence.api.athletes.ThresholdField;
+import com.cadence.api.athletes.ThresholdHistoryRepository;
 import com.cadence.api.athletes.ThresholdHistoryService;
 import com.cadence.api.athletes.ThresholdSuggestionService;
 import com.cadence.api.athletes.ZoneService;
@@ -36,13 +37,20 @@ class StreamEditThresholdScopeTest {
 			mock(DerivedStatsRecomputeService.class), mock(DurationCurveRecomputeService.class),
 			mock(BestEffortRecomputeService.class), mock(WorkoutAutoMatchService.class), mock(ThresholdHistoryService.class),
 			mock(ThresholdSuggestionService.class), mock(DeferredThresholdRebuild.class),
-			new DecayLoadService(activityRepository, histogramService, mock(ZoneService.class), exclusions));
+			new DecayLoadService(activityRepository, histogramService, mock(ZoneService.class), exclusions,
+					mock(ThresholdHistoryRepository.class)));
 
 	@SuppressWarnings("unchecked")
 	private Set<ThresholdField> rebuilt(Sport sport, boolean power, boolean decay, Integer lthr, String stream) {
+		return rebuilt(sport, power, decay, lthr, stream, 250);
+	}
+
+	private Set<ThresholdField> rebuilt(Sport sport, boolean power, boolean decay, Integer lthr, String stream,
+			Integer criticalRunPower) {
 		User athlete = new User();
 		athlete.setThresholdDecayEnabled(decay);
 		athlete.setLthr(lthr);
+		athlete.setCriticalRunPower(criticalRunPower);
 		Activity activity = new Activity();
 		activity.setAthlete(athlete);
 		activity.setSport(sport);
@@ -69,6 +77,17 @@ class StreamEditThresholdScopeTest {
 	void aHeartRateEditRebuildsTheSportWhenHeartRateFeedsTheDecayLoad() {
 		assertThat(rebuilt(Sport.RUN, false, true, 165, "heartrate"))
 				.isEqualTo(EnumSet.of(ThresholdField.CRITICAL_RUN_POWER, ThresholdField.THRESHOLD_PACE));
+	}
+
+	@Test
+	void aHeartRateEditOnARunWithPowerRebuildsNothingWhenThereIsCriticalRunPower() {
+		assertThat(rebuilt(Sport.RUN, true, true, 165, "heartrate")).isEmpty();
+	}
+
+	@Test
+	void aHeartRateEditOnARunWithPowerRebuildsPaceWhenThereIsNoCriticalRunPower() {
+		// Pace load is run power against critical run power: with none, it counts heart rate.
+		assertThat(rebuilt(Sport.RUN, true, true, 165, "heartrate", null)).containsExactly(ThresholdField.THRESHOLD_PACE);
 	}
 
 	@Test

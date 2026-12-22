@@ -15,9 +15,14 @@ START = datetime(2026, 1, 1, 7, tzinfo=UTC)
 
 
 class StreamEditThresholdScopeTests(TestCase):
-    def _activity(self, *, power=250, decay=True, lthr=165, sport="run"):
+    def _activity(self, *, power=250, decay=True, lthr=165, sport="run", critical_run_power=250):
         self.athlete = User.objects.create_user(
-            email="stream-scope@example.cc", password="x", name="Scope", threshold_decay_enabled=decay, lthr=lthr
+            email="stream-scope@example.cc",
+            password="x",
+            name="Scope",
+            threshold_decay_enabled=decay,
+            lthr=lthr,
+            critical_run_power=critical_run_power,
         )
         activity = Activity.objects.create(
             athlete=self.athlete, sport=sport, name="Session", start_date=START, moving_time=60
@@ -40,6 +45,14 @@ class StreamEditThresholdScopeTests(TestCase):
         self.assertEqual(
             self._rebuilt(self._activity(power=None), "heartrate"), {"critical_run_power", "threshold_pace"}
         )
+
+    def test_a_heart_rate_edit_on_a_run_with_power_rebuilds_nothing_when_there_is_critical_run_power(self):
+        self.assertEqual(self._rebuilt(self._activity(), "heartrate"), set())
+
+    def test_a_heart_rate_edit_on_a_run_with_power_rebuilds_pace_when_there_is_no_critical_run_power(self):
+        # Pace load is run power against critical run power: with none, it counts heart rate.
+        activity = self._activity(critical_run_power=None)
+        self.assertEqual(self._rebuilt(activity, "heartrate"), {"threshold_pace"})
 
     def test_an_excluded_activity_counts_through_its_heart_rate(self):
         activity = self._activity(sport="bike")

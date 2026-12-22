@@ -844,7 +844,13 @@ def _decay_object(athlete: User, field: str) -> dict | None:
     today = date.today()
     decaying_since = anchor.effective_from + timedelta(days=athlete.threshold_window_days + 1)
     load_by_day = load_by_day_for_athlete(
-        athlete, field, anchor_value, athlete.lthr, anchor.effective_from - timedelta(days=settings.window_days), today
+        athlete,
+        field,
+        anchor_value,
+        athlete.lthr,
+        anchor.effective_from - timedelta(days=settings.window_days),
+        today,
+        anchor_date=anchor.effective_from,
     )
     ratio = decay_load_ratio(load_by_day, anchor.effective_from, today)
     successor = current_window_value(athlete, field, as_of=today)

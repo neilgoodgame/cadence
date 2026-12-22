@@ -1048,7 +1048,7 @@ public class ThresholdHistoryCalculator {
 					athlete.getThresholdDecayMaxPct(), athlete.isThresholdDecayEnabled());
 			Map<LocalDate, Double> loadByDay = decayLoadService.loadByDayForAthlete(athlete, field, anchorValue,
 					athlete.getLthr() != null ? athlete.getLthr().doubleValue() : null,
-					latest.getEffectiveFrom().minusDays(settings.windowDays()), effectiveToday);
+					latest.getEffectiveFrom().minusDays(settings.windowDays()), effectiveToday, latest.getEffectiveFrom());
 			double ratio = ThresholdDecay.decayLoadRatio(loadByDay, latest.getEffectiveFrom(), effectiveToday);
 			Double successorValue = successor != null ? successor.impliedValue() : null;
 			targetValue = ThresholdDecay.decayTarget(field, anchorValue, successorValue, ratio, settings);
