@@ -312,50 +312,183 @@
      "value": 259.0,
      "kind": "decayed",
      "activity_id": null,
+     "effective_from": "2026-04-24",
+     "current_from": "2026-04-24"
+    },
+    {
+     "value": 258.0,
+     "kind": "decayed",
+     "activity_id": null,
      "effective_from": "2026-04-25",
      "current_from": "2026-04-25"
     },
     {
-     "value": 258.0,
+     "value": 257.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-04-26",
+     "current_from": "2026-04-26"
+    },
+    {
+     "value": 256.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-04-27",
+     "current_from": "2026-04-27"
+    },
+    {
+     "value": 255.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-04-28",
+     "current_from": "2026-04-28"
+    },
+    {
+     "value": 254.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-04-29",
      "current_from": "2026-04-29"
     },
     {
-     "value": 257.0,
+     "value": 253.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-04-30",
+     "current_from": "2026-04-30"
+    },
+    {
+     "value": 252.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-01",
+     "current_from": "2026-05-01"
+    },
+    {
+     "value": 251.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-05-03",
      "current_from": "2026-05-03"
     },
     {
-     "value": 256.0,
+     "value": 250.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-04",
+     "current_from": "2026-05-04"
+    },
+    {
+     "value": 249.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-05",
+     "current_from": "2026-05-05"
+    },
+    {
+     "value": 248.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-07",
+     "current_from": "2026-05-07"
+    },
+    {
+     "value": 247.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-05-08",
      "current_from": "2026-05-08"
     },
     {
-     "value": 255.0,
+     "value": 246.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-15",
-     "current_from": "2026-05-15"
+     "effective_from": "2026-05-10",
+     "current_from": "2026-05-10"
     },
     {
-     "value": 254.0,
+     "value": 245.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-24",
-     "current_from": "2026-05-24"
+     "effective_from": "2026-05-12",
+     "current_from": "2026-05-12"
     },
     {
-     "value": 253.0,
+     "value": 244.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-06-07",
-     "current_from": "2026-06-07"
+     "effective_from": "2026-05-14",
+     "current_from": "2026-05-14"
+    },
+    {
+     "value": 243.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-16",
+     "current_from": "2026-05-16"
+    },
+    {
+     "value": 242.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-18",
+     "current_from": "2026-05-18"
+    },
+    {
+     "value": 241.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-21",
+     "current_from": "2026-05-21"
+    },
+    {
+     "value": 240.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-23",
+     "current_from": "2026-05-23"
+    },
+    {
+     "value": 239.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-26",
+     "current_from": "2026-05-26"
+    },
+    {
+     "value": 238.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-30",
+     "current_from": "2026-05-30"
+    },
+    {
+     "value": 237.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-06-03",
+     "current_from": "2026-06-03"
+    },
+    {
+     "value": 236.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-06-08",
+     "current_from": "2026-06-08"
+    },
+    {
+     "value": 235.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-06-14",
+     "current_from": "2026-06-14"
+    },
+    {
+     "value": 234.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-06-23",
+     "current_from": "2026-06-23"
     }
    ]
   },
@@ -678,120 +811,176 @@
      "value": 258.0,
      "kind": "decayed",
      "activity_id": null,
+     "effective_from": "2026-04-25",
+     "current_from": "2026-04-25"
+    },
+    {
+     "value": 257.0,
+     "kind": "decayed",
+     "activity_id": null,
      "effective_from": "2026-04-26",
      "current_from": "2026-04-26"
     },
     {
-     "value": 257.0,
+     "value": 256.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-04-27",
      "current_from": "2026-04-27"
     },
     {
-     "value": 256.0,
+     "value": 255.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-04-28",
      "current_from": "2026-04-28"
     },
     {
-     "value": 255.0,
+     "value": 254.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-04-29",
+     "current_from": "2026-04-29"
+    },
+    {
+     "value": 253.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-04-30",
      "current_from": "2026-04-30"
     },
     {
-     "value": 254.0,
+     "value": 252.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-02",
-     "current_from": "2026-05-02"
+     "effective_from": "2026-05-01",
+     "current_from": "2026-05-01"
     },
     {
-     "value": 253.0,
+     "value": 251.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-03",
+     "current_from": "2026-05-03"
+    },
+    {
+     "value": 250.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-05-04",
      "current_from": "2026-05-04"
     },
     {
-     "value": 252.0,
+     "value": 249.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-06",
-     "current_from": "2026-05-06"
+     "effective_from": "2026-05-05",
+     "current_from": "2026-05-05"
     },
     {
-     "value": 251.0,
+     "value": 248.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-07",
+     "current_from": "2026-05-07"
+    },
+    {
+     "value": 247.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-05-08",
      "current_from": "2026-05-08"
     },
     {
-     "value": 250.0,
+     "value": 246.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-05-10",
      "current_from": "2026-05-10"
     },
     {
-     "value": 249.0,
+     "value": 245.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-13",
-     "current_from": "2026-05-13"
+     "effective_from": "2026-05-12",
+     "current_from": "2026-05-12"
     },
     {
-     "value": 248.0,
+     "value": 244.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-14",
+     "current_from": "2026-05-14"
+    },
+    {
+     "value": 243.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-05-16",
      "current_from": "2026-05-16"
     },
     {
-     "value": 247.0,
+     "value": 242.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-19",
-     "current_from": "2026-05-19"
+     "effective_from": "2026-05-18",
+     "current_from": "2026-05-18"
     },
     {
-     "value": 246.0,
+     "value": 241.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-05-21",
+     "current_from": "2026-05-21"
+    },
+    {
+     "value": 240.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-05-23",
      "current_from": "2026-05-23"
     },
     {
-     "value": 245.0,
+     "value": 239.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-28",
-     "current_from": "2026-05-28"
+     "effective_from": "2026-05-26",
+     "current_from": "2026-05-26"
     },
     {
-     "value": 244.0,
+     "value": 238.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-06-02",
-     "current_from": "2026-06-02"
+     "effective_from": "2026-05-30",
+     "current_from": "2026-05-30"
     },
     {
-     "value": 243.0,
+     "value": 237.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-06-09",
-     "current_from": "2026-06-09"
+     "effective_from": "2026-06-03",
+     "current_from": "2026-06-03"
     },
     {
-     "value": 242.0,
+     "value": 236.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-06-19",
-     "current_from": "2026-06-19"
+     "effective_from": "2026-06-08",
+     "current_from": "2026-06-08"
+    },
+    {
+     "value": 235.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-06-14",
+     "current_from": "2026-06-14"
+    },
+    {
+     "value": 234.0,
+     "kind": "decayed",
+     "activity_id": null,
+     "effective_from": "2026-06-23",
+     "current_from": "2026-06-23"
     }
    ]
   },
@@ -3411,106 +3600,29 @@
      "value": 264.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-14",
-     "current_from": "2026-05-14"
-    },
-    {
-     "value": 263.0,
-     "kind": "decayed",
-     "activity_id": null,
      "effective_from": "2026-05-15",
      "current_from": "2026-05-15"
     },
     {
-     "value": 261.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-16",
-     "current_from": "2026-05-16"
-    },
-    {
-     "value": 260.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-17",
-     "current_from": "2026-05-17"
-    },
-    {
-     "value": 259.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-18",
-     "current_from": "2026-05-18"
-    },
-    {
-     "value": 258.0,
+     "value": 263.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-05-19",
      "current_from": "2026-05-19"
     },
     {
-     "value": 257.0,
+     "value": 262.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-20",
-     "current_from": "2026-05-20"
+     "effective_from": "2026-05-23",
+     "current_from": "2026-05-23"
     },
     {
-     "value": 256.0,
+     "value": 261.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-05-21",
-     "current_from": "2026-05-21"
-    },
-    {
-     "value": 255.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-22",
-     "current_from": "2026-05-22"
-    },
-    {
-     "value": 254.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-24",
-     "current_from": "2026-05-24"
-    },
-    {
-     "value": 253.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-25",
-     "current_from": "2026-05-25"
-    },
-    {
-     "value": 252.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-26",
-     "current_from": "2026-05-26"
-    },
-    {
-     "value": 251.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-27",
-     "current_from": "2026-05-27"
-    },
-    {
-     "value": 250.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-29",
-     "current_from": "2026-05-29"
-    },
-    {
-     "value": 249.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-05-30",
-     "current_from": "2026-05-30"
+     "effective_from": "2026-05-28",
+     "current_from": "2026-05-28"
     },
     {
      "value": 270.0,
@@ -3620,158 +3732,81 @@
      "current_from": "2026-01-06"
     },
     {
-     "value": 386.0,
+     "value": 389.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-06",
      "current_from": "2026-02-06"
     },
     {
-     "value": 382.0,
+     "value": 388.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-07",
      "current_from": "2026-02-07"
     },
     {
-     "value": 378.0,
+     "value": 387.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-08",
      "current_from": "2026-02-08"
     },
     {
-     "value": 375.0,
+     "value": 386.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-09",
      "current_from": "2026-02-09"
     },
     {
-     "value": 372.0,
+     "value": 385.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-10",
      "current_from": "2026-02-10"
     },
     {
-     "value": 369.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-11",
-     "current_from": "2026-02-11"
-    },
-    {
-     "value": 366.0,
+     "value": 384.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-12",
      "current_from": "2026-02-12"
     },
     {
-     "value": 364.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-13",
-     "current_from": "2026-02-13"
-    },
-    {
-     "value": 362.0,
+     "value": 383.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-14",
      "current_from": "2026-02-14"
     },
     {
-     "value": 360.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-15",
-     "current_from": "2026-02-15"
-    },
-    {
-     "value": 359.0,
+     "value": 382.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-16",
      "current_from": "2026-02-16"
     },
     {
-     "value": 357.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-17",
-     "current_from": "2026-02-17"
-    },
-    {
-     "value": 356.0,
+     "value": 381.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-18",
      "current_from": "2026-02-18"
     },
     {
-     "value": 355.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-19",
-     "current_from": "2026-02-19"
-    },
-    {
-     "value": 354.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-20",
-     "current_from": "2026-02-20"
-    },
-    {
-     "value": 353.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-21",
-     "current_from": "2026-02-21"
-    },
-    {
-     "value": 352.0,
+     "value": 380.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-22",
      "current_from": "2026-02-22"
     },
     {
-     "value": 351.0,
+     "value": 379.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-02-23",
-     "current_from": "2026-02-23"
-    },
-    {
-     "value": 350.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-24",
-     "current_from": "2026-02-24"
-    },
-    {
-     "value": 349.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-26",
-     "current_from": "2026-02-26"
-    },
-    {
-     "value": 348.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-27",
-     "current_from": "2026-02-27"
-    },
-    {
-     "value": 347.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-03-01",
-     "current_from": "2026-03-01"
+     "effective_from": "2026-02-28",
+     "current_from": "2026-02-28"
     }
    ]
   },
@@ -3824,158 +3859,81 @@
      "current_from": "2026-01-06"
     },
     {
-     "value": 386.0,
+     "value": 389.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-06",
      "current_from": "2026-02-06"
     },
     {
-     "value": 382.0,
+     "value": 388.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-07",
      "current_from": "2026-02-07"
     },
     {
-     "value": 378.0,
+     "value": 387.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-08",
      "current_from": "2026-02-08"
     },
     {
-     "value": 375.0,
+     "value": 386.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-09",
      "current_from": "2026-02-09"
     },
     {
-     "value": 372.0,
+     "value": 385.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-10",
      "current_from": "2026-02-10"
     },
     {
-     "value": 369.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-11",
-     "current_from": "2026-02-11"
-    },
-    {
-     "value": 366.0,
+     "value": 384.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-12",
      "current_from": "2026-02-12"
     },
     {
-     "value": 364.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-13",
-     "current_from": "2026-02-13"
-    },
-    {
-     "value": 362.0,
+     "value": 383.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-14",
      "current_from": "2026-02-14"
     },
     {
-     "value": 360.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-15",
-     "current_from": "2026-02-15"
-    },
-    {
-     "value": 359.0,
+     "value": 382.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-16",
      "current_from": "2026-02-16"
     },
     {
-     "value": 357.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-17",
-     "current_from": "2026-02-17"
-    },
-    {
-     "value": 356.0,
+     "value": 381.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-18",
      "current_from": "2026-02-18"
     },
     {
-     "value": 355.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-19",
-     "current_from": "2026-02-19"
-    },
-    {
-     "value": 354.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-20",
-     "current_from": "2026-02-20"
-    },
-    {
-     "value": 353.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-21",
-     "current_from": "2026-02-21"
-    },
-    {
-     "value": 352.0,
+     "value": 380.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-22",
      "current_from": "2026-02-22"
     },
     {
-     "value": 351.0,
+     "value": 379.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-02-23",
-     "current_from": "2026-02-23"
-    },
-    {
-     "value": 350.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-24",
-     "current_from": "2026-02-24"
-    },
-    {
-     "value": 349.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-26",
-     "current_from": "2026-02-26"
-    },
-    {
-     "value": 348.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-27",
-     "current_from": "2026-02-27"
-    },
-    {
-     "value": 347.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-03-01",
-     "current_from": "2026-03-01"
+     "effective_from": "2026-02-28",
+     "current_from": "2026-02-28"
     }
    ]
   },
@@ -4021,151 +3979,67 @@
    "end": "2026-03-02",
    "steps": [
     {
-     "value": 297.0,
+     "value": 299.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-01",
      "current_from": "2026-02-01"
     },
     {
-     "value": 293.0,
+     "value": 298.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-02",
      "current_from": "2026-02-02"
     },
     {
-     "value": 291.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-03",
-     "current_from": "2026-02-03"
-    },
-    {
-     "value": 288.0,
+     "value": 297.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-04",
      "current_from": "2026-02-04"
     },
     {
-     "value": 286.0,
+     "value": 296.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-05",
      "current_from": "2026-02-05"
     },
     {
-     "value": 284.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-06",
-     "current_from": "2026-02-06"
-    },
-    {
-     "value": 282.0,
+     "value": 295.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-07",
      "current_from": "2026-02-07"
     },
     {
-     "value": 280.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-08",
-     "current_from": "2026-02-08"
-    },
-    {
-     "value": 279.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-09",
-     "current_from": "2026-02-09"
-    },
-    {
-     "value": 277.0,
+     "value": 294.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-10",
      "current_from": "2026-02-10"
     },
     {
-     "value": 276.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-11",
-     "current_from": "2026-02-11"
-    },
-    {
-     "value": 275.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-12",
-     "current_from": "2026-02-12"
-    },
-    {
-     "value": 274.0,
+     "value": 293.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-13",
      "current_from": "2026-02-13"
     },
     {
-     "value": 273.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-14",
-     "current_from": "2026-02-14"
-    },
-    {
-     "value": 272.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-15",
-     "current_from": "2026-02-15"
-    },
-    {
-     "value": 271.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-16",
-     "current_from": "2026-02-16"
-    },
-    {
-     "value": 270.0,
+     "value": 292.0,
      "kind": "decayed",
      "activity_id": null,
      "effective_from": "2026-02-18",
      "current_from": "2026-02-18"
     },
     {
-     "value": 269.0,
+     "value": 291.0,
      "kind": "decayed",
      "activity_id": null,
-     "effective_from": "2026-02-19",
-     "current_from": "2026-02-19"
-    },
-    {
-     "value": 268.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-21",
-     "current_from": "2026-02-21"
-    },
-    {
-     "value": 267.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-24",
-     "current_from": "2026-02-24"
-    },
-    {
-     "value": 266.0,
-     "kind": "decayed",
-     "activity_id": null,
-     "effective_from": "2026-02-27",
-     "current_from": "2026-02-27"
+     "effective_from": "2026-03-01",
+     "current_from": "2026-03-01"
     }
    ]
   }

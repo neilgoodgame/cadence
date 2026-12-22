@@ -82,28 +82,14 @@ class DecayCurveTests(SimpleTestCase):
             for i in range(-5, (through - anchor).days + 5)
         }
 
-    def _persistent_low_successor(self, anchor: date, value: float, through: date) -> list[DecayCandidate]:
-        """A successor that never ages out of the trailing window, so `target` stays pinned to
-        `floor` (the ratio/amplitude math) rather than falling through to the no-successor
-        `A*(1-max_pct)` branch - see this slice's own fixtures/decay/scenarios.py for why a single
-        fixed-date candidate isn't enough."""
-        out = []
-        d = anchor + timedelta(days=10)
-        i = 0
-        while d <= through:
-            out.append(DecayCandidate(date=d, implied_value=value, activity_id=f"succ_{i}", accepted=True))
-            d += timedelta(days=10)
-            i += 1
-        return out
-
     def test_decay_curve_matches_closed_form_at_t_14_28_56(self):
         settings = DecaySettings(window_days=112, sanity_pct=50, tau_days=25, min_pct=3, max_pct=12, enabled=True)
         anchor = date(2026, 1, 1)
         expiry = anchor + timedelta(days=settings.window_days + 1)
         end = expiry + timedelta(days=60)
         load = self._flat_load(anchor, 1.0, end)
-        candidates = self._persistent_low_successor(anchor, 200.0, end)
-        steps = simulate("ftp", settings, 260.0, anchor, "measured", candidates, [], load, anchor, end)
+        # No successor, so the load sets the target (issue #732: a successor would win outright).
+        steps = simulate("ftp", settings, 260.0, anchor, "measured", [], [], load, anchor, end)
 
         target = 260.0 * (1 - settings.min_pct / 100)
         decay_factor = math.exp(-1 / settings.tau_days)
@@ -187,15 +173,15 @@ class DecayCurveTests(SimpleTestCase):
         # Never increases once decay has started.
         self.assertEqual(values, sorted(values, reverse=True))
 
-        # Load fully recovers (ratio back to 1) a week before the end - floor rises above v, but v
-        # must not follow it upward.
+        # Load fully recovers (ratio back to 1) a week before the end - the target rises above v,
+        # but v must not follow it upward.
         recovered = dict(load)
         for i in range(53, 61):
             recovered[anchor + timedelta(days=i)] = 100.0
         recovered_steps = simulate("ftp", settings, 260.0, anchor, "measured", [], [], recovered, anchor, end)
         self.assertLessEqual(recovered_steps[-1].value, baseline_steps[-1].value + 0.0001)
 
-    def test_no_successor_target_is_anchor_times_one_minus_max_pct(self):
+    def test_no_successor_and_no_load_target_is_anchor_times_one_minus_max_pct(self):
         settings = DecaySettings(window_days=112, sanity_pct=50, tau_days=25, min_pct=3, max_pct=12, enabled=True)
         anchor = date(2026, 1, 1)
         expiry = anchor + timedelta(days=settings.window_days + 1)
@@ -204,15 +190,33 @@ class DecayCurveTests(SimpleTestCase):
         steps = simulate("ftp", settings, 260.0, anchor, "measured", [], [], load, anchor, end)
         self.assertEqual(steps[-1].value, round(260.0 * (1 - settings.max_pct / 100)))
 
+    def test_a_low_successor_takes_over_after_expiry_whatever_the_load(self):
+        """Issue #732: once the anchor expires, the best effort still in the window governs, with
+        no floor under it - 200 W replaces a 260 W anchor even with training fully maintained.
+        Before expiry the anchor holds."""
+        settings = DecaySettings(window_days=112, sanity_pct=50, tau_days=25, min_pct=3, max_pct=12, enabled=True)
+        anchor = date(2026, 1, 1)
+        expiry = anchor + timedelta(days=settings.window_days + 1)
+        end = expiry + timedelta(days=400)
+        candidates = [
+            DecayCandidate(date=anchor + timedelta(days=10 * i), implied_value=200.0, activity_id=f"succ_{i}")
+            for i in range(1, 52)
+        ]
+        for ratio in (1.0, 0.0):
+            with self.subTest(ratio=ratio):
+                load = self._flat_load(anchor, ratio, end)
+                steps = simulate("ftp", settings, 260.0, anchor, "measured", candidates, [], load, anchor, end)
+                self.assertTrue(all(step.value == 260.0 for step in steps if step.current_from < expiry))
+                self.assertEqual(steps[-1].value, 200.0)
+
     def test_load_ratio_clamp_and_amplitude(self):
         settings = DecaySettings(window_days=112, sanity_pct=50, tau_days=25, min_pct=3, max_pct=12, enabled=True)
         anchor = date(2026, 1, 1)
         expiry = anchor + timedelta(days=settings.window_days + 1)
         end = expiry + timedelta(days=400)
-        # A persistent low successor pins `target` to the ratio/amplitude-driven `floor` in every
-        # case below, rather than letting it fall through to the no-successor `A*(1-max_pct)`
-        # branch (which doesn't depend on ratio at all).
-        candidates = self._persistent_low_successor(anchor, 200.0, end)
+        # No successor in any case below, so the target is the ratio/amplitude-driven one (issue
+        # #732: a successor would win outright, whatever the load).
+        candidates = []
 
         # ratio > 1 clamps to 1 -> exactly min_pct (260 W -> 252.2, not 260).
         load_over = self._flat_load(anchor, 2.0, end)
@@ -246,8 +250,7 @@ class DecayCurveTests(SimpleTestCase):
         expiry = anchor + timedelta(days=settings.window_days + 1)
         end = expiry + timedelta(days=60)
         load = self._flat_load(anchor, 1.0, end)
-        candidates = self._persistent_low_successor(anchor, 200.0, end)
-        steps = simulate("ftp", settings, 260.0, anchor, "measured", candidates, [], load, anchor, end)
+        steps = simulate("ftp", settings, 260.0, anchor, "measured", [], [], load, anchor, end)
 
         def value_on(d: date) -> float:
             value = 260.0
@@ -400,79 +403,67 @@ class DecayPrimitiveTests(SimpleTestCase):
         as_of = anchor + timedelta(days=30)
         self.assertEqual(decay_load_ratio({anchor: 100.0}, anchor, as_of), 0.0)
 
-    def test_decay_target_successor_above_floor_wins(self):
-        # ratio 1 -> amplitude exactly min_pct (3) -> floor 260 * 0.97 = 252.2; the successor
-        # (255) is above it, so it survives.
+    def test_decay_target_successor_wins(self):
         self.assertEqual(decay_target("ftp", 260.0, 255.0, 1.0, DEFAULT_SETTINGS), 255.0)
 
-    def test_decay_target_successor_below_floor_is_clamped_to_the_floor(self):
-        self.assertEqual(decay_target("ftp", 260.0, 200.0, 1.0, DEFAULT_SETTINGS), 260.0 * (1 - 3 / 100))
+    def test_decay_target_successor_wins_outright_whatever_the_load(self):
+        # Issue #732: no floor under a successor - even one far below the anchor.
+        for ratio in (1.0, 0.5, 0.0):
+            with self.subTest(ratio=ratio):
+                self.assertEqual(decay_target("ftp", 260.0, 200.0, ratio, DEFAULT_SETTINGS), 200.0)
+                self.assertEqual(decay_target("ftp", 260.0, 100.0, ratio, DEFAULT_SETTINGS), 100.0)
 
-    def test_decay_target_floor_tracks_the_ratio_amplitude(self):
-        # A far-below successor keeps the floor in charge, exposing the ratio -> amplitude map:
-        # min_pct + (max_pct - min_pct) * (1 - ratio).
-        self.assertEqual(decay_target("ftp", 260.0, 100.0, 1.0, DEFAULT_SETTINGS), 260.0 * (1 - 3 / 100))
-        self.assertEqual(decay_target("ftp", 260.0, 100.0, 0.5, DEFAULT_SETTINGS), 260.0 * (1 - 7.5 / 100))
-        self.assertEqual(decay_target("ftp", 260.0, 100.0, 0.0, DEFAULT_SETTINGS), 260.0 * (1 - 12 / 100))
-
-    def test_decay_target_no_successor_is_the_max_pct_floor_regardless_of_ratio(self):
-        # The day loop's own no-successor fallback: full max_pct amplitude, ratio ignored.
-        self.assertEqual(decay_target("ftp", 260.0, None, 1.0, DEFAULT_SETTINGS), 260.0 * (1 - 12 / 100))
-        self.assertEqual(decay_target("ftp", 260.0, None, 0.5, DEFAULT_SETTINGS), 260.0 * (1 - 12 / 100))
+    def test_decay_target_no_successor_tracks_the_ratio_amplitude(self):
+        # With no successor the load decides: min_pct + (max_pct - min_pct) * (1 - ratio).
+        self.assertEqual(decay_target("ftp", 260.0, None, 1.0, DEFAULT_SETTINGS), 260.0 * (1 - 3 / 100))
+        self.assertEqual(decay_target("ftp", 260.0, None, 0.5, DEFAULT_SETTINGS), 260.0 * (1 - 7.5 / 100))
+        self.assertEqual(decay_target("ftp", 260.0, None, 0.0, DEFAULT_SETTINGS), 260.0 * (1 - 12 / 100))
 
     def test_decay_target_clamps_an_out_of_range_ratio(self):
         # The day loop's ratio is always in [0, 1]; decay_target clamps too, so an out-of-range
-        # caller can't push the floor above the anchor (which would ease a threshold upwards -
-        # or, for pace, faster). A far-below successor keeps the floor in charge so the clamp
-        # shows through.
+        # caller can't push the target above the anchor (which would ease a threshold upwards -
+        # or, for pace, faster).
         self.assertEqual(
-            decay_target("ftp", 260.0, 100.0, 1.5, DEFAULT_SETTINGS),
-            decay_target("ftp", 260.0, 100.0, 1.0, DEFAULT_SETTINGS),
+            decay_target("ftp", 260.0, None, 1.5, DEFAULT_SETTINGS),
+            decay_target("ftp", 260.0, None, 1.0, DEFAULT_SETTINGS),
         )
         self.assertEqual(
-            decay_target("ftp", 260.0, 100.0, -0.5, DEFAULT_SETTINGS),
-            decay_target("ftp", 260.0, 100.0, 0.0, DEFAULT_SETTINGS),
+            decay_target("ftp", 260.0, None, -0.5, DEFAULT_SETTINGS),
+            decay_target("ftp", 260.0, None, 0.0, DEFAULT_SETTINGS),
         )
-        # Unclamped, ratio=1.5 would floor pace at 240/1.015 - FASTER than the anchor; clamped
-        # it stays at the min_pct floor, slower.
+        # Unclamped, ratio=1.5 would put pace at 240/1.015 - FASTER than the anchor; clamped it
+        # stays at the min_pct amplitude, slower.
         self.assertAlmostEqual(
-            decay_target("threshold_pace", 240.0, 300.0, 1.5, DEFAULT_SETTINGS), 240.0 / (1 - 3 / 100)
+            decay_target("threshold_pace", 240.0, None, 1.5, DEFAULT_SETTINGS), 240.0 / (1 - 3 / 100)
         )
 
     def test_decay_target_zero_successor_counts_as_no_successor(self):
         # No real candidate can imply 0, and `dict.get(key, 0.0)` is the natural "not found"
-        # idiom - so 0.0 takes the no-successor fallback on every field instead of dividing by
-        # zero in `_to_effort` for threshold_pace.
-        self.assertEqual(decay_target("ftp", 260.0, 0.0, 1.0, DEFAULT_SETTINGS), 260.0 * (1 - 12 / 100))
-        self.assertAlmostEqual(
-            decay_target("threshold_pace", 240.0, 0.0, 1.0, DEFAULT_SETTINGS), 240.0 / (1 - 12 / 100)
-        )
+        # idiom - so 0.0 takes the no-successor path on every field instead of dividing by zero
+        # in `_to_effort` for threshold_pace.
+        self.assertEqual(decay_target("ftp", 260.0, 0.0, 1.0, DEFAULT_SETTINGS), 260.0 * (1 - 3 / 100))
+        self.assertAlmostEqual(decay_target("threshold_pace", 240.0, 0.0, 1.0, DEFAULT_SETTINGS), 240.0 / (1 - 3 / 100))
 
     def test_decay_target_pace_comes_out_slower_never_faster(self):
-        # The effort-space conversion (1/value) means the floor is anchor / (1 - amplitude/100)
-        # seconds/km - SLOWER than the anchor. A native-space `anchor * (1 - amplitude/100)`
-        # would have eased the pace faster, which is wrong. A far-slower successor keeps the
-        # floor in charge so the ratio -> amplitude map shows through.
+        # The effort-space conversion (1/value) means the no-successor target is
+        # anchor / (1 - amplitude/100) seconds/km - SLOWER than the anchor. A native-space
+        # `anchor * (1 - amplitude/100)` would have eased the pace faster, which is wrong.
         self.assertAlmostEqual(
-            decay_target("threshold_pace", 240.0, 300.0, 1.0, DEFAULT_SETTINGS), 240.0 / (1 - 3 / 100)
+            decay_target("threshold_pace", 240.0, None, 1.0, DEFAULT_SETTINGS), 240.0 / (1 - 3 / 100)
         )
         self.assertAlmostEqual(
-            decay_target("threshold_pace", 240.0, 300.0, 0.0, DEFAULT_SETTINGS), 240.0 / (1 - 12 / 100)
+            decay_target("threshold_pace", 240.0, None, 0.0, DEFAULT_SETTINGS), 240.0 / (1 - 12 / 100)
         )
-        # No successor at all: the day loop's own fallback (max_pct, ratio ignored) - still
-        # slower than the anchor.
-        self.assertAlmostEqual(
-            decay_target("threshold_pace", 240.0, None, 1.0, DEFAULT_SETTINGS), 240.0 / (1 - 12 / 100)
-        )
-        # A better successor (faster pace) wins outright.
+        # A successor wins outright, slower or faster.
+        self.assertAlmostEqual(decay_target("threshold_pace", 240.0, 300.0, 1.0, DEFAULT_SETTINGS), 300.0)
         self.assertAlmostEqual(decay_target("threshold_pace", 240.0, 230.0, 1.0, DEFAULT_SETTINGS), 230.0)
 
     def test_decay_target_matches_the_day_loops_own_target(self):
         # The primitives must agree with what `_simulate_enabled`'s inline math actually drives
-        # v towards: flat load at ratio r, and after enough days v sits on round(target). Every
-        # branch of the target formula is covered - no successor (the fallback in charge), a
-        # far-below successor (the floor in charge), and an above-floor successor (the successor
-        # in charge) - so a tuning change to either copy's formula desyncs here.
+        # v towards: flat load at ratio r, and after enough days v sits on round(target). Both
+        # branches of the target formula are covered - no successor (the load-based amplitude in
+        # charge) and a successor (in charge whatever the load), far below the anchor or close to
+        # it - so a tuning change to either copy's formula desyncs here.
         anchor = date(2026, 1, 1)
         expiry = anchor + timedelta(days=DEFAULT_SETTINGS.window_days + 1)
         end = expiry + timedelta(days=400)
@@ -505,9 +496,8 @@ class DecayPrimitiveTests(SimpleTestCase):
     def test_decay_target_matches_the_day_loops_own_target_for_pace(self):
         # Same cross-check as test_decay_target_matches_the_day_loops_own_target, but for
         # threshold_pace - the one field with a non-trivial effort conversion (1/value), exactly
-        # where a desync in the native<->effort boundary would hide. 300 (slower than the 240
-        # anchor) keeps the floor in charge; 245 (also slower than the anchor, so no upward
-        # reset) still beats the floor, so the successor takes over instead.
+        # where a desync in the native<->effort boundary would hide. 300 and 245 are both slower
+        # than the 240 anchor (so no upward reset), and either takes over once it has expired.
         anchor = date(2026, 1, 1)
         expiry = anchor + timedelta(days=DEFAULT_SETTINGS.window_days + 1)
         end = expiry + timedelta(days=400)
