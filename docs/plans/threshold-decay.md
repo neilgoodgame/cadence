@@ -13,7 +13,8 @@ kept as it was proposed rather than rewritten. Where the shipped behaviour diffe
   they don't stop a later backdated edit becoming current (#605, #607, #608).
 - A resimulation replays from the anchor's own date and only writes rows from `D` (#732), rather
   than seeding the value and window as of `D - 1` as 4.2 says. The stored value is rounded, so
-  seeding from it drifted away from a rebuild. The load is likewise fetched per anchor.
+  seeding from it drifted away from a rebuild. The activities' histograms are read once per
+  resimulation, and the load is measured from them against each anchor it meets.
 - A stream edit rebuilds only the fields that stream can change (#732). A heart-rate edit rebuilds
   nothing unless that activity's heart rate feeds the decay load (2.3).
 - There is now an MCP tool for threshold settings, `update_threshold_settings` (#612), and

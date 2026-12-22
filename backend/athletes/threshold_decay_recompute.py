@@ -19,7 +19,7 @@ from accounts.models import User
 from activities.models import Activity
 
 from . import rebuild_lock
-from .decay_load import load_by_day_for_athlete
+from .decay_load import load_by_day_from_inputs, load_inputs, load_power_reference
 from .models import ThresholdHistory
 from .threshold_decay import DecayCandidate, DecaySettings, Step, simulate
 from .threshold_decay import ManualEntry as DecayManualEntry
@@ -203,10 +203,25 @@ def _simulate_suffix(
     )
     corrections = _gather_corrections(athlete, field, end)
 
+    # Every anchor this simulation can meet is on or after `start`'s anchor (the seed, or a
+    # candidate from `start` on), so one read from the earliest lookback serves them all - each
+    # anchor's load is then measured from that list (issue #732 review: re-reading per anchor
+    # scanned overlapping ranges again and again). Read lazily: a run that never reaches an
+    # expired anchor needs no load at all.
+    inputs_start = (seed_anchor_date or start) - timedelta(days=settings.window_days)
+    inputs = []
+
     def load_for_anchor(anchor_value: float, anchor_date: date) -> dict[date, float]:
         # The same range views._decay_object and upcoming_drop use, so all of them agree.
         window_start = anchor_date - timedelta(days=settings.window_days)
-        return load_by_day_for_athlete(athlete, field, anchor_value, athlete.lthr, window_start, end)
+        reference = load_power_reference(athlete, field, anchor_value, anchor_date)
+        if window_start < inputs_start:  # not expected (see above), but never measure a short range
+            return load_by_day_from_inputs(
+                load_inputs(athlete, field, window_start, end), reference, athlete.lthr, window_start, end
+            )
+        if not inputs:
+            inputs.append(load_inputs(athlete, field, inputs_start, end))
+        return load_by_day_from_inputs(inputs[0], reference, athlete.lthr, window_start, end)
 
     return simulate(
         field,
