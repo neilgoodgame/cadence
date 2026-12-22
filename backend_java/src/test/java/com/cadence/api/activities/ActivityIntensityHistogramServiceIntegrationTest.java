@@ -3,6 +3,8 @@ package com.cadence.api.activities;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.cadence.api.athletes.DecayLoadService;
+import com.cadence.api.athletes.ExcludedThresholdCandidate;
+import com.cadence.api.athletes.ExcludedThresholdCandidateRepository;
 import com.cadence.api.athletes.RunningPowerSource;
 import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ThresholdHistory;
@@ -48,6 +50,8 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 	private DecayLoadService decayLoadService;
 	@Autowired
 	private ThresholdHistoryRepository thresholdHistoryRepository;
+	@Autowired
+	private ExcludedThresholdCandidateRepository excludedThresholdCandidateRepository;
 
 	private User newAthlete(String email) {
 		User user = new User();
@@ -208,14 +212,99 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 		Map<LocalDate, Double> series = decayLoadService.loadByDayForAthlete(
 				athlete, ThresholdField.FTP, 260.0, 160.0, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 3));
 
-		assertThat(series.keySet()).containsExactly(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2));
+		assertThat(series.keySet()).containsExactly(LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 2),
+				LocalDate.of(2026, 1, 3)); // through `end`, not just the last activity (issue #732)
 		assertThat(series.get(LocalDate.of(2026, 1, 2))).isGreaterThan(series.get(LocalDate.of(2026, 1, 1)));
 	}
 
+	// Issue #732 review: THRESHOLD_PACE's decay load is run power against the critical-run-power
+	// anchor (plan section 2.3), never the pace anchor's seconds per km read as watts. With a
+	// 5:00/km (300 s) pace anchor and 250 W critical run power, a 200 W run is above the 75%
+	// cutoff against 250 W (0.8) but below it against "300 W" (0.67). Mirrors Django's
+	// PaceLoadReferenceTests.
+
+	private static final LocalDate RUN_DAY = LocalDate.of(2026, 2, 1);
+
+	private double load(User athlete, ThresholdField field, Double anchorValue, LocalDate anchorDate) {
+		return decayLoadService.loadByDayForAthlete(athlete, field, anchorValue, 160.0, RUN_DAY, RUN_DAY, anchorDate)
+				.getOrDefault(RUN_DAY, 0.0);
+	}
+
+	private double heartRateOnlyLoad(User athlete) {
+		// No power reference, so activityLoad takes the heart-rate fallback.
+		return load(athlete, ThresholdField.CRITICAL_RUN_POWER, null, null);
+	}
+
+	@Test
+	void paceLoadIsRunPowerAgainstTheCriticalRunPowerAnchor() {
+		User athlete = newAthlete("pace-load-crp@example.cc");
+		activityWithRecords(athlete, Sport.RUN, 200, 150, 120);
+		saveAnchor(athlete, ThresholdField.CRITICAL_RUN_POWER, 250, LocalDate.of(2026, 1, 1));
+
+		double pace = load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 5));
+		assertThat(pace).isPositive();
+		assertThat(pace).isEqualTo(load(athlete, ThresholdField.CRITICAL_RUN_POWER, 250.0, LocalDate.of(2026, 1, 5)));
+		// The old reference - the pace number as watts - classifies the same run as no load at all.
+		assertThat(load(athlete, ThresholdField.CRITICAL_RUN_POWER, 300.0, LocalDate.of(2026, 1, 5))).isZero();
+	}
+
+	@Test
+	void paceLoadUsesTheCriticalRunPowerAnchorInEffectOnThePaceAnchorsDate() {
+		User athlete = newAthlete("pace-load-in-effect@example.cc");
+		activityWithRecords(athlete, Sport.RUN, 200, 150, 120);
+		saveAnchor(athlete, ThresholdField.CRITICAL_RUN_POWER, 250, LocalDate.of(2026, 1, 1));
+		saveAnchor(athlete, ThresholdField.CRITICAL_RUN_POWER, 300, LocalDate.of(2026, 1, 20));
+
+		assertThat(load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 5))).isPositive();
+		assertThat(load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 20))).isZero();
+	}
+
+	@Test
+	void paceLoadFallsBackToTheProfileAndThenToHeartRate() {
+		User athlete = newAthlete("pace-load-fallback@example.cc");
+		activityWithRecords(athlete, Sport.RUN, 200, 150, 120);
+		double heartRateOnly = heartRateOnlyLoad(athlete);
+		assertThat(heartRateOnly).isPositive();
+		assertThat(load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 5))).isEqualTo(heartRateOnly);
+
+		athlete.setCriticalRunPower(250);
+		userRepository.save(athlete);
+		assertThat(load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 5)))
+				.isEqualTo(load(athlete, ThresholdField.CRITICAL_RUN_POWER, 250.0, LocalDate.of(2026, 1, 5)));
+	}
+
+	@Test
+	void criticalRunPowerExclusionsDecideThePaceLoadsHeartRateFallback() {
+		User athlete = newAthlete("pace-load-exclusions@example.cc");
+		Activity run = activityWithRecords(athlete, Sport.RUN, 200, 150, 120);
+		saveAnchor(athlete, ThresholdField.CRITICAL_RUN_POWER, 250, LocalDate.of(2026, 1, 1));
+		double withPower = load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 5));
+
+		exclude(athlete, run, ThresholdField.THRESHOLD_PACE);
+		// A pace exclusion (bad GPS) leaves the power trusted.
+		assertThat(load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 5))).isEqualTo(withPower);
+
+		exclude(athlete, run, ThresholdField.CRITICAL_RUN_POWER);
+		assertThat(load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 5)))
+				.isEqualTo(heartRateOnlyLoad(athlete));
+	}
+
+	private void exclude(User athlete, Activity activity, ThresholdField field) {
+		ExcludedThresholdCandidate exclusion = new ExcludedThresholdCandidate();
+		exclusion.setAthlete(athlete);
+		exclusion.setField(field);
+		exclusion.setActivity(activity);
+		excludedThresholdCandidateRepository.save(exclusion);
+	}
+
 	private ThresholdHistory saveAnchor(User athlete, int value, LocalDate effectiveFrom) {
+		return saveAnchor(athlete, ThresholdField.FTP, value, effectiveFrom);
+	}
+
+	private ThresholdHistory saveAnchor(User athlete, ThresholdField field, int value, LocalDate effectiveFrom) {
 		ThresholdHistory anchor = new ThresholdHistory();
 		anchor.setAthlete(athlete);
-		anchor.setField(ThresholdField.FTP);
+		anchor.setField(field);
 		anchor.setValueNumeric(value);
 		anchor.setEffectiveFrom(effectiveFrom);
 		anchor.setCurrentFrom(effectiveFrom);

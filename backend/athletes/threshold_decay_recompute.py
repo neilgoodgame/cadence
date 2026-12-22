@@ -19,7 +19,7 @@ from accounts.models import User
 from activities.models import Activity
 
 from . import rebuild_lock
-from .decay_load import load_by_day_for_athlete
+from .decay_load import load_by_day_from_inputs, load_inputs, load_power_reference
 from .models import ThresholdHistory
 from .threshold_decay import DecayCandidate, DecaySettings, Step, simulate
 from .threshold_decay import ManualEntry as DecayManualEntry
@@ -99,11 +99,9 @@ def _seed_anchor(athlete: User, field: str, from_date: date) -> tuple[float | No
     return _row_value(field, row), row.effective_from, row.kind
 
 
-def _gather_candidates(athlete: User, field: str, from_date: date, end: date) -> list[DecayCandidate]:
-    """Every qualifying activity from `window_days` before `from_date` (to seed the successor
-    pool) through `end` - same scan `current_window_value`/`_replay_full_history_into` already
+def _gather_candidates(athlete: User, field: str, window_start: date, end: date) -> list[DecayCandidate]:
+    """Every qualifying activity from `window_start` through `end` - same scan `current_window_value`/`_replay_full_history_into` already
     use, just reused here rather than re-implemented (issue #485 slice 3)."""
-    window_start = from_date - timedelta(days=athlete.threshold_window_days)
     accepted_ids = _accepted_activity_ids(athlete, field)
     activities = list(
         Activity.objects.filter(
@@ -184,11 +182,18 @@ def _simulate_suffix(
 ) -> list[Step]:
     """Gathers every input from the real ledger and runs `simulate` - the read-only half shared
     by resimulate_suffix, gather_preview_steps and simulate_suffix_steps, so they can never
-    disagree about what a resimulation would produce."""
+    disagree about what a resimulation would produce.
+
+    Issue #732: always simulated from the seed anchor's own date, whatever `from_date` is, and
+    only emitted from `from_date`. Resuming at `from_date` itself started with an empty successor
+    window, no load at the anchor's date and a rounded value, so an incremental run drifted away
+    from a full replay of the same activities."""
     seed_v = _seed_v(athlete, field, from_date)
     seed_anchor_value, seed_anchor_date, seed_anchor_kind = _seed_anchor(athlete, field, from_date)
 
-    candidates = _gather_candidates(athlete, field, from_date, end)
+    start = seed_anchor_date + timedelta(days=1) if settings.enabled and seed_anchor_date is not None else from_date
+    window_start = min(start, from_date - timedelta(days=settings.window_days))
+    candidates = _gather_candidates(athlete, field, window_start, end)
     # Existing manual rows normally go in as already_recorded, so `simulate` resets the anchor
     # without emitting a Step for a row the ledger already has (resimulate_suffix keeps them).
     # A preview writes nothing, so it emits them instead - otherwise a manual entry would change
@@ -198,13 +203,25 @@ def _simulate_suffix(
     )
     corrections = _gather_corrections(athlete, field, end)
 
-    load_by_day = (
-        load_by_day_for_athlete(
-            athlete, field, seed_anchor_value, athlete.lthr, from_date - timedelta(days=settings.window_days), end
-        )
-        if seed_anchor_value
-        else {}
-    )
+    # Every anchor this simulation can meet is on or after `start`'s anchor (the seed, or a
+    # candidate from `start` on), so one read from the earliest lookback serves them all - each
+    # anchor's load is then measured from that list (issue #732 review: re-reading per anchor
+    # scanned overlapping ranges again and again). Read lazily: a run that never reaches an
+    # expired anchor needs no load at all.
+    inputs_start = (seed_anchor_date or start) - timedelta(days=settings.window_days)
+    inputs = []
+
+    def load_for_anchor(anchor_value: float, anchor_date: date) -> dict[date, float]:
+        # The same range views._decay_object and upcoming_drop use, so all of them agree.
+        window_start = anchor_date - timedelta(days=settings.window_days)
+        reference = load_power_reference(athlete, field, anchor_value, anchor_date)
+        if window_start < inputs_start:  # not expected (see above), but never measure a short range
+            return load_by_day_from_inputs(
+                load_inputs(athlete, field, window_start, end), reference, athlete.lthr, window_start, end
+            )
+        if not inputs:
+            inputs.append(load_inputs(athlete, field, inputs_start, end))
+        return load_by_day_from_inputs(inputs[0], reference, athlete.lthr, window_start, end)
 
     return simulate(
         field,
@@ -214,11 +231,13 @@ def _simulate_suffix(
         seed_anchor_kind,
         candidates,
         manual_entries,
-        load_by_day,
-        from_date,
+        {},
+        start,
         end,
         seed_v_value=seed_v,
         corrections=corrections,
+        load_for_anchor=load_for_anchor,
+        emit_from=from_date,
     )
 
 

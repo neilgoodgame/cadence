@@ -6,8 +6,14 @@ from accounts.models import User
 from activities.intensity_histogram import build_histogram, ensure_histogram, rolling_mean_power
 from activities.models import Activity
 
-from .decay_load import above_z2_load_for_activity, activity_load, decay_load_series, load_by_day_for_athlete
-from .models import ThresholdHistory
+from .decay_load import (
+    above_z2_load_for_activity,
+    activity_load,
+    decay_load_series,
+    heartrate_feeds_load,
+    load_by_day_for_athlete,
+)
+from .models import ExcludedThresholdCandidate, ThresholdHistory
 
 
 class ActivityLoadTests(SimpleTestCase):
@@ -161,11 +167,11 @@ class LoadByDayForAthleteTests(TestCase):
             start=date(2026, 1, 1),
             end=date(2026, 1, 3),
         )
-        # decay_load_series only spans the activities' own earliest-to-latest date, not the full
-        # requested [start, end] window - there's nothing to smooth on a day with no activity and
-        # no prior EWMA state to carry forward from.
-        self.assertEqual(set(series.keys()), {date(2026, 1, 1), date(2026, 1, 2)})
+        # The series runs from the first activity through `end`: a rest day after the last activity
+        # eases the load down a little, rather than reading as none at all (issue #732).
+        self.assertEqual(set(series.keys()), {date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 3)})
         self.assertGreater(series[date(2026, 1, 2)], series[date(2026, 1, 1)])
+        self.assertAlmostEqual(series[date(2026, 1, 3)], series[date(2026, 1, 2)] * 41 / 42)
 
     def test_non_qualifying_sport_is_excluded(self):
         activity = self._make_bike_activity(datetime(2026, 1, 1, 8, 0), seconds=600)
@@ -182,6 +188,106 @@ class LoadByDayForAthleteTests(TestCase):
         )
         # No qualifying (bike) activity at all in range -> nothing to build a series from.
         self.assertEqual(series, {})
+
+
+class PaceLoadReferenceTests(TestCase):
+    """Issue #732 review: threshold_pace's decay load is run power against the critical-run-power
+    anchor (plan section 2.3), never the pace anchor's seconds per km read as watts. With a 5:00/km
+    (300 s) pace anchor and a 250 W critical run power, a 200 W run is above the 75% cutoff against
+    250 W (0.8) but would fall below it against "300 W" (0.67)."""
+
+    RUN_DAY = date(2026, 1, 10)
+
+    def setUp(self):
+        self.athlete = User.objects.create_user(email="pace-load@example.cc", password="x", name="Athlete", lthr=160)
+        self.run = Activity.objects.create(
+            athlete=self.athlete,
+            sport="run",
+            name="Run",
+            start_date=datetime(2026, 1, 10, 8, 0, tzinfo=UTC),
+            moving_time=600,
+        )
+        for t in range(0, 600, 30):
+            self.run.records.create(t=t, ts=self.run.start_date + timedelta(seconds=t), power=200, heartrate=150)
+
+    def _crp_anchor(self, value, effective_from):
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="critical_run_power",
+            value_numeric=value,
+            effective_from=effective_from,
+            current_from=effective_from,
+            kind="measured",
+        )
+
+    def _load(self, field, anchor_value, anchor_date):
+        series = load_by_day_for_athlete(
+            self.athlete,
+            field,
+            anchor_value,
+            self.athlete.lthr,
+            self.RUN_DAY,
+            self.RUN_DAY,
+            anchor_date=anchor_date,
+        )
+        return series.get(self.RUN_DAY, 0.0)
+
+    def test_pace_load_is_run_power_against_the_critical_run_power_anchor(self):
+        self._crp_anchor(250, date(2026, 1, 1))
+        pace = self._load("threshold_pace", 300.0, date(2026, 1, 5))
+        self.assertGreater(pace, 0)
+        self.assertEqual(pace, self._load("critical_run_power", 250.0, date(2026, 1, 5)))
+        # The old reference - the pace number as watts - classifies the same run as no load at all.
+        self.assertEqual(self._load("critical_run_power", 300.0, date(2026, 1, 5)), 0.0)
+
+    def test_uses_the_critical_run_power_anchor_in_effect_on_the_pace_anchors_date(self):
+        self._crp_anchor(250, date(2026, 1, 1))
+        self._crp_anchor(300, date(2026, 2, 1))
+        self.assertGreater(self._load("threshold_pace", 300.0, date(2026, 1, 5)), 0)
+        self.assertEqual(self._load("threshold_pace", 300.0, date(2026, 2, 1)), 0.0)
+
+    def test_falls_back_to_the_profile_and_then_to_heart_rate(self):
+        hr_only = self._hr_only_load()
+        self.assertGreater(hr_only, 0)
+        self.assertAlmostEqual(self._load("threshold_pace", 300.0, date(2026, 1, 5)), hr_only)
+        self.athlete.critical_run_power = 250
+        self.athlete.save(update_fields=["critical_run_power"])
+        self.assertEqual(
+            self._load("threshold_pace", 300.0, date(2026, 1, 5)),
+            self._load("critical_run_power", 250.0, date(2026, 1, 5)),
+        )
+
+    def test_critical_run_power_exclusions_decide_the_heart_rate_fallback(self):
+        self._crp_anchor(250, date(2026, 1, 1))
+        with_power = self._load("threshold_pace", 300.0, date(2026, 1, 5))
+        ExcludedThresholdCandidate.objects.create(athlete=self.athlete, field="threshold_pace", activity=self.run)
+        # A pace exclusion (bad GPS) leaves the power trusted.
+        self.assertEqual(self._load("threshold_pace", 300.0, date(2026, 1, 5)), with_power)
+        self.assertFalse(heartrate_feeds_load(self._decay_on(), self.run, "threshold_pace"))
+        ExcludedThresholdCandidate.objects.create(athlete=self.athlete, field="critical_run_power", activity=self.run)
+        hr_only = self._hr_only_load()
+        self.assertAlmostEqual(self._load("threshold_pace", 300.0, date(2026, 1, 5)), hr_only)
+        self.assertTrue(heartrate_feeds_load(self.athlete, self.run, "threshold_pace"))
+
+    def test_heart_rate_feeds_pace_load_when_there_is_no_critical_run_power(self):
+        self._decay_on()
+        self.assertTrue(heartrate_feeds_load(self.athlete, self.run, "threshold_pace"))
+        self.assertFalse(heartrate_feeds_load(self.athlete, self.run, "critical_run_power"))
+        self._crp_anchor(250, date(2026, 1, 1))
+        self.assertFalse(heartrate_feeds_load(self.athlete, self.run, "threshold_pace"))
+
+    def test_pace_needs_an_anchor_date(self):
+        with self.assertRaises(ValueError):
+            load_by_day_for_athlete(self.athlete, "threshold_pace", 300.0, 160, self.RUN_DAY, self.RUN_DAY)
+
+    def _hr_only_load(self):
+        raw = activity_load(None, ensure_histogram(self.run).heartrate, 0, 160)
+        return decay_load_series({self.RUN_DAY: raw})[self.RUN_DAY]
+
+    def _decay_on(self):
+        self.athlete.threshold_decay_enabled = True
+        self.athlete.save(update_fields=["threshold_decay_enabled"])
+        return self.athlete
 
 
 class AboveZ2LoadForActivityTests(TestCase):

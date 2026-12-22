@@ -39,6 +39,9 @@ class DeferredRebuildTests(TestCase):
 
     def test_a_stream_clean_queues_one_rebuild_job_and_a_preview_queues_none(self):
         activity = self._activity()
+        # Issue #732: heart rate only reaches a threshold ledger through the decay load, and only
+        # for an activity without usable power - so that is what this one is.
+        User.objects.filter(pk=self.athlete.pk).update(threshold_decay_enabled=True, lthr=165)
         client = _bearer_client(self.athlete)
         clean = f"/v1/activities/{activity.id}/streams/clean"
         body = {"field": "heartrate", "segments": [[100, 109]]}
@@ -53,7 +56,7 @@ class DeferredRebuildTests(TestCase):
         job = ThresholdRebuildJob.objects.get(pk=applied["threshold_rebuild_job_id"])
         self.assertEqual(job.activity_id, activity.id)
         self.assertEqual(job.from_date, date(2026, 6, 1))
-        self.assertEqual(job.fields, ["ftp", "critical_run_power", "threshold_pace"])
+        self.assertEqual(job.fields, ["critical_run_power", "threshold_pace"])
 
         undone = client.post(f"/v1/activities/{activity.id}/streams/unpatch", {}, format="json").json()
         self.assertEqual(undone["threshold_rebuild"], "queued")

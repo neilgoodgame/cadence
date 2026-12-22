@@ -9,6 +9,7 @@ import com.cadence.api.users.User;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -31,13 +32,58 @@ public class DecayLoadService {
 	private final ActivityIntensityHistogramService histogramService;
 	private final ZoneService zoneService;
 	private final ExcludedThresholdCandidateRepository excludedThresholdCandidateRepository;
+	private final ThresholdHistoryRepository thresholdHistoryRepository;
 
 	public DecayLoadService(ActivityRepository activityRepository, ActivityIntensityHistogramService histogramService,
-			ZoneService zoneService, ExcludedThresholdCandidateRepository excludedThresholdCandidateRepository) {
+			ZoneService zoneService, ExcludedThresholdCandidateRepository excludedThresholdCandidateRepository,
+			ThresholdHistoryRepository thresholdHistoryRepository) {
 		this.activityRepository = activityRepository;
 		this.histogramService = histogramService;
 		this.zoneService = zoneService;
 		this.excludedThresholdCandidateRepository = excludedThresholdCandidateRepository;
+		this.thresholdHistoryRepository = thresholdHistoryRepository;
+	}
+
+	/** The power field whose anchor, and whose detection exclusions, a field's decay load is
+	 * measured with. THRESHOLD_PACE has no pace histogram: per section 2.3 of the decay plan it
+	 * uses the same run load as CRITICAL_RUN_POWER - run power against the critical-run-power
+	 * anchor, with the HR fallback for runs whose power isn't trusted. A pace exclusion (usually
+	 * bad GPS) says nothing about the power, so critical run power's exclusions apply. */
+	private static ThresholdField loadPowerField(ThresholdField field) {
+		return field == ThresholdField.THRESHOLD_PACE ? ThresholdField.CRITICAL_RUN_POWER : field;
+	}
+
+	/** The watts {@code field}'s decay load is measured against for an anchor of {@code
+	 * anchorValue} set on {@code anchorDate}. For the power fields that's the anchor itself. For
+	 * THRESHOLD_PACE it's the critical-run-power anchor in effect on that date (the latest
+	 * measured or manual row on or before it), else the profile's critical run power, else null -
+	 * in which case activityLoad takes the HR fallback for every run. Issue #732 review: the pace
+	 * anchor (seconds per km) used to be passed in as if it were watts. Mirrors Django's
+	 * decay_load.load_power_reference. */
+	public Double loadPowerReference(User athlete, ThresholdField field, Double anchorValue, LocalDate anchorDate) {
+		if (field != ThresholdField.THRESHOLD_PACE) {
+			return anchorValue;
+		}
+		Integer value = thresholdHistoryRepository
+				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotAndEffectiveFromLessThanOrderByEffectiveFromDescIdDesc(
+						athlete.getId(), ThresholdField.CRITICAL_RUN_POWER, ThresholdHistoryKind.DECAYED,
+						anchorDate.plusDays(1))
+				.map(ThresholdHistory::getValueNumeric)
+				.orElse(null);
+		if (value == null || value == 0) {
+			value = athlete.getCriticalRunPower();
+		}
+		return value != null && value != 0 ? value.doubleValue() : null;
+	}
+
+	private boolean hasAnyPowerReference(User athlete, ThresholdField field) {
+		if (field != ThresholdField.THRESHOLD_PACE) {
+			return true;
+		}
+		Integer profile = athlete.getCriticalRunPower();
+		return (profile != null && profile != 0) || thresholdHistoryRepository
+				.existsByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotAndValueNumericGreaterThan(athlete.getId(),
+						ThresholdField.CRITICAL_RUN_POWER, ThresholdHistoryKind.DECAYED, 0);
 	}
 
 	private static Sport sportFor(ThresholdField field) {
@@ -52,34 +98,93 @@ public class DecayLoadService {
 		};
 	}
 
+	/** One activity's inputs to the decay load: its date, its 30 s power histogram (null when its
+	 * power isn't trusted for this field - see {@link #loadInputs}) and its heart-rate histogram.
+	 * Mirrors Django's decay_load.LoadInput. */
+	public record LoadInput(LocalDate day, Map<Integer, Integer> power30s, Map<Integer, Integer> heartrate) {
+	}
+
 	/** Every qualifying activity (same sport/primaryActivity-is-null filter {@code
-	 * ThresholdHistoryCalculator.currentWindowValue} already uses) in {@code [start, end]},
-	 * summed per day via {@link DecayLoad#activityLoad} against the given anchor, then smoothed
-	 * via {@link DecayLoad#decayLoadSeries}. */
-	public Map<LocalDate, Double> loadByDayForAthlete(
-			User athlete, ThresholdField field, Double anchorValue, Double lthr, LocalDate start, LocalDate end) {
+	 * ThresholdHistoryCalculator.currentWindowValue} already uses) in {@code [start, end]}, with
+	 * its histograms - read once, so a resimulation that meets several anchors can measure each
+	 * one's load from the same list ({@link #loadByDayFromInputs}) rather than re-reading
+	 * overlapping ranges per anchor (issue #732 review).
+	 *
+	 * <p>An activity excluded from threshold detection for the field whose power the load uses
+	 * (issue #616) has untrustworthy power, so it counts through its heart rate instead -
+	 * activityLoad's own fallback for an activity without usable power. The session still counts
+	 * as training, provided the athlete has an LTHR: without one the HR path has no reference, so
+	 * it adds no load, the same as any other activity without usable power. */
+	public List<LoadInput> loadInputs(User athlete, ThresholdField field, LocalDate start, LocalDate end) {
 		Instant startInstant = start.atStartOfDay(ZoneOffset.UTC).toInstant();
 		Instant endInstant = end.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
 		List<Activity> activities =
 				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), startInstant, endInstant);
-
-		// An activity excluded from threshold detection for this field (issue #616) has
-		// untrustworthy power, so it counts through its heart rate instead - activityLoad's own
-		// fallback for an activity without usable power. The session still counts as training,
-		// provided the athlete has an LTHR: without one the HR path has no reference, so it adds no
-		// load, the same as any other activity without usable power.
-		Set<String> excludedIds = new HashSet<>(
-				excludedThresholdCandidateRepository.findActivityIdsByAthleteIdAndField(athlete.getId(), field));
-		Map<LocalDate, Double> dailyLoads = new HashMap<>();
+		Map<String, ActivityIntensityHistogram> histograms = histogramService.ensureHistograms(activities);
+		Set<String> excludedIds = excludedActivityIds(athlete, loadPowerField(field));
+		List<LoadInput> inputs = new ArrayList<>(activities.size());
 		for (Activity activity : activities) {
-			ActivityIntensityHistogram histogram = histogramService.ensureHistogram(activity);
+			ActivityIntensityHistogram histogram = histograms.get(activity.getId());
 			Map<Integer, Integer> power = excludedIds.contains(activity.getId()) ? null : histogram.getPower30s();
-			double load = DecayLoad.activityLoad(power, histogram.getHeartrate(), anchorValue, lthr);
-			LocalDate activityDate = activity.getStartDate().atZone(ZoneOffset.UTC).toLocalDate();
-			dailyLoads.merge(activityDate, load, Double::sum);
+			inputs.add(new LoadInput(activity.getStartDate().atZone(ZoneOffset.UTC).toLocalDate(), power,
+					histogram.getHeartrate()));
 		}
+		return inputs;
+	}
 
-		return DecayLoad.decayLoadSeries(dailyLoads);
+	/** {@code loadByDay} for {@link ThresholdDecay#simulate} from already-read inputs: each input
+	 * dated in {@code [start, end]}, summed per day via {@link DecayLoad#activityLoad} against
+	 * {@code reference} (watts - see {@link #loadPowerReference}), then smoothed via {@link
+	 * DecayLoad#decayLoadSeries}. */
+	public static Map<LocalDate, Double> loadByDayFromInputs(List<LoadInput> inputs, Double reference, Double lthr,
+			LocalDate start, LocalDate end) {
+		Map<LocalDate, Double> dailyLoads = new HashMap<>();
+		for (LoadInput input : inputs) {
+			if (!input.day().isBefore(start) && !input.day().isAfter(end)) {
+				double load = DecayLoad.activityLoad(input.power30s(), input.heartrate(), reference, lthr);
+				dailyLoads.merge(input.day(), load, Double::sum);
+			}
+		}
+		return DecayLoad.decayLoadSeries(dailyLoads, end);
+	}
+
+	/** {@link #loadInputs} for {@code [start, end]}, measured against the given anchor by {@link
+	 * #loadByDayFromInputs}. No anchor date, so not for THRESHOLD_PACE, which needs one to find
+	 * its power reference - use the overload that takes it. */
+	public Map<LocalDate, Double> loadByDayForAthlete(
+			User athlete, ThresholdField field, Double anchorValue, Double lthr, LocalDate start, LocalDate end) {
+		if (field == ThresholdField.THRESHOLD_PACE) {
+			throw new IllegalArgumentException("threshold_pace decay load needs anchorDate to find its power reference");
+		}
+		return loadByDayForAthlete(athlete, field, anchorValue, lthr, start, end, null);
+	}
+
+	/** As above, with {@code anchorValue} (native units) turned into the watts the load is measured
+	 * against by {@link #loadPowerReference} for an anchor set on {@code anchorDate}. Mirrors
+	 * Django's load_by_day_for_athlete with anchor_date. */
+	public Map<LocalDate, Double> loadByDayForAthlete(User athlete, ThresholdField field, Double anchorValue, Double lthr,
+			LocalDate start, LocalDate end, LocalDate anchorDate) {
+		if (field == ThresholdField.THRESHOLD_PACE && anchorDate == null) {
+			throw new IllegalArgumentException("threshold_pace decay load needs anchorDate to find its power reference");
+		}
+		Double reference = anchorDate != null ? loadPowerReference(athlete, field, anchorValue, anchorDate) : anchorValue;
+		return loadByDayFromInputs(loadInputs(athlete, field, start, end), reference, lthr, start, end);
+	}
+
+	/** Whether {@code activity}'s heart rate counts towards {@code field}'s decay load - {@link
+	 * DecayLoad#activityLoad}'s HR fallback, which applies only without usable power (none
+	 * recorded, excluded from detection of the field whose power the load uses, or - for
+	 * THRESHOLD_PACE - no critical run power to measure it against), and only for a
+	 * decay-enabled athlete with an LTHR. Issue #732: this is the one way a heart-rate edit can
+	 * change a threshold ledger. */
+	public boolean heartrateFeedsLoad(User athlete, Activity activity, ThresholdField field) {
+		if (!athlete.isThresholdDecayEnabled() || athlete.getLthr() == null || athlete.getLthr() == 0) {
+			return false;
+		}
+		Map<Integer, Integer> power = histogramService.ensureHistogram(activity).getPower30s();
+		return power == null || power.isEmpty()
+				|| excludedActivityIds(athlete, loadPowerField(field)).contains(activity.getId())
+				|| !hasAnyPowerReference(athlete, field);
 	}
 
 	/** Issue #487: {@link DecayLoad#activityLoad} for exactly one activity, resolving its own
@@ -101,10 +206,10 @@ public class DecayLoadService {
 	 *
 	 * <p>For {@code THRESHOLD_PACE}, referenceFor resolves a pace-in-seconds number - if the same
 	 * activity also has a power histogram, activityLoad's power branch would divide watts by that
-	 * pace number, which is nonsensical. This is pre-existing behavior {@link
-	 * #loadByDayForAthlete} already has for this field (there's no pace-based histogram, and no
-	 * power/pace cross-check anywhere in this class) - not something this wrapper introduces or
-	 * fixes. */
+	 * pace number, which is nonsensical. {@link #loadByDayForAthlete} measures pace load against
+	 * the critical-run-power anchor instead ({@link #loadPowerReference}, issue #732 review); this
+	 * per-activity wrapper, which feeds listActivityAboveZ2Load rather than decay, still has the
+	 * old behaviour. */
 	public Double aboveZ2LoadForActivity(Activity activity, User athlete, ThresholdField field, Double reference) {
 		return aboveZ2LoadForActivity(activity, athlete, field, reference, excludedActivityIds(athlete, field));
 	}

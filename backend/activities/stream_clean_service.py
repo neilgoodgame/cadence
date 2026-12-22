@@ -19,7 +19,7 @@ from rest_framework.exceptions import ValidationError
 
 from core.exceptions import ConflictError
 
-from .activity_post_processing import recompute_activity_level_only, recompute_after_merge
+from .activity_post_processing import recompute_activity_level_only, recompute_after_stream_edit
 from .models import Activity, Record, StreamPatch
 from .stream_patch_service import _acquire_patch_lock, _record_lookup_window, _record_seconds_at
 from .stream_repair_proposal import (
@@ -131,7 +131,7 @@ def clean_stream(
             recompute_activity_level_only(activity_id)
             transaction.set_rollback(True)
         else:
-            recompute_after_merge(activity_id)
+            recompute_after_stream_edit(activity_id, field)
             patch = StreamPatch.objects.create(
                 activity_id=activity_id,
                 field=field,

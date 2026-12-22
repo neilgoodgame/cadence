@@ -13,12 +13,14 @@ relevant point in time, since that's a wiring-layer decision this module has no 
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, timedelta
 
 from accounts.models import User
-from activities.intensity_histogram import ensure_histogram
-from activities.models import Activity
+from activities.intensity_histogram import ensure_histogram, rebuild_histogram
+from activities.models import Activity, ActivityIntensityHistogram
 
+from .models import ThresholdHistory
 from .threshold_history import FIELD_SPORT, _excluded_activity_ids
 from .zones import reference_for
 
@@ -69,6 +71,68 @@ def activity_load(
     return 0.0
 
 
+def _load_power_field(field: str) -> str:
+    """The power field whose anchor, and whose detection exclusions, a field's decay load is
+    measured with. threshold_pace has no pace histogram: per section 2.3 of the decay plan it uses
+    the same run load as critical_run_power - run power against the critical-run-power anchor,
+    with the HR fallback for runs whose power isn't trusted. A pace exclusion (usually bad GPS)
+    says nothing about the power, so critical_run_power's exclusions apply."""
+    return "critical_run_power" if field == "threshold_pace" else field
+
+
+def load_power_reference(athlete: User, field: str, anchor_value: float, anchor_date: date) -> float | None:
+    """The watts `field`'s decay load is measured against for an anchor of `anchor_value` set on
+    `anchor_date`. For the power fields that's the anchor itself. For threshold_pace it's the
+    critical-run-power anchor in effect on that date (the latest measured or manual row on or
+    before it), else the profile's critical_run_power, else None - in which case activity_load
+    takes the HR fallback for every run. Issue #732 review: the pace anchor (seconds per km) used
+    to be passed in as if it were watts."""
+    if field != "threshold_pace":
+        return anchor_value
+    row = (
+        ThresholdHistory.objects.filter(
+            athlete=athlete,
+            field="critical_run_power",
+            is_correction_only=False,
+            effective_from__lte=anchor_date,
+        )
+        .exclude(kind="decayed")
+        .order_by("-effective_from", "-id")
+        .first()
+    )
+    value = row.value_numeric if row is not None else None
+    return value or athlete.critical_run_power or None
+
+
+def _has_any_power_reference(athlete: User, field: str) -> bool:
+    if field != "threshold_pace":
+        return True
+    has_row = (
+        ThresholdHistory.objects.filter(athlete=athlete, field="critical_run_power", is_correction_only=False)
+        .exclude(kind="decayed")
+        .exclude(value_numeric__isnull=True)
+        .exclude(value_numeric=0)
+        .exists()
+    )
+    return has_row or bool(athlete.critical_run_power)
+
+
+def heartrate_feeds_load(athlete: User, activity: Activity, field: str) -> bool:
+    """Whether `activity`'s heart rate counts towards `field`'s decay load - activity_load's HR
+    fallback, which applies only without usable power (none recorded, excluded from detection of
+    the field whose power the load uses, or - for threshold_pace - no critical run power to
+    measure it against), and only for a decay-enabled athlete with an LTHR. Issue #732: this is
+    the one way a heart-rate edit can change a threshold ledger."""
+    if not athlete.threshold_decay_enabled or not athlete.lthr:
+        return False
+    power_field = _load_power_field(field)
+    return (
+        not ensure_histogram(activity).power_30s
+        or activity.id in _excluded_activity_ids(athlete, power_field)
+        or not _has_any_power_reference(athlete, field)
+    )
+
+
 def above_z2_load_for_activity(
     activity: Activity,
     athlete: User,
@@ -93,9 +157,10 @@ def above_z2_load_for_activity(
 
     For field="threshold_pace", reference_for resolves a pace-in-seconds number - if the same
     activity also has a power histogram, activity_load's power branch would divide watts by that
-    pace number, which is nonsensical. This is pre-existing behavior load_by_day_for_athlete
-    already has for this field (there's no pace-based histogram, and no power/pace cross-check
-    anywhere in this module) - not something this wrapper introduces or fixes."""
+    pace number, which is nonsensical. load_by_day_for_athlete measures pace load against the
+    critical-run-power anchor instead (load_power_reference, issue #732 review); this per-activity
+    wrapper, which feeds list_activity_above_z2_load rather than decay, still has the old
+    behaviour."""
     histogram = ensure_histogram(activity)
     # Same HR fallback as load_by_day_for_athlete for an activity excluded from this field's
     # threshold detection (issue #616).
@@ -113,17 +178,21 @@ def above_z2_load_for_activity(
     return activity_load(power, histogram.heartrate, effective_reference, athlete.lthr)
 
 
-def decay_load_series(daily_loads: dict[date, float]) -> dict[date, float]:
+def decay_load_series(daily_loads: dict[date, float], through: date | None = None) -> dict[date, float]:
     """The 42-day EWMA of daily load - same recurrence as core.derived.compute_fitness_series's
     CTL (`x += (new - x) / days`, walked day by day from a true 0 baseline), duplicated locally
     rather than reused: that function is hardwired to TSS-by-day queries, not a reusable
     EWMA(dict, days) helper (matches this codebase's own convention of small local duplicates over
     reaching into another module's implementation detail - see threshold_history.py's and
     TssCalculator's own docstrings for the same call). Walks every day from the earliest to the
-    latest key in `daily_loads`, treating a missing day as zero load."""
+    latest key in `daily_loads`, or to `through` if that is later, treating a missing day as zero
+    load. Without `through` the series stops at the last activity, so a rest day after it would
+    read as no load at all rather than a slightly lower one (issue #732)."""
     if not daily_loads:
         return {}
     start, end = min(daily_loads), max(daily_loads)
+    if through is not None:
+        end = max(end, through)
     result: dict[date, float] = {}
     load = 0.0
     d = start
@@ -135,35 +204,81 @@ def decay_load_series(daily_loads: dict[date, float]) -> dict[date, float]:
     return result
 
 
-def load_by_day_for_athlete(
-    athlete: User, field: str, anchor_value: float, lthr: float | None, start: date, end: date
-) -> dict[date, float]:
-    """`load_by_day` for threshold_decay.simulate, for real: every qualifying activity (same
-    sport/primary_activity__isnull filter current_window_value already uses) in `[start, end]`,
-    summed per day via activity_load against the given anchor, then smoothed via
-    decay_load_series. Lazily backfills any activity's histogram that doesn't exist yet
-    (ensure_histogram) - idempotent, same as ensure_elevation's own lazy build, so no locking is
-    needed here."""
-    activities = Activity.objects.filter(
-        athlete=athlete,
-        sport=FIELD_SPORT[field],
-        primary_activity__isnull=True,
-        start_date__date__gte=start,
-        start_date__date__lte=end,
-    ).order_by("start_date")
+@dataclass(frozen=True)
+class LoadInput:
+    """One activity's inputs to the decay load: its date, its 30 s power histogram (None when its
+    power isn't trusted for this field - see load_inputs) and its heart-rate histogram."""
 
-    # An activity excluded from threshold detection for this field (issue #616) has untrustworthy
-    # power, so it counts through its heart rate instead - activity_load's own fallback for an
-    # activity without usable power. The session still counts as training, provided the athlete
-    # has an LTHR: without one the HR path has no reference, so it adds no load, the same as any
-    # other activity without usable power.
-    excluded_ids = _excluded_activity_ids(athlete, field)
-    daily_loads: dict[date, float] = {}
+    day: date
+    power_30s: dict | None
+    heartrate: dict | None
+
+
+def load_inputs(athlete: User, field: str, start: date, end: date) -> list[LoadInput]:
+    """Every qualifying activity (same sport/primary_activity__isnull filter current_window_value
+    already uses) in `[start, end]`, with its histograms - read once, so a resimulation that meets
+    several anchors can measure each one's load from the same list (load_by_day_from_inputs)
+    rather than re-reading overlapping ranges per anchor (issue #732 review). Stored histograms
+    come in one query; a missing one is built (rebuild_histogram) - idempotent, same as
+    ensure_histogram's own lazy build, so no locking is needed here.
+
+    An activity excluded from threshold detection for the field whose power the load uses (issue
+    #616) has untrustworthy power, so it counts through its heart rate instead - activity_load's
+    own fallback for an activity without usable power. The session still counts as training,
+    provided the athlete has an LTHR: without one the HR path has no reference, so it adds no load,
+    the same as any other activity without usable power."""
+    activities = list(
+        Activity.objects.filter(
+            athlete=athlete,
+            sport=FIELD_SPORT[field],
+            primary_activity__isnull=True,
+            start_date__date__gte=start,
+            start_date__date__lte=end,
+        ).order_by("start_date")
+    )
+    stored: dict[str, ActivityIntensityHistogram] = {}
+    for offset in range(0, len(activities), 1000):
+        ids = [activity.id for activity in activities[offset : offset + 1000]]
+        stored.update((h.activity_id, h) for h in ActivityIntensityHistogram.objects.filter(activity_id__in=ids))
+    excluded_ids = _excluded_activity_ids(athlete, _load_power_field(field))
+    inputs = []
     for activity in activities:
-        histogram = ensure_histogram(activity)
+        histogram = stored.get(activity.id) or rebuild_histogram(activity)
         power = None if activity.id in excluded_ids else histogram.power_30s
-        load = activity_load(power, histogram.heartrate, anchor_value, lthr)
-        activity_date = activity.start_date.date()
-        daily_loads[activity_date] = daily_loads.get(activity_date, 0.0) + load
+        inputs.append(LoadInput(activity.start_date.date(), power, histogram.heartrate))
+    return inputs
 
-    return decay_load_series(daily_loads)
+
+def load_by_day_from_inputs(
+    inputs: list[LoadInput], reference: float | None, lthr: float | None, start: date, end: date
+) -> dict[date, float]:
+    """`load_by_day` for threshold_decay.simulate from already-read inputs: each input dated in
+    `[start, end]`, summed per day via activity_load against `reference` (watts - see
+    load_power_reference), then smoothed via decay_load_series."""
+    daily_loads: dict[date, float] = {}
+    for item in inputs:
+        if start <= item.day <= end:
+            load = activity_load(item.power_30s, item.heartrate, reference, lthr)
+            daily_loads[item.day] = daily_loads.get(item.day, 0.0) + load
+    return decay_load_series(daily_loads, through=end)
+
+
+def load_by_day_for_athlete(
+    athlete: User,
+    field: str,
+    anchor_value: float,
+    lthr: float | None,
+    start: date,
+    end: date,
+    anchor_date: date | None = None,
+) -> dict[date, float]:
+    """`load_by_day` for threshold_decay.simulate, for real: load_inputs for `[start, end]`, measured
+    against the anchor by load_by_day_from_inputs.
+
+    `anchor_value` is in the field's native units; load_power_reference turns it into the watts
+    the load is measured against. threshold_pace needs `anchor_date` for that (it looks up the
+    critical-run-power anchor in effect then), so it's required for that field."""
+    if field == "threshold_pace" and anchor_date is None:
+        raise ValueError("threshold_pace decay load needs anchor_date to find its power reference")
+    reference = load_power_reference(athlete, field, anchor_value, anchor_date) if anchor_date else anchor_value
+    return load_by_day_from_inputs(load_inputs(athlete, field, start, end), reference, lthr, start, end)

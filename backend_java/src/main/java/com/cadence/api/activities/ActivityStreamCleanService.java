@@ -219,7 +219,7 @@ public class ActivityStreamCleanService {
 					new StreamCleanResult(null, field, mode, detectedKind, excludeFromHrMetrics, cleaned));
 		}
 
-		postProcessingService.recomputeAfterMerge(activityId);
+		postProcessingService.recomputeAfterStreamEdit(activityId, field);
 		StreamPatch patch = new StreamPatch();
 		patch.setActivity(activityRepository.getReferenceById(activityId));
 		patch.setField(field);

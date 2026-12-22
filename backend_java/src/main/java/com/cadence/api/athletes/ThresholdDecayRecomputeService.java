@@ -129,12 +129,10 @@ public class ThresholdDecayRecomputeService {
 				.orElse(new SeedAnchor(null, null, null));
 	}
 
-	/** Every qualifying activity from windowDays before {@code fromDate} (to seed the successor
-	 * pool) through {@code end} - same scan {@code currentWindowValue}/{@code
+	/** Every qualifying activity from {@code windowStart} through {@code end} - same scan {@code currentWindowValue}/{@code
 	 * replayFullHistory} already use, just reused here rather than re-implemented. */
 	private List<ThresholdDecay.DecayCandidate> gatherCandidates(
-			User athlete, ThresholdField field, LocalDate fromDate, LocalDate end) {
-		LocalDate windowStart = fromDate.minusDays(athlete.getThresholdWindowDays());
+			User athlete, ThresholdField field, LocalDate windowStart, LocalDate end) {
 		Instant start = startOfDay(windowStart);
 		Instant endInstant = startOfDay(end.plusDays(1));
 		List<Activity> activities = calculator.withoutExcluded(
@@ -198,26 +196,50 @@ public class ThresholdDecayRecomputeService {
 	 * simulate() resets the anchor without emitting a Step for a row the ledger already has
 	 * (resimulateSuffix keeps them). A preview writes nothing, so it emits them instead -
 	 * otherwise a manual entry would change the value with no visible row, and the series would
-	 * look like it stopped early. */
+	 * look like it stopped early.
+	 *
+	 * <p>Issue #732: always simulated from the seed anchor's own date, whatever {@code fromDate}
+	 * is, and only emitted from {@code fromDate}. Resuming at fromDate itself started with an
+	 * empty successor window, no load at the anchor's date and a rounded value, so an incremental
+	 * run drifted away from a full replay of the same activities. Every caller runs with decay
+	 * enabled. */
 	private List<ThresholdDecay.Step> simulateSuffix(User athlete, ThresholdField field, LocalDate fromDate, LocalDate end,
 			ThresholdDecay.DecaySettings settings, ThresholdDecay.ManualEntry newManualEntry, boolean emitExistingManual) {
 		Double seedV = seedV(athlete, field, fromDate);
 		SeedAnchor anchor = seedAnchor(athlete, field, fromDate);
 
-		List<ThresholdDecay.DecayCandidate> candidates = gatherCandidates(athlete, field, fromDate, end);
+		LocalDate start = anchor.date() != null ? anchor.date().plusDays(1) : fromDate;
+		LocalDate windowStart = fromDate.minusDays(settings.windowDays());
+		List<ThresholdDecay.DecayCandidate> candidates =
+				gatherCandidates(athlete, field, start.isBefore(windowStart) ? start : windowStart, end);
 		List<ThresholdDecay.ManualEntry> manualEntries =
 				gatherManualEntries(athlete, field, fromDate, end, newManualEntry, !emitExistingManual);
 		List<ThresholdDecay.ManualEntry> corrections = gatherCorrections(athlete, field, end);
 
-		Map<LocalDate, Double> loadByDay = anchor.value() != null
-				? decayLoadService.loadByDayForAthlete(athlete, field, anchor.value(),
-						athlete.getLthr() != null ? athlete.getLthr().doubleValue() : null,
-						fromDate.minusDays(settings.windowDays()), end)
-				: Map.of();
+		Double lthr = athlete.getLthr() != null ? athlete.getLthr().doubleValue() : null;
+		// Every anchor this simulation can meet is on or after start's anchor (the seed, or a
+		// candidate from start on), so one read from the earliest lookback serves them all - each
+		// anchor's load is then measured from that list (issue #732 review: re-reading per anchor
+		// scanned overlapping ranges again and again). Read lazily: a run that never reaches an
+		// expired anchor needs no load at all.
+		LocalDate inputsStart = (anchor.date() != null ? anchor.date() : start).minusDays(settings.windowDays());
+		List<List<DecayLoadService.LoadInput>> inputs = new ArrayList<>(1);
+		ThresholdDecay.LoadForAnchor loadForAnchor = (anchorValue, anchorDate) -> {
+			// The same range decayObjectFor and upcomingDrop use, so all of them agree.
+			LocalDate loadStart = anchorDate.minusDays(settings.windowDays());
+			Double reference = decayLoadService.loadPowerReference(athlete, field, anchorValue, anchorDate);
+			if (loadStart.isBefore(inputsStart)) { // not expected (see above), but never measure a short range
+				return DecayLoadService.loadByDayFromInputs(decayLoadService.loadInputs(athlete, field, loadStart, end),
+						reference, lthr, loadStart, end);
+			}
+			if (inputs.isEmpty()) {
+				inputs.add(decayLoadService.loadInputs(athlete, field, inputsStart, end));
+			}
+			return DecayLoadService.loadByDayFromInputs(inputs.get(0), reference, lthr, loadStart, end);
+		};
 
-		return ThresholdDecay.simulate(field, settings, anchor.value(), anchor.date(),
-				anchor.kind() != null ? anchor.kind().wireValue() : null, candidates, manualEntries, loadByDay, fromDate, end,
-				seedV, corrections);
+		return ThresholdDecay.resume(field, settings, anchor.value(), anchor.date(), candidates, manualEntries,
+				loadForAnchor, start, fromDate, end, seedV, corrections);
 	}
 
 	/** Read-only: the Steps a resimulation from {@code fromDate} would write against the ledger
@@ -441,7 +463,7 @@ public class ThresholdDecayRecomputeService {
 		LocalDate decayingSince = anchor.getEffectiveFrom().plusDays(athlete.getThresholdWindowDays() + 1L);
 		Map<LocalDate, Double> loadByDay = decayLoadService.loadByDayForAthlete(athlete, field, anchorValue,
 				athlete.getLthr() != null ? athlete.getLthr().doubleValue() : null,
-				anchor.getEffectiveFrom().minusDays(settings.windowDays()), today);
+				anchor.getEffectiveFrom().minusDays(settings.windowDays()), today, anchor.getEffectiveFrom());
 		double ratio = ThresholdDecay.decayLoadRatio(loadByDay, anchor.getEffectiveFrom(), today);
 		ThresholdHistoryCalculator.Candidate successor = calculator.currentWindowValue(athlete, field, today);
 		Double successorValue = successor != null ? successor.impliedValue() : null;

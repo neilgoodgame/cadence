@@ -616,3 +616,73 @@ class SanityCorroborationTests(SimpleTestCase):
     def test_decay_corroboration_sees_candidates_from_before_the_replay_start(self):
         steps = self._simulate(self.D + timedelta(days=13))
         self.assertEqual([s.activity_id for s in steps], ["r3"])
+
+
+class ResumeMatchesReplayTests(SimpleTestCase):
+    """Issue #732: a ledger extended one day at a time must equal a full replay of the same inputs.
+    Mirrors backend_java's ThresholdDecayTest."""
+
+    SETTINGS = DecaySettings(window_days=112, sanity_pct=50, tau_days=28, min_pct=3, max_pct=12, enabled=True)
+    DAY0 = date(2026, 1, 1)
+
+    def _day(self, n):
+        return self.DAY0 + timedelta(days=n)
+
+    def _load(self, _anchor_value, anchor_date):
+        """Full load up to day 150, then half - measured from the anchor's own date only."""
+        return {self._day(n): 50.0 if n < 150 else 25.0 for n in range((anchor_date - self.DAY0).days, 400)}
+
+    def _assert_daily_equals_replay(self, field, candidates):
+        replay = simulate(
+            field, self.SETTINGS, None, None, None, candidates, [], {}, self._day(0), self._day(330),
+            load_for_anchor=self._load,
+        )  # fmt: skip
+        ledger = []
+        for n in range(331):
+            today = self._day(n)
+            anchor = next((s for s in reversed(ledger) if s.kind == "measured"), None)
+            ledger += simulate(
+                field,
+                self.SETTINGS,
+                anchor.value if anchor else None,
+                anchor.effective_from if anchor else None,
+                anchor.kind if anchor else None,
+                [c for c in candidates if c.date <= today and (anchor is None or c.date > anchor.effective_from)],
+                [],
+                {},
+                anchor.effective_from + timedelta(days=1) if anchor else today,
+                today,
+                seed_v_value=ledger[-1].value if ledger else None,
+                load_for_anchor=self._load,
+                emit_from=today,
+            )
+        self.assertEqual(ledger, replay)
+        self.assertIn("decayed", {s.kind for s in replay})
+        return replay
+
+    def test_with_recurring_successors(self):
+        candidates = [DecayCandidate(self._day(10), 330, "anchor")]
+        candidates += [DecayCandidate(self._day(n), 300, f"s{n}") for n in range(17, 330, 7)]
+        self._assert_daily_equals_replay("critical_run_power", candidates)
+
+    def test_pace_with_an_upward_reset_mid_decay(self):
+        candidates = [DecayCandidate(self._day(0), 240, "anchor"), DecayCandidate(self._day(170), 241, "reset")]
+        candidates += [DecayCandidate(self._day(n), 262, f"s{n}") for n in range(7, 330, 9)]
+        replay = self._assert_daily_equals_replay("threshold_pace", candidates)
+        self.assertEqual([s.activity_id for s in replay if s.kind == "measured"], ["anchor", "reset"])
+
+    def test_the_issues_own_fixture(self):
+        candidates = [
+            DecayCandidate(self._day(10), 330, "old"),
+            DecayCandidate(self._day(265), 270, "recent"),
+            DecayCandidate(self._day(285), 268, "later"),
+        ]
+        self._assert_daily_equals_replay("critical_run_power", candidates)
+
+    def test_a_ledger_already_below_the_replayed_value_does_not_rise(self):
+        candidates = [DecayCandidate(self._day(n), 320, f"s{n}") for n in range(7, 200, 7)]
+        steps = simulate(
+            "ftp", self.SETTINGS, 330, self._day(0), "measured", candidates, [], {}, self._day(1), self._day(200),
+            seed_v_value=300, load_for_anchor=self._load, emit_from=self._day(195),
+        )  # fmt: skip
+        self.assertTrue(all(s.value <= 300 or s.kind == "measured" for s in steps))

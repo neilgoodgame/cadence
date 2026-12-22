@@ -1667,6 +1667,7 @@ def upcoming_drop(athlete: User, field: str, today: date | None = None) -> dict 
             athlete.lthr,
             latest.effective_from - timedelta(days=settings.window_days),
             today,
+            anchor_date=latest.effective_from,
         )
         ratio = decay_load_ratio(load_by_day, latest.effective_from, today)
         target_value = decay_target(
