@@ -134,9 +134,10 @@ class HeartRateRepairKeepsRunThresholdIntegrationTest extends IntegrationTest {
 		Map<String, String> ratingsBefore = ratings();
 		boolean stale = thresholdHistoryService.isStale(athlete, FIELD, LocalDate.now());
 		assertThat(ratingsBefore).hasSize(RUNS.size()).allSatisfy((id, rating) -> assertThat(rating).doesNotStartWith("null").doesNotEndWith("/0"));
-		// The current decay floor: the 330 W anchor eases to 88% of itself, and the later 270 W and
-		// 268 W efforts sit below that floor, so they never take over (see #732's floor question).
-		assertThat(before.get(0)).matches("DECAYED 29[01] .*");
+		// Once the 330 W anchor expires (day 123), the 270 W effort governs from day 265: the value
+		// eases towards it (tau 28 days) with no floor under it, and is 272 W by day 330 - not the
+		// 290 W the old floor held it at (#732).
+		assertThat(before.get(0)).startsWith("DECAYED 272 ");
 		assertThat(before).anyMatch(row -> row.startsWith("MEASURED 330 " + day0.plusDays(10) + " "));
 
 		StreamCleanResult result = cleanService.cleanStream(runs.get(0).getId(), "heartrate",

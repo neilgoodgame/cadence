@@ -353,9 +353,11 @@ class ThresholdSuggestionCalculatorTest extends IntegrationTest {
 
 	@Test
 	void upcomingDropIsDecayAwareAndNeverGoesStale() {
+		// Zero activities: no successor and no load data (ratio 1), so minPct sets the target
+		// (issue #732): 250 * (1 - 0.04) = 240.
 		User athlete = newAthlete("threshold-sug-decay-aware@example.cc", 250);
 		athlete.setThresholdDecayEnabled(true);
-		athlete.setThresholdDecayMinPct(3);
+		athlete.setThresholdDecayMinPct(4);
 		athlete.setThresholdDecayMaxPct(12);
 		userRepository.save(athlete);
 		LocalDate today = LocalDate.of(2026, 6, 1);
@@ -368,7 +370,7 @@ class ThresholdSuggestionCalculatorTest extends IntegrationTest {
 		assertThat(result).isInstanceOf(UpcomingDropResult.UpcomingDrop.class);
 		UpcomingDropResult.UpcomingDrop drop = (UpcomingDropResult.UpcomingDrop) result;
 		assertThat(drop.decays()).isTrue();
-		assertThat(drop.targetValue()).isEqualTo(220.0);
+		assertThat(drop.targetValue()).isEqualTo(240.0);
 	}
 
 	@Test

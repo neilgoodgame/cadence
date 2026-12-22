@@ -6202,8 +6202,9 @@ components:
           minimum: 0
           maximum: 10
           description: >
-            Minimum % the value can ease down even with training fully maintained. Must not
-            exceed threshold_decay_max_pct - checked against the merged result of a PATCH, not
+            With no qualifying effort left in the window, the minimum % the value eases down even
+            with training fully maintained (with one, it eases towards that effort instead). Must
+            not exceed threshold_decay_max_pct - checked against the merged result of a PATCH, not
             just the two fields together in the same request.
           example: 3
         threshold_decay_max_pct:
@@ -6211,7 +6212,7 @@ components:
           default: 12
           minimum: 0
           maximum: 30
-          description: Maximum % the value can ease down with no qualifying training at all.
+          description: With no qualifying effort left in the window, the maximum % the value eases down with no training above Z2 at all (with one, it eases towards that effort instead).
           example: 12
         decoupling_vi_limit_bike:
           type: number

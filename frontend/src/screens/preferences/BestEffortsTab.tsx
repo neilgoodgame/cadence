@@ -663,9 +663,9 @@ export function BestEffortsTab() {
             Gradual decay
           </label>
           <p style={{ fontSize: 12, color: "var(--ink3)", margin: 0, lineHeight: 1.6 }}>
-            After a threshold's best effort leaves the window, ease it down towards your recent
-            efforts instead of dropping straight to them. How far it can fall depends on how much
-            you've kept training that sport.
+            After a threshold's best effort leaves the window, ease it down towards your best
+            recent effort instead of dropping straight to it. With no recent effort, how far it
+            falls depends on how much you've kept training that sport.
           </p>
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", opacity: decayEnabled ? 1 : 0.5 }}>
             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, color: "var(--ink2)" }}>
@@ -695,9 +695,10 @@ export function BestEffortsTab() {
           </div>
           <p style={{ fontSize: 11, color: "var(--ink3)", margin: 0, lineHeight: 1.5 }}>
             {"About 63% of the way to the target after this many days. "}
-            Minimum: how far an unverified value drifts even if you keep training as hard as
-            before - 0 holds it while training is maintained. Maximum: how far it can fall with
-            no riding above Z2 at all.
+            Minimum and maximum apply only with no recent effort to ease towards. Minimum: how far
+            an unverified value drifts even if you keep training as hard as before - 0 holds it
+            while training is maintained. Maximum: how far it can fall with no riding above Z2 at
+            all.
           </p>
           {decayMinMaxInvalid && (
             <p style={{ fontSize: 12, color: "var(--danger,#e04040)", margin: 0 }}>

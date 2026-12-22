@@ -82,10 +82,11 @@ class HeartRateRepairKeepsRunThresholdTests(TestCase):
         ledger, ratings, stale = self._ledger(), self._ratings(), is_stale(self.athlete, FIELD)
         day0_rating = Activity.objects.values_list("intensity", "tss").get(pk=self.runs[0].id)
         self.assertTrue(all(intensity and tss for intensity, tss in [*ratings.values(), day0_rating]))
-        # The current decay floor: the 330 W anchor eases to 88% of itself, and the later 270 W and
-        # 268 W efforts sit below that floor, so they never take over (see #732's floor question).
+        # Once the 330 W anchor expires (day 123), the 270 W effort governs from day 265: the value
+        # eases towards it (tau 28 days) with no floor under it, and is 272 W by day 330 - not the
+        # 290 W the old floor held it at (#732).
         self.assertEqual(ledger[-1][0], "decayed")
-        self.assertIn(ledger[-1][1], (290, 291))
+        self.assertEqual(ledger[-1][1], 272)
         self.assertIn(("measured", 330, self.day0 + timedelta(days=10)), [row[:3] for row in ledger])
 
         result = stream_clean_service.clean_stream(self.runs[0].id, "heartrate", [(BAD_HR.start, BAD_HR.stop - 1)])
