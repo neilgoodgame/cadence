@@ -2618,7 +2618,8 @@ class DecayObjectSummaryTests(TestCase):
         # decayed row (245, current). Both "previous" and the decay object's anchor must skip the
         # intermediate decayed row to reach the real anchor underneath.
         self.athlete.threshold_decay_enabled = True
-        self.athlete.save(update_fields=["threshold_decay_enabled"])
+        self.athlete.threshold_decay_min_pct = 4
+        self.athlete.save(update_fields=["threshold_decay_enabled", "threshold_decay_min_pct"])
         anchor_date = date.today() - timedelta(days=40)
         self._row("measured", anchor_date, 250)
         self._row("decayed", date.today() - timedelta(days=20), 248)
@@ -2633,7 +2634,8 @@ class DecayObjectSummaryTests(TestCase):
         self.assertEqual(summary["decay"]["anchor_value"], 250)
         self.assertEqual(summary["decay"]["anchor_effective_from"], anchor_date)
         self.assertEqual(summary["decay"]["decaying_since"], anchor_date + timedelta(days=31))
-        self.assertEqual(summary["decay"]["target"], 220)  # 250 * (1 - 0.12)
+        # No successor and no load data (ratio 1), so min_pct: 250 * (1 - 0.04) (issue #732).
+        self.assertEqual(summary["decay"]["target"], 240)
 
     def test_no_decay_object_when_current_is_measured(self):
         self._row("measured", date.today() - timedelta(days=10), 250)
@@ -3172,15 +3174,15 @@ class ThresholdSuggestionAlgorithmTests(TestCase):
     def test_upcoming_drop_is_decay_aware_and_never_goes_stale(self):
         # Decay is on; zero activities, so the math is fully deterministic (same reasoning as
         # DecayObjectSummaryTests in views.py, PR #565): decay_load_ratio -> 1.0 (load_at_anchor
-        # < 1), current_window_value -> None -> decay_target's "no successor" branch:
-        # anchor * (1 - max_pct/100) = 250 * 0.88 = 220 - never None, unlike the decay-off case
-        # above.
+        # < 1), current_window_value -> None -> decay_target's "no successor" branch, where the
+        # ratio sets the amplitude (issue #732): anchor * (1 - min_pct/100) = 250 * 0.96 = 240 -
+        # never None, unlike the decay-off case above.
         today = date(2026, 6, 1)
         lead = warning_lead_days(self.athlete)
         effective_from = today - timedelta(days=self.athlete.threshold_window_days + 1 - lead)
         self.athlete.ftp = 250
         self.athlete.threshold_decay_enabled = True
-        self.athlete.threshold_decay_min_pct = 3
+        self.athlete.threshold_decay_min_pct = 4
         self.athlete.threshold_decay_max_pct = 12
         self.athlete.save(
             update_fields=["ftp", "threshold_decay_enabled", "threshold_decay_min_pct", "threshold_decay_max_pct"]
@@ -3191,7 +3193,7 @@ class ThresholdSuggestionAlgorithmTests(TestCase):
 
         self.assertEqual(result["kind"], "upcoming_drop")
         self.assertTrue(result["decays"])
-        self.assertEqual(result["target_value"], 220)
+        self.assertEqual(result["target_value"], 240)
 
     def test_upcoming_drop_falls_back_to_successor_when_the_anchor_row_has_no_value(self):
         # A corrupt row (shouldn't happen - the ledger's own invariant guarantees exactly one of
@@ -3248,7 +3250,7 @@ class ThresholdSuggestionApiTests(TestCase):
         effective_from = today - timedelta(days=self.athlete.threshold_window_days + 1 - lead)
         self.athlete.ftp = 250
         self.athlete.threshold_decay_enabled = True
-        self.athlete.threshold_decay_min_pct = 3
+        self.athlete.threshold_decay_min_pct = 4
         self.athlete.threshold_decay_max_pct = 12
         self.athlete.save(
             update_fields=["ftp", "threshold_decay_enabled", "threshold_decay_min_pct", "threshold_decay_max_pct"]
@@ -3265,7 +3267,7 @@ class ThresholdSuggestionApiTests(TestCase):
 
         upcoming = next(s for s in response.json()["data"] if s["kind"] == "upcoming_drop")
         self.assertTrue(upcoming["decays"])
-        self.assertEqual(upcoming["proposed"], 220)
+        self.assertEqual(upcoming["proposed"], 240)  # no successor, no load: 250 * (1 - 0.04)
 
     def test_accept_records_a_real_ledger_entry_and_updates_the_profile(self):
         activity = self._make_power_activity("bike", timezone.now() - timedelta(days=5), power=500)

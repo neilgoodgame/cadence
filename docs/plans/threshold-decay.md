@@ -15,6 +15,12 @@ kept as it was proposed rather than rewritten. Where the shipped behaviour diffe
   than seeding the value and window as of `D - 1` as 4.2 says. The stored value is rounded, so
   seeding from it drifted away from a rebuild. The activities' histograms are read once per
   resimulation, and the load is measured from them against each anchor it meets.
+- After expiry there is no floor under a successor (#732): `target = successor` whenever one is in
+  the window, so a recent measurement governs even when it is more than `amplitude` below the
+  anchor (2.2 step 4's `max(successor, floor)`). The load-based amplitude applies only with no
+  successor, `target = A · (1 − amplitude)`, replacing the flat `A · (1 − max_pct)`. The risk 2.2
+  guarded against, a block of easy efforts pulling the value down too far, is accepted. Only an
+  effort that qualifies (passes the sanity band) can be a successor.
 - A stream edit rebuilds only the fields that stream can change (#732). A heart-rate edit rebuilds
   nothing unless that activity's heart rate feeds the decay load (2.3).
 - There is now an MCP tool for threshold settings, `update_threshold_settings` (#612), and

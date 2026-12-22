@@ -209,23 +209,19 @@ def decay_load_ratio(load_by_day: dict[date, float], anchor_date: date, as_of: d
 def decay_target(
     field: str, anchor_value: float, successor_value: float | None, ratio: float, settings: DecaySettings
 ) -> float:
-    """The value an anchor is currently easing towards, in native units (unrounded): the better
-    of the trailing window's successor and the load-ratio-adjusted floor below the anchor - or,
-    with no successor at all (a zero one counts as none: no real candidate can imply 0), the
-    day loop's own no-successor fallback (the anchor at full `max_pct` amplitude). Same "never
-    eases upwards" rule as the day loop - `ratio` is clamped to [0, 1] here too, so an
-    out-of-range value can't push the floor above the anchor. Does the native<->effort
+    """The value an anchor is currently easing towards, in native units (unrounded): the trailing
+    window's successor - or, with no successor at all (a zero one counts as none: no real
+    candidate can imply 0), the anchor less the load-adjusted amplitude, the same as the day loop.
+    Issue #732: there's no floor under a successor any more. `ratio` is clamped to [0, 1], so an
+    out-of-range value can't push the target above the anchor. Does the native<->effort
     conversion internally via `_to_effort`/`_from_effort`, so a `threshold_pace` target always
     comes out slower, never faster; callers only ever see native units."""
+    if successor_value is not None and successor_value != 0:
+        return _from_effort(field, _to_effort(field, successor_value))
     ratio = min(1.0, max(0.0, ratio))
     anchor_effort = _to_effort(field, anchor_value)
     amplitude = settings.min_pct + (settings.max_pct - settings.min_pct) * (1 - ratio)
-    floor_effort = anchor_effort * (1 - amplitude / 100.0)
-    if successor_value is None or successor_value == 0:
-        target_effort = anchor_effort * (1 - settings.max_pct / 100.0)
-    else:
-        target_effort = max(_to_effort(field, successor_value), floor_effort)
-    return _from_effort(field, target_effort)
+    return _from_effort(field, anchor_effort * (1 - amplitude / 100.0))
 
 
 def _daterange(start: date, end: date):
@@ -434,21 +430,22 @@ def _simulate_enabled(
             if d < expiry:
                 v_effort = anchor_effort
             else:
-                if load_for_anchor is not None:
-                    anchor_key = (_round_native(field, _from_effort(field, anchor_effort)), a)
-                    if anchor_key != load_anchor:
-                        load_by_day, load_anchor = load_for_anchor(*anchor_key), anchor_key
-                load_today = load_by_day.get(d, 0.0)
-                load_at_anchor = load_by_day.get(a, 0.0)
-                ratio = 1.0 if load_at_anchor < 1 else min(1.0, max(0.0, load_today / load_at_anchor))
-                amplitude = settings.min_pct + (settings.max_pct - settings.min_pct) * (1 - ratio)
-                floor_effort = anchor_effort * (1 - amplitude / 100.0)
+                # Issue #732: ease towards the best effort still in the window, with no floor under
+                # it - a recent measurement governs once the anchor has expired. Only with no
+                # recent effort at all does the load decide how far the anchor decays.
                 successor_effort = max((w[1] for w in window), default=None)
-                target_effort = (
-                    max(successor_effort, floor_effort)
-                    if successor_effort is not None
-                    else anchor_effort * (1 - settings.max_pct / 100.0)
-                )
+                if successor_effort is not None:
+                    target_effort = successor_effort
+                else:
+                    if load_for_anchor is not None:
+                        anchor_key = (_round_native(field, _from_effort(field, anchor_effort)), a)
+                        if anchor_key != load_anchor:
+                            load_by_day, load_anchor = load_for_anchor(*anchor_key), anchor_key
+                    load_today = load_by_day.get(d, 0.0)
+                    load_at_anchor = load_by_day.get(a, 0.0)
+                    ratio = 1.0 if load_at_anchor < 1 else min(1.0, max(0.0, load_today / load_at_anchor))
+                    amplitude = settings.min_pct + (settings.max_pct - settings.min_pct) * (1 - ratio)
+                    target_effort = anchor_effort * (1 - amplitude / 100.0)
                 decay_factor = math.exp(-1.0 / settings.tau_days)
                 v_effort = min(v_effort, target_effort + (v_effort - target_effort) * decay_factor)
 

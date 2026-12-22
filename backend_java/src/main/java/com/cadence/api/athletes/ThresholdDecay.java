@@ -147,25 +147,23 @@ public final class ThresholdDecay {
 		return loadAtAnchor < 1 ? 1.0 : Math.min(1.0, Math.max(0.0, loadToday / loadAtAnchor));
 	}
 
-	/** The value an anchor is currently easing towards, in native units (unrounded): the better
-	 * of the trailing window's successor and the load-ratio-adjusted floor below the anchor -
-	 * or, with no successor at all (a zero one counts as none: no real candidate can imply 0),
-	 * the day loop's own no-successor fallback (the anchor at full {@code maxPct} amplitude).
-	 * Same "never eases upwards" rule as the day loop - {@code ratio} is clamped to [0, 1] here
-	 * too, so an out-of-range value can't push the floor above the anchor. Does the
+	/** The value an anchor is currently easing towards, in native units (unrounded): the trailing
+	 * window's successor - or, with no successor at all (a zero one counts as none: no real
+	 * candidate can imply 0), the anchor less the load-adjusted amplitude, the same as the day
+	 * loop. Issue #732: there's no floor under a successor any more. {@code ratio} is clamped to
+	 * [0, 1], so an out-of-range value can't push the target above the anchor. Does the
 	 * native<->effort conversion internally via {@link #toEffort}/{@link #fromEffort}, so a
 	 * {@code THRESHOLD_PACE} target always comes out slower, never faster; callers only ever see
 	 * native units. */
 	public static double decayTarget(
 			ThresholdField field, double anchorValue, Double successorValue, double ratio, DecaySettings settings) {
+		if (successorValue != null && successorValue != 0) {
+			return fromEffort(field, toEffort(field, successorValue));
+		}
 		ratio = Math.min(1.0, Math.max(0.0, ratio));
 		double anchorEffort = toEffort(field, anchorValue);
 		double amplitude = settings.minPct() + (settings.maxPct() - settings.minPct()) * (1 - ratio);
-		double floorEffort = anchorEffort * (1 - amplitude / 100.0);
-		double targetEffort = successorValue == null || successorValue == 0
-				? anchorEffort * (1 - settings.maxPct() / 100.0)
-				: Math.max(toEffort(field, successorValue), floorEffort);
-		return fromEffort(field, targetEffort);
+		return fromEffort(field, anchorEffort * (1 - amplitude / 100.0));
 	}
 
 	private static Map<LocalDate, List<DecayCandidate>> groupByDay(List<DecayCandidate> candidates) {
@@ -378,20 +376,27 @@ public final class ThresholdDecay {
 					vEffort = anchorEffort;
 				}
 				else {
-					double anchorValue = roundNative(fromEffort(field, anchorEffort));
-					if (loadByDay == null || anchorValue != loadAnchorValue || !a.equals(loadAnchorDate)) {
-						loadByDay = loadForAnchor.loadByDay(anchorValue, a);
-						loadAnchorValue = anchorValue;
-						loadAnchorDate = a;
-					}
-					double loadToday = loadByDay.getOrDefault(d, 0.0);
-					double loadAtAnchor = loadByDay.getOrDefault(a, 0.0);
-					double ratio = loadAtAnchor < 1 ? 1.0 : Math.min(1.0, Math.max(0.0, loadToday / loadAtAnchor));
-					double amplitude = settings.minPct() + (settings.maxPct() - settings.minPct()) * (1 - ratio);
-					double floorEffort = anchorEffort * (1 - amplitude / 100.0);
+					// Issue #732: ease towards the best effort still in the window, with no floor
+					// under it - a recent measurement governs once the anchor has expired. Only with
+					// no recent effort at all does the load decide how far the anchor decays.
 					Double successorEffort = window.stream().map(WindowEntry::effort).max(Comparator.naturalOrder()).orElse(null);
-					double targetEffort = successorEffort != null ? Math.max(successorEffort, floorEffort)
-							: anchorEffort * (1 - settings.maxPct() / 100.0);
+					double targetEffort;
+					if (successorEffort != null) {
+						targetEffort = successorEffort;
+					}
+					else {
+						double anchorValue = roundNative(fromEffort(field, anchorEffort));
+						if (loadByDay == null || anchorValue != loadAnchorValue || !a.equals(loadAnchorDate)) {
+							loadByDay = loadForAnchor.loadByDay(anchorValue, a);
+							loadAnchorValue = anchorValue;
+							loadAnchorDate = a;
+						}
+						double loadToday = loadByDay.getOrDefault(d, 0.0);
+						double loadAtAnchor = loadByDay.getOrDefault(a, 0.0);
+						double ratio = loadAtAnchor < 1 ? 1.0 : Math.min(1.0, Math.max(0.0, loadToday / loadAtAnchor));
+						double amplitude = settings.minPct() + (settings.maxPct() - settings.minPct()) * (1 - ratio);
+						targetEffort = anchorEffort * (1 - amplitude / 100.0);
+					}
 					double decayFactor = Math.exp(-1.0 / settings.tauDays());
 					vEffort = Math.min(vEffort, targetEffort + (vEffort - targetEffort) * decayFactor);
 				}
