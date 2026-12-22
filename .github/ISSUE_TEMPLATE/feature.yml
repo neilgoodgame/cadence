@@ -1,0 +1,21 @@
+name: Feature
+description: Lets a user do something they could not do before
+type: Feature
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What should be possible
+      description: Who it is for, what they could do, and why it helps.
+    validations:
+      required: true
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: Proposed behaviour
+      description: How it should work, including API, MCP and UI changes. Note anything out of scope.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Done when
+      description: Checks that show it is finished. API or schema changes usually need both backends.

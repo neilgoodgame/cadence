@@ -1,0 +1,20 @@
+name: Task
+description: Any other work, such as performance, infrastructure, investigation, refactoring or data repair
+type: Task
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Add the `tech-debt` label if the main payoff is code that is easier or safer to change,
+        or the work pays off an earlier shortcut or parity gap.
+  - type: textarea
+    id: work
+    attributes:
+      label: What needs doing, and why
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Done when
+      description: Checks that show it is finished.

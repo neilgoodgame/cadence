@@ -1,0 +1,32 @@
+name: Bug
+description: Something behaves wrongly today, including a difference between the two backends
+type: Bug
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens
+      description: What you see, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Steps, a request, or an activity id. Say if it was found by reading the code and not reproduced.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where it happens
+      multiple: true
+      options:
+        - Java backend
+        - Django backend
+        - Frontend
+        - Infrastructure or tooling
+        - Not sure
+  - type: textarea
+    id: notes
+    attributes:
+      label: Cause or suggested fix
+      description: If known. If the fix mainly pays off a shortcut or parity gap, add the `tech-debt` label too.

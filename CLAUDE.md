@@ -22,6 +22,18 @@ A schema or behavior change usually needs the same change in **both** backends (
 - Django instead: run it on :8000 and set `VITE_API_BASE_URL=http://localhost:8000`.
 - Staging frontend is built against `https://api.cadence.bioinform.co.uk` (Java).
 
+## GitHub issues
+
+Give every new issue exactly one GitHub issue type:
+
+- **Bug**: behaves wrongly today, including differences between the two backends.
+- **Feature**: a user can do something they couldn't before.
+- **Task**: any other work (performance, infrastructure, investigation, refactoring, data repair).
+
+Also add the `tech-debt` label, whatever the type, when the main payoff is code that is easier or safer to change, or the work pays off an earlier shortcut or parity gap. Don't use the `enhancement` label; the types replace it.
+
+If `gh issue create` has no `--type` option, use the API: `gh api repos/{owner}/{repo}/issues -f title="..." -F body=@body.md -f type=Bug -f "labels[]=tech-debt"` (leave out `labels[]` when it isn't tech debt).
+
 ## AWS
 
 - Use the AWS MCP server or an AWS skill if one is available; otherwise use the AWS CLI.
