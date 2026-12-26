@@ -1,7 +1,9 @@
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
@@ -3633,6 +3635,29 @@ class SanityCorroborationReplayTests(TestCase):
         entries = replay_full_history(self.athlete, "critical_run_power")
 
         self.assertEqual([e.activity_id for e in entries], [real.id])
+
+    def test_main_replays_batch_complete_streams_and_report_each_activity(self):
+        start = date(2026, 1, 1)
+        for i in range(19):
+            self._ride("bike", start + timedelta(days=i), 0, duration_seconds=0)
+        # The last sample of the first batch is needed for a 20-minute effort.
+        ride = self._ride("bike", start + timedelta(days=19), 200, duration_seconds=1199)
+        Record.objects.create(activity=ride, t=1199, ts=ride.start_date + timedelta(hours=49), power=200)
+        self._ride("bike", start + timedelta(days=23), 180)
+
+        full, partial = [], []
+        for scan in (
+            threshold_history._replay_full_history_into(self.athlete, "ftp", full),
+            threshold_history._replay_from_into(self.athlete, "ftp", start + timedelta(days=10), partial),
+        ):
+            with CaptureQueriesContext(connection) as queries:
+                self.assertEqual(list(scan), [(i, 21) for i in range(1, 22)])
+            sql = [q["sql"] for q in queries]
+            self.assertEqual(sum(f'FROM "{Record._meta.db_table}"' in q for q in sql), 2)
+            self.assertFalse(any(f'FROM "{User._meta.db_table}"' in q for q in sql))
+
+        self.assertEqual([entry.activity_id for entry in full], [ride.id])
+        self.assertEqual(partial, full)
 
     def test_replay_from_counts_corroborators_from_before_the_scan_start(self):
         self._set(threshold_window_days=10)

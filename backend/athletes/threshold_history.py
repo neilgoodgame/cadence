@@ -140,14 +140,9 @@ def _implied_value_detail(
     rejected candidate (threshold_suggestions.py); _implied_value below is a thin wrapper over
     this for every other, much more numerous caller that only ever wanted the final value.
 
-    `records` lets a caller scanning many activities in one call (rejected_candidates,
-    candidate_statuses, current_window_value, and the _replay_from_into lookback) pass in a
-    batch-fetched (t, power, distance_km) list instead of this method querying per activity - see
-    _batched_records_for's docstring for why a per-activity query doesn't scale for those callers (issue #500).
-    Omitted (None, not just empty), this activity's own records are fetched here directly - for
-    a caller considering one activity at a time where that's cheap enough on its own
-    (_replay_full_history_into's whole-history replay, upcoming_drop's 14-day recent-match
-    check)."""
+    Replay scans pass complete streams from _replay_values. Windowed scans use the
+    timestamp-bounded loader. Only None triggers a single-activity query (upcoming_drop).
+    """
     if records is None:
         records = list(activity.records.order_by("t").values_list("t", "power", "distance_km"))
     if not records:
@@ -244,6 +239,16 @@ def _batched_records_for(
     for activity_id, t, power, distance_km in rows:
         batched.setdefault(activity_id, []).append((t, power, distance_km))
     return batched
+
+
+def _replay_values(activities: Sequence[Activity], field: str) -> Iterator[tuple[Activity, float | None]]:
+    """Preserve scan order and yield once per activity, including empty streams."""
+    for chunk in _chunked(activities):
+        records = _batched_records_for(chunk, complete_streams=True)
+        for activity in chunk:
+            detail = _implied_value_detail(activity, field, records.get(activity.id, []))
+            yield activity, detail.value if detail is not None else None
+        del records  # Release this chunk before fetching the next one.
 
 
 def _is_better(field: str, a: float, b: float) -> bool:
@@ -454,6 +459,7 @@ def _replay_full_history_into(
     activities = list(
         Activity.objects.filter(athlete=athlete, sport=FIELD_SPORT[field], primary_activity__isnull=True)
         .exclude(id__in=_excluded_activity_ids(athlete, field))
+        .select_related("athlete")
         .order_by("start_date")
     )
     total = len(activities)
@@ -477,7 +483,7 @@ def _replay_full_history_into(
     sanity_reference_date: date | None = None
     corroboration = _new_corroboration(athlete)
 
-    for i, activity in enumerate(activities):
+    for i, (activity, implied) in enumerate(_replay_values(activities, field)):
         activity_date = activity.start_date.date()
 
         # Merge in every manual row whose effective_from has arrived as of this activity, before
@@ -514,7 +520,6 @@ def _replay_full_history_into(
         cutoff = activity_date - timedelta(days=athlete.threshold_window_days)
         window = [c for c in window if c.date > cutoff]
 
-        implied = _implied_value(activity, field)
         qualifies = implied is not None and _passes_sanity(
             athlete, field, activity, implied, sanity_reference_value, accepted_ids, corroboration
         )
@@ -653,6 +658,7 @@ def _replay_from_into(
             athlete=athlete, sport=FIELD_SPORT[field], primary_activity__isnull=True, start_date__date__gte=scan_start
         )
         .exclude(id__in=_excluded_activity_ids(athlete, field))
+        .select_related("athlete")
         .order_by("start_date")
     )
     total = len(activities)
@@ -675,12 +681,9 @@ def _replay_from_into(
         .select_related("athlete")
         .order_by("start_date")
     )
-    for chunk in _chunked(prior_activities):
-        batched_records = _batched_records_for(chunk, complete_streams=True)
-        for prior in chunk:
-            detail = _implied_value_detail(prior, field, batched_records.get(prior.id, []))
-            if detail is not None:
-                corroboration.add(prior.start_date.date(), detail.value)
+    for prior, value in _replay_values(prior_activities, field):
+        if value is not None:
+            corroboration.add(prior.start_date.date(), value)
 
     # The moving sanity reference as of the first scanned activity: apply that date's own manual
     # merge and aging pass to the seeded window first (a manual row dated between the scan start
@@ -741,7 +744,7 @@ def _replay_from_into(
         sanity_reference_value = seeded_reference
         sanity_reference_date = last_real_change.current_from if seeded_reference is not None else None
 
-    for i, activity in enumerate(activities):
+    for i, (activity, implied) in enumerate(_replay_values(activities, field)):
         activity_date = activity.start_date.date()
 
         # Merge in every manual row whose effective_from has arrived as of this activity - same
@@ -774,7 +777,6 @@ def _replay_from_into(
         cutoff = activity_date - timedelta(days=window_days)
         window = [c for c in window if c.date > cutoff]
 
-        implied = _implied_value(activity, field)
         qualifies = implied is not None and _passes_sanity(
             athlete, field, activity, implied, sanity_reference_value, accepted_ids, corroboration
         )
