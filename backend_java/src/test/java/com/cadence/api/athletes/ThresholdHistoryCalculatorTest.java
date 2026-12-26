@@ -2,6 +2,7 @@ package com.cadence.api.athletes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.cadence.api.activities.Activity;
@@ -16,7 +17,10 @@ import com.cadence.api.users.UserRepository;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -982,6 +986,47 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 				.containsExactly(real.getId());
 	}
 
+	private Activity rideWithClockJump(Instant start) {
+		Activity ride = newPowerActivity(athlete, Sport.BIKE, start, 200, 1199);
+		// The final sample completes the 20-minute effort after a device clock jump.
+		Record last = new Record();
+		last.setId(new RecordId(ride.getId(), ride.getStartDate().plusSeconds(49 * 3600)));
+		last.setActivity(ride);
+		last.setT(1199);
+		last.setPower(200);
+		recordRepository.save(last);
+		return ride;
+	}
+
+	@Test
+	void mainReplaysBatchCompleteStreamsAndReportEachActivity() {
+		athlete = newAthlete("threshold-history-737@example.cc", null);
+		LocalDate start = LocalDate.of(2026, 1, 1);
+		for (int i = 0; i < 19; i++) {
+			newPowerActivity(athlete, Sport.BIKE, start.plusDays(i).atStartOfDay(ZoneOffset.UTC).toInstant(), 0, 0);
+		}
+		Activity ride = rideWithClockJump(start.plusDays(19).atStartOfDay(ZoneOffset.UTC).toInstant());
+		newPowerActivity(athlete, Sport.BIKE, start.plusDays(23).atStartOfDay(ZoneOffset.UTC).toInstant(), 180, 1200);
+
+		ThresholdHistoryCalculator replay = spy(calculator);
+		List<Integer> progress = new ArrayList<>();
+		BiConsumer<Integer, Integer> report = (current, total) -> {
+			assertThat(total).isEqualTo(21);
+			progress.add(current);
+		};
+		var full = replay.replayFullHistory(athlete, ThresholdField.FTP, report);
+		assertThat(progress).containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, 21).boxed().toList());
+		progress.clear();
+		var partial = replay.replayFrom(athlete, ThresholdField.FTP, start.plusDays(10), report);
+		assertThat(progress).containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, 21).boxed().toList());
+
+		ArgumentCaptor<List<Activity>> chunks = ArgumentCaptor.captor();
+		verify(replay, times(4)).replayRecordsFor(chunks.capture());
+		assertThat(chunks.getAllValues()).extracting(List::size).containsExactly(20, 1, 20, 1);
+		assertThat(full).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId).containsExactly(ride.getId());
+		assertThat(partial).isEqualTo(full);
+	}
+
 	@Test
 	void replayFromCountsCorroboratorsFromBeforeTheScanStart() {
 		// r1 is dated before replayFrom's scan start, so it only reaches the tail through r3's
@@ -991,14 +1036,7 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		athlete.setThresholdWindowDays(10);
 		Activity junk = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2025-12-20T07:00:00Z"), 62, 1200); // 59
 		Activity empty = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-04T07:00:00Z"), 0, 0);
-		Activity r1 = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 200, 1199);
-		// The final sample completes the 20-minute effort after a device clock jump.
-		Record last = new Record();
-		last.setId(new RecordId(r1.getId(), r1.getStartDate().plusSeconds(49 * 3600)));
-		last.setActivity(r1);
-		last.setT(1199);
-		last.setPower(200);
-		recordRepository.save(last);
+		Activity r1 = rideWithClockJump(Instant.parse("2026-01-05T07:00:00Z"));
 		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-09T07:00:00Z"), 210, 1200); // r2 200
 		Activity r3 = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-14T07:00:00Z"), 220, 1200); // 209
 		Activity t = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-20T07:00:00Z"), 253, 1200); // 240
