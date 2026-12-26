@@ -58,6 +58,7 @@ class ReplayComparisonTests(TestCase):
                         source_activity_id=e.activity_id,
                         effective_from=e.effective_from,
                         current_from=e.current_from,
+                        is_replay_anchor=e.current_from == e.effective_from,
                     )
                     for e in full
                 ]
@@ -77,6 +78,47 @@ class ReplayComparisonTests(TestCase):
 
     def test_expiry_on_first_scanned_day(self):
         self.compare({11: 247, 16: 231, 26: 100, 27: 169, 40: 100}, [40])
+
+    def test_upload_built_histories(self):
+        # These three seeds diverged in a 200-history comparison on fd42bf80. Odd seeds
+        # shuffle the uploads. Seeds 83 and 130 also include manual edits.
+        for seed in (83, 85, 130):
+            with self.subTest(seed=seed):
+                self.compare_upload_history(seed)
+
+    def compare_upload_history(self, seed):
+        athlete = User.objects.create(email=f"upload-{seed}@example.cc", name="Replay", threshold_window_days=14)
+        rng = random.Random(seed)
+        days = sorted(rng.sample(range(60), 22))
+        if seed % 2:
+            rng.shuffle(days)
+        values = {}
+
+        def detail(activity, field, records=None):
+            value = values[activity.id]
+            return th.ImpliedValueDetail("20min", value / 0.95, value)
+
+        with patch.object(th, "_implied_value_detail", detail):
+            for i, day in enumerate(days):
+                on = DAY0 + timedelta(days=day)
+                ride = Activity.objects.create(
+                    athlete=athlete,
+                    sport="bike",
+                    name="Ride",
+                    moving_time=1200,
+                    start_date=datetime.combine(on, datetime.min.time(), tzinfo=UTC),
+                )
+                values[ride.id] = rng.randrange(150, 301, 5)
+                th.recompute_for_activity(ride)
+                if i in (7, 13) and seed in (83, 130):
+                    th.record_manual_value(
+                        athlete, "ftp", rng.randrange(150, 301, 5), effective_from=on, as_of=on, rerate_activities=False
+                    )
+
+            full = th.replay_full_history(athlete, "ftp")
+            for offset in (25, 32, 40, 48):
+                start = DAY0 + timedelta(days=offset)
+                self.assertEqual(th.replay_from(athlete, "ftp", start), [e for e in full if e.current_from >= start])
 
     def test_fixed_histories(self):
         for ties in (False, True):

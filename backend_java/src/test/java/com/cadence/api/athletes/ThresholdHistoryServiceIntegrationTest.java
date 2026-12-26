@@ -872,6 +872,76 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 				.toList();
 	}
 
+	private User uploadAthlete(String label) {
+		User owner = newAthlete("upload-replay-" + label + "@example.cc");
+		owner.setThresholdWindowDays(14);
+		return userRepository.save(owner);
+	}
+
+	private Activity uploadRide(User owner, int day, int power) {
+		Instant start = LocalDate.now(ZoneOffset.UTC).minusDays(14 - day).atStartOfDay(ZoneOffset.UTC).toInstant();
+		Activity ride = newPowerActivity(owner, start, power, 1200);
+		thresholdHistoryService.recomputeForActivity(ride);
+		return ride;
+	}
+
+	private void checkUploadTail(User owner, int power, int expected) {
+		Activity probe = uploadRide(owner, 25, power);
+		LocalDate start = ThresholdHistoryCalculator.dateOf(probe);
+		var tail = calculator.replayFullHistory(owner, ThresholdField.FTP).stream()
+				.filter(entry -> !entry.currentFrom().isBefore(start)).toList();
+		assertThat(tail).singleElement().satisfies(entry -> {
+			assertThat(entry.activityId()).isEqualTo(probe.getId());
+			assertThat(entry.value()).isEqualTo((double) expected);
+		});
+		assertThat(calculator.replayFrom(owner, ThresholdField.FTP, start)).isEqualTo(tail);
+	}
+
+	@Test
+	void uploadOrderDoesNotDetermineReplayReference() {
+		User owner = uploadAthlete("order");
+		uploadRide(owner, 5, 316); // 300 W wins on upload but fails against the earlier 180 W ride.
+		uploadRide(owner, 1, 189);
+		checkUploadTail(owner, 205, 195);
+	}
+
+	@Test
+	void uploadBeforeARebuiltWinnerInvalidatesIt() {
+		User owner = uploadAthlete("rebuilt");
+		uploadRide(owner, 5, 316);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		uploadRide(owner, 1, 189);
+		checkUploadTail(owner, 205, 195);
+	}
+
+	@Test
+	void uploadWinnerInvalidatedByBackdatedCorrection() {
+		User owner = uploadAthlete("correction");
+		Activity first = uploadRide(owner, 1, 189);
+		Activity later = uploadRide(owner, 5, 237);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		LocalDate today = LocalDate.now(ZoneOffset.UTC);
+		assertThat(thresholdHistoryRepository.findReplayAnchor(owner.getId(), ThresholdField.FTP,
+				ThresholdHistoryKind.MEASURED, today).orElseThrow().getSourceActivity().getId()).isEqualTo(later.getId());
+
+		// The correction rules out the 225 W ride. Only the earlier 180 W winner is still safe.
+		thresholdHistoryService.recordManualValue(owner, ThresholdField.FTP, 130, null, owner,
+				today.minusDays(11), false, false);
+		assertThat(thresholdHistoryRepository.findReplayAnchor(owner.getId(), ThresholdField.FTP,
+				ThresholdHistoryKind.MEASURED, today).orElseThrow().getSourceActivity().getId()).isEqualTo(first.getId());
+		checkUploadTail(owner, 158, 150);
+	}
+
+	@Test
+	void uploadAfterLowerManualEditDoesNotDetermineReplayReference() {
+		User owner = uploadAthlete("manual");
+		uploadRide(owner, 1, 264); // 251 W stays best in replay.
+		thresholdHistoryService.recordManualValue(owner, ThresholdField.FTP, 180, null, owner,
+				LocalDate.now(ZoneOffset.UTC).minusDays(12), false, false);
+		uploadRide(owner, 5, 237); // 225 W wins against the upload profile.
+		checkUploadTail(owner, 326, 310);
+	}
+
 	@Test
 	void rebuildHistoryFromRetainsFutureDatedWinner() {
 		User athlete = newAthlete("threshold-history-740@example.cc");

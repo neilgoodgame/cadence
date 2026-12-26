@@ -139,9 +139,16 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	void deleteByAthleteIdAndFieldAndKind(
 			@Param("athleteId") String athleteId, @Param("field") ThresholdField field, @Param("kind") ThresholdHistoryKind kind);
 
+	// An earlier upload or edit can invalidate a winner even if it produces no measured row.
+	@Modifying
+	@Query("update ThresholdHistory t set t.replayAnchor = false where t.athlete.id = :athleteId "
+			+ "and t.field = :field and t.replayAnchor = true and t.currentFrom >= :since")
+	void invalidateReplayAnchors(@Param("athleteId") String athleteId, @Param("field") ThresholdField field,
+			@Param("since") LocalDate since);
+
 	// Only immediate measured winners establish both the window and the sanity reference (#744).
 	@Query("select t from ThresholdHistory t where t.athlete.id = :athleteId and t.field = :field "
-			+ "and t.kind = :kind and t.sourceActivity is not null and t.currentFrom = t.effectiveFrom "
+			+ "and t.replayAnchor = true and t.kind = :kind and t.sourceActivity is not null and t.currentFrom = t.effectiveFrom "
 			+ "and t.currentFrom < :before order by t.currentFrom desc, t.id desc limit 1")
 	Optional<ThresholdHistory> findReplayAnchor(@Param("athleteId") String athleteId, @Param("field") ThresholdField field,
 			@Param("kind") ThresholdHistoryKind kind, @Param("before") LocalDate before);

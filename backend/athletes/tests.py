@@ -1657,6 +1657,7 @@ class ThresholdHistoryAlgorithmTests(TestCase):
             effective_from=effective_from,
             current_from=current_from,
             kind="measured",
+            is_replay_anchor=effective_from == current_from,
         )
 
     @staticmethod
@@ -3662,6 +3663,52 @@ class SanityCorroborationReplayTests(TestCase):
         )
         return activity
 
+    def _upload(self, day, power):
+        ride = self._ride("bike", date(2026, 1, day), power)
+        threshold_history.recompute_for_activity(ride)
+        return ride
+
+    def _check_upload_tail(self, power, expected):
+        probe = self._upload(25, power)
+        start = probe.start_date.date()
+        tail = [e for e in replay_full_history(self.athlete, "ftp") if e.current_from >= start]
+        self.assertEqual([(e.activity_id, e.value) for e in tail], [(probe.id, expected)])
+        self.assertEqual(replay_from(self.athlete, "ftp", start), tail)
+
+    def test_upload_order_does_not_determine_replay_reference(self):
+        self._set(threshold_window_days=14)
+        self._upload(5, 316)  # 300 W wins on upload but fails against the earlier 180 W ride.
+        self._upload(1, 189)
+        self._check_upload_tail(205, 195)
+
+    def test_upload_before_a_rebuilt_winner_invalidates_it(self):
+        self._set(threshold_window_days=14)
+        self._upload(5, 316)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        self._upload(1, 189)
+        self._check_upload_tail(205, 195)
+
+    def test_upload_winner_invalidated_by_a_backdated_correction(self):
+        self._set(threshold_window_days=14)
+        first = self._upload(1, 189)
+        self._upload(5, 237)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        anchors = ThresholdHistory.objects.filter(athlete=self.athlete, field="ftp", is_replay_anchor=True)
+        self.assertEqual(anchors.count(), 2)
+
+        # The correction rules out the 225 W ride. Only the earlier 180 W winner is still safe.
+        record_manual_value(self.athlete, "ftp", 130, effective_from=date(2026, 1, 3), as_of=date(2026, 1, 6))
+        self.assertEqual(anchors.get().source_activity_id, first.id)
+        self._check_upload_tail(158, 150)
+
+    def test_upload_after_a_lower_manual_edit_does_not_determine_replay_reference(self):
+        self._set(threshold_window_days=14)
+        self._upload(1, 264)  # 251 W stays best in replay.
+        edit = date(2026, 1, 2)
+        record_manual_value(self.athlete, "ftp", 180, effective_from=edit, as_of=edit)
+        self._upload(5, 237)  # 225 W wins against the upload profile.
+        self._check_upload_tail(326, 310)
+
     def test_replay_escapes_a_junk_low_seed_once_efforts_corroborate(self):
         junk = self._ride("bike", date(2026, 1, 1), 62)  # 59
         self._ride("bike", date(2026, 3, 1), 200)  # 190, nothing agrees yet
@@ -3761,6 +3808,7 @@ class SanityCorroborationReplayTests(TestCase):
                 effective_from=on,
                 current_from=on,
                 kind="measured",
+                is_replay_anchor=True,
             )
 
         with patch.object(

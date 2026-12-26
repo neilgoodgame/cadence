@@ -504,7 +504,8 @@ public class ThresholdHistoryCalculator {
 		return replay(athlete, field, fromDate, onProgress);
 	}
 
-	/** A measured winner on its own date dominates every earlier candidate and sets the reference.
+	/** Only a replay-confirmed winner on its own date is safe here. Uploads compare against a profile
+	 * snapshot, so an immediate upload winner may have failed the chronological sanity check.
 	 * Later promotions, tied efforts and losing manual rows cannot be inferred from the ledger.
 	 * Resume after that winner and replay every subsequent activity (#744). */
 	private Candidate replayAnchor(User athlete, ThresholdField field, LocalDate scanStart) {

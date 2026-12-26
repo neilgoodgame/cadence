@@ -112,6 +112,8 @@ class ThresholdHistory(models.Model):
     # threshold_history.py::_latest_entry). Orthogonal to `kind`: a correction-only row is still
     # kind="manual", this just says it never won the "latest effective_from" race.
     is_correction_only = models.BooleanField(default=False)
+    # Only a chronological replay can establish a restart point. Uploads use a profile snapshot.
+    is_replay_anchor = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         indexes = [
