@@ -227,6 +227,12 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	List<Activity> findByAthleteIdAndSportAndPrimaryActivityIsNullOrderByStartDate(
 			String athleteId, com.cadence.api.common.domain.Sport sport);
 
+	// A partial rebuild deletes all measured rows from its start date, including future rows (#740).
+	@Query("select a from Activity a where a.athlete.id = :athleteId and a.sport = :sport "
+			+ "and a.primaryActivity is null and a.startDate >= :start order by a.startDate")
+	List<Activity> findForThresholdReplayFrom(@Param("athleteId") String athleteId,
+			@Param("sport") com.cadence.api.common.domain.Sport sport, @Param("start") Instant start);
+
 	@Query("select a.id from Activity a where a.parentActivity.id = :parentId order by a.startDate")
 	List<String> findChildIds(@Param("parentId") String parentId);
 

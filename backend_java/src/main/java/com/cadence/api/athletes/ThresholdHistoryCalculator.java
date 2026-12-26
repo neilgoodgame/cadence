@@ -17,7 +17,6 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -492,9 +491,78 @@ public class ThresholdHistoryCalculator {
 	 * total)} after each activity is considered - what the bulk rebuild endpoint's SSE progress
 	 * reads. */
 	public List<ThresholdHistoryEntry> replayFullHistory(User athlete, ThresholdField field, BiConsumer<Integer, Integer> onProgress) {
-		List<Activity> activities = withoutExcluded(
-				activityRepository.findByAthleteIdAndSportAndPrimaryActivityIsNullOrderByStartDate(athlete.getId(), sportFor(field)),
-				athlete, field);
+		return replay(athlete, field, null, onProgress);
+	}
+
+	public List<ThresholdHistoryEntry> replayFrom(User athlete, ThresholdField field, LocalDate fromDate) {
+		return replayFrom(athlete, field, fromDate, (current, total) -> { });
+	}
+
+	/** Emit only changes discovered from fromDate onward. Progress covers the original scan window. */
+	public List<ThresholdHistoryEntry> replayFrom(User athlete, ThresholdField field, LocalDate fromDate,
+			BiConsumer<Integer, Integer> onProgress) {
+		return replay(athlete, field, fromDate, onProgress);
+	}
+
+	/** A measured winner on its own date dominates every earlier candidate and sets the reference.
+	 * Later promotions, tied efforts and losing manual rows cannot be inferred from the ledger.
+	 * Resume after that winner and replay every subsequent activity (#744). */
+	private Candidate replayAnchor(User athlete, ThresholdField field, LocalDate scanStart) {
+		return thresholdHistoryRepository.findReplayAnchor(athlete.getId(), field, ThresholdHistoryKind.MEASURED, scanStart)
+				.map(row -> {
+					Double value = seedValue(field, row);
+					return value == null ? null : new Candidate(row.getSourceActivity().getId(), row.getEffectiveFrom(), value);
+				}).orElse(null);
+	}
+
+	private List<ThresholdHistoryEntry> replay(User athlete, ThresholdField field, LocalDate fromDate,
+			BiConsumer<Integer, Integer> onProgress) {
+		int windowDays = athlete.getThresholdWindowDays();
+		LocalDate scanStart = fromDate == null ? null : fromDate.minusDays(windowDays);
+		Candidate anchor = scanStart == null ? null : replayAnchor(athlete, field, scanStart);
+		SanityCorroboration corroboration = newCorroboration(athlete);
+		List<Activity> activities = List.of();
+		if (anchor != null) {
+			Instant start = anchor.date().minusDays(windowDays).atStartOfDay(ZoneOffset.UTC).toInstant();
+			activities = withoutExcluded(
+					activityRepository.findForThresholdReplayFrom(athlete.getId(), sportFor(field), start), athlete, field);
+			int index = 0;
+			while (index < activities.size() && !activities.get(index).getId().equals(anchor.activityId())) {
+				index++;
+			}
+			if (index == activities.size() || !dateOf(activities.get(index)).equals(anchor.date())) {
+				// The source may have been excluded or merged since the ledger was written.
+				anchor = null;
+			} else {
+				// Rejected efforts also count as evidence for the first post-anchor activity.
+				for (List<Activity> chunk : chunked(activities.subList(0, index + 1))) {
+					var records = replayRecordsFor(chunk);
+					for (Activity prior : chunk) {
+						var detail = impliedValueDetail(prior, athlete, field, records.getOrDefault(prior.getId(), List.of()));
+						if (detail != null) {
+							corroboration.add(dateOf(prior), detail.value());
+						}
+						entityManager.clear();
+					}
+				}
+				activities = activities.subList(index + 1, activities.size());
+			}
+		}
+		if (anchor == null) {
+			activities = withoutExcluded(
+					activityRepository.findByAthleteIdAndSportAndPrimaryActivityIsNullOrderByStartDate(athlete.getId(), sportFor(field)),
+					athlete, field);
+		}
+
+		// Reconstruct state before the original progress range without emitting extra ticks.
+		int split = 0;
+		while (scanStart != null && split < activities.size() && dateOf(activities.get(split)).isBefore(scanStart)) {
+			split++;
+		}
+		int total = activities.size() - split;
+		if (total == 0) {
+			return List.of();
+		}
 		Set<String> acceptedIds = acceptedActivityIds(athlete, field);
 		List<ThresholdHistory> manualRows = thresholdHistoryRepository
 				.findByAthleteIdAndFieldAndKindAndCorrectionOnlyFalseOrderByEffectiveFromAsc(athlete.getId(), field, ThresholdHistoryKind.MANUAL);
@@ -505,14 +573,23 @@ public class ThresholdHistoryCalculator {
 
 		List<ThresholdHistoryEntry> entries = new ArrayList<>();
 		List<Candidate> window = new ArrayList<>();
-		Double currentValue = null;
-		Double sanityReferenceValue = null;
-		LocalDate sanityReferenceDate = null;
-		SanityCorroboration corroboration = newCorroboration(athlete);
-		int total = activities.size();
-		int current = 0;
+		Double currentValue = anchor == null ? null : anchor.impliedValue();
+		Double sanityReferenceValue = currentValue;
+		LocalDate sanityReferenceDate = anchor == null ? null : anchor.date();
+		if (anchor != null) {
+			window.add(anchor);
+			while (nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(anchor.date())) {
+				nextManualIdx++;
+			}
+			while (nextCorrectionIdx < correctionRows.size() && !correctionRows.get(nextCorrectionIdx).getEffectiveFrom().isAfter(anchor.date())) {
+				nextCorrectionIdx++;
+			}
+		}
 
-		for (List<Activity> chunk : chunked(activities)) {
+		int current = 0;
+		var chunks = chunked(activities.subList(0, split));
+		chunks.addAll(chunked(activities.subList(split, activities.size())));
+		for (List<Activity> chunk : chunks) {
 			var records = replayRecordsFor(chunk);
 			for (Activity activity : chunk) {
 				LocalDate activityDate = dateOf(activity);
@@ -579,7 +656,7 @@ public class ThresholdHistoryCalculator {
 					// Only a measured winner (a real activity) needs a fresh entry - a manual
 					// winner's own row already exists in the ledger untouched (see this method's own
 					// Javadoc), so writing one here would duplicate it.
-					if (best != null && best.activityId() != null) {
+					if (best != null && best.activityId() != null && (fromDate == null || !activityDate.isBefore(fromDate))) {
 						// currentFrom is *this* iteration's activityDate - the date whose recompute
 						// pass discovered best as the new window winner - not best.date
 						// (effectiveFrom), which can be much earlier when best only wins now because
@@ -588,256 +665,12 @@ public class ThresholdHistoryCalculator {
 					}
 				}
 				current++;
-				onProgress.accept(current, total);
+				if (current > split) {
+					onProgress.accept(current - split, total);
+				}
 				// Clear managed entities throughout the transaction to prevent persistence-context
 				// growth on long histories. ReplaySample projections are unmanaged and remain
 				// reachable through the records map until this chunk finishes.
-				entityManager.clear();
-			}
-		}
-		return entries;
-	}
-
-	/** As {@link #replayFullHistory}, but replays only from {@code fromDate} onward (issue
-	 * #545) - a duplicate-status change on an activity dated d can only alter the ledger from d
-	 * onward, so this re-derives just that tail instead of replaying the athlete's whole history.
-	 * Returns exactly the entries {@code replayFullHistory} would emit with currentFrom &gt;=
-	 * fromDate; rows dated before that are the caller's to leave in place (see
-	 * {@code ThresholdHistoryService.rebuildHistoryFrom}'s delete predicate).
-	 *
-	 * <p><b>Seeding contract.</b> The replay's state at any date is its sliding window of
-	 * not-yet-expired, not-yet-dominated candidates plus the moving sanity reference (the
-	 * window's best). At the first date &gt;= fromDate every candidate still in that window is
-	 * dated after {@code fromDate - thresholdWindowDays} (older ones have aged out by
-	 * definition), so the scan below covers every candidate that can matter in the tail. The
-	 * part of the window dated before the scan start is seeded from the ledger itself: every
-	 * MEASURED row and every surviving (not correction-only) MANUAL row with effectiveFrom
-	 * before the scan start re-enters as a window candidate at its own effectiveFrom. That is
-	 * exact, not an approximation: a pre-scan candidate that never became current (and so has no
-	 * row of its own) can only matter in the tail if it later becomes the window's best, which
-	 * is impossible while a better candidate outlives it - and any such better candidate either
-	 * has its own row (seeded here, dated later, so it outlives the shadowed one) or is itself
-	 * a scan candidate that re-removes it on arrival. A pre-scan candidate rejected by the
-	 * sanity band never entered the window in the first place, so it's absent from both.
-	 *
-	 * <p>The moving reference is initialised to the seeded window's best (aged as of the first
-	 * scanned activity) and then tracked exactly like {@code replayFullHistory}'s - including
-	 * updating it when a manual candidate takes over without emitting an entry. Entries are only
-	 * emitted for dates &gt;= fromDate: value changes discovered during the pre-fromDate part of
-	 * the scan correspond to rows that already exist with currentFrom &lt; fromDate and were not
-	 * deleted, so re-emitting them would duplicate.
-	 *
-	 * <p>The sanity-band reference actually used below ({@code sanityReferenceValue}) is seeded
-	 * separately from the window (issue #494), since a correction-only row never enters the
-	 * window (see above) but must still win as the reference when it's more recent than the
-	 * ledger's own last real (non-correction) currentValue change - the same "latest of the two,
-	 * by date" rule {@code replayFullHistory}'s own version of this tracks incrementally. Seeded
-	 * once, at {@code firstDate}, by comparing the latest correction-only row with effectiveFrom
-	 * &lt;= firstDate against the latest correctionOnly=false row's own currentFrom &lt;
-	 * firstDate (the ledger's record of when the real reference last changed) - whichever is
-	 * later wins the seed. From then on it's tracked exactly like {@code replayFullHistory}'s. */
-	public List<ThresholdHistoryEntry> replayFrom(User athlete, ThresholdField field, LocalDate fromDate) {
-		return replayFrom(athlete, field, fromDate, (current, total) -> { });
-	}
-
-	public List<ThresholdHistoryEntry> replayFrom(User athlete, ThresholdField field, LocalDate fromDate,
-			BiConsumer<Integer, Integer> onProgress) {
-		int windowDays = athlete.getThresholdWindowDays();
-		LocalDate scanStart = fromDate.minusDays(windowDays);
-
-		List<Candidate> seeds = new ArrayList<>();
-		// Seed: pre-scan measured rows, oldest first (see the seeding contract above).
-		for (ThresholdHistory row : thresholdHistoryRepository
-				.findByAthleteIdAndFieldAndKindAndEffectiveFromLessThanOrderByEffectiveFromAsc(
-						athlete.getId(), field, ThresholdHistoryKind.MEASURED, scanStart)) {
-			Double value = seedValue(field, row);
-			if (value != null) {
-				seeds.add(new Candidate(row.getSourceActivity().getId(), row.getEffectiveFrom(), value));
-			}
-		}
-		// Seed: pre-scan manual rows (surviving ones only - a correction-only row never competed
-		// to be current, same exclusion replayFullHistory's own merge applies). The scan-merge
-		// list below picks up the rest at their own effectiveFrom, exactly like replayFullHistory.
-		List<ThresholdHistory> manualRows = thresholdHistoryRepository
-				.findByAthleteIdAndFieldAndKindAndCorrectionOnlyFalseOrderByEffectiveFromAsc(athlete.getId(), field,
-						ThresholdHistoryKind.MANUAL);
-		int nextManualIdx = 0;
-		List<ThresholdHistory> correctionRows = thresholdHistoryRepository
-				.findByAthleteIdAndFieldAndKindAndCorrectionOnlyTrueOrderByEffectiveFromAscIdAsc(athlete.getId(), field,
-						ThresholdHistoryKind.MANUAL);
-		int nextCorrectionIdx = 0;
-
-		Set<String> acceptedIds = acceptedActivityIds(athlete, field);
-		Instant start = scanStart.atStartOfDay(ZoneOffset.UTC).toInstant();
-		Instant end = LocalDate.now().plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-		List<Activity> activities = withoutExcluded(
-				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), start, end), athlete, field);
-		if (activities.isEmpty()) {
-			return List.of();
-		}
-
-		// Issue #631: an activity scanned from scanStart can be corroborated by efforts up to
-		// windowDays before it, so feed the corroboration tracker the window before scanStart too
-		// (implied values only - these never become candidates here), to match replayFullHistory.
-		SanityCorroboration corroboration = newCorroboration(athlete);
-		Instant corroborationStart = scanStart.minusDays(windowDays).atStartOfDay(ZoneOffset.UTC).toInstant();
-		List<Activity> priorActivities = withoutExcluded(
-				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), corroborationStart, start),
-				athlete, field);
-		for (List<Activity> chunk : chunked(priorActivities)) {
-			var batchedRecords = replayRecordsFor(chunk);
-			for (Activity prior : chunk) {
-				ImpliedValueDetail detail = impliedValueDetail(
-						prior, athlete, field, batchedRecords.getOrDefault(prior.getId(), List.of()));
-				if (detail != null) {
-					corroboration.add(dateOf(prior), detail.value());
-				}
-				entityManager.clear();
-			}
-		}
-
-		// The moving sanity reference as of the first scanned activity: apply that date's own
-		// manual merge and aging pass to the seeded window first (a manual row dated between the
-		// scan start and the first activity could be the better reference), then take its best.
-		LocalDate firstDate = dateOf(activities.get(0));
-		while (nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(firstDate)) {
-			ThresholdHistory manualRow = manualRows.get(nextManualIdx++);
-			Double manualValue = seedValue(field, manualRow);
-			if (manualValue != null) {
-				seeds.add(new Candidate(null, manualRow.getEffectiveFrom(), manualValue));
-			}
-		}
-
-		// Full replay applies manual rows before same-day activities. Keep the best live seed
-		// first so expiring a weaker row cannot look like a change and undo a correction (#739).
-		LocalDate initialCutoff = firstDate.minusDays(windowDays);
-		seeds.removeIf(seed -> !seed.date().isAfter(initialCutoff));
-		seeds.sort(Comparator.comparing(Candidate::date).thenComparing(c -> c.activityId() != null));
-		List<Candidate> window = new ArrayList<>();
-		for (Candidate seed : seeds) {
-			while (!window.isEmpty() && isBetter(field, seed.impliedValue(), window.getLast().impliedValue())) {
-				window.removeLast();
-			}
-			window.add(seed);
-		}
-		Double currentValue = window.isEmpty() ? null : window.get(0).impliedValue();
-
-		// Strictly before firstDate, not on-or-before: a row whose currentFrom *is* firstDate
-		// was (or will be) discovered by that activity's own iteration of the loop below, same
-		// as currentValue's own seed above already excludes it (firstDate's activity is
-		// re-scanned live, never read back from a row). Using on-or-before here would let a
-		// same-day row pre-empt what the live loop is about to decide for itself. Excludes
-		// DECAYED too - see the repository method's own comment.
-		ThresholdHistory lastRealChange = thresholdHistoryRepository
-				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotAndCurrentFromLessThanOrderByCurrentFromDescIdDesc(
-						athlete.getId(), field, ThresholdHistoryKind.DECAYED, firstDate)
-				.orElse(null);
-		Double lastCorrectionValue = null;
-		LocalDate lastCorrectionDate = null;
-		for (; nextCorrectionIdx < correctionRows.size()
-				&& !correctionRows.get(nextCorrectionIdx).getEffectiveFrom().isAfter(firstDate); nextCorrectionIdx++) {
-			ThresholdHistory correctionRow = correctionRows.get(nextCorrectionIdx);
-			Double correctionValue = seedValue(field, correctionRow);
-			if (correctionValue != null) {
-				lastCorrectionValue = correctionValue;
-				lastCorrectionDate = correctionRow.getEffectiveFrom();
-			}
-		}
-		Double sanityReferenceValue;
-		LocalDate sanityReferenceDate;
-		// Strictly later, not on-or-after: on a same-day tie the live loop below would apply the
-		// correction merge first and then, within that same iteration, let a same-day real
-		// change overwrite it (see the sanity-reference update further down) - so a real change
-		// must also win a same-day tie here, to match.
-		if (lastCorrectionDate != null && (lastRealChange == null || lastCorrectionDate.isAfter(lastRealChange.getCurrentFrom()))) {
-			sanityReferenceValue = lastCorrectionValue;
-			sanityReferenceDate = lastCorrectionDate;
-		} else {
-			// lastRealChange's own stored value, not currentValue - the latter is only the
-			// *current* window-max, which (like sanityReferenceValue itself, see the loop's own
-			// "best != null" guard below) can have since gone to null via pure aging with no new
-			// row written for it; lastRealChange's value is exactly what a live replay's sticky
-			// sanity reference would still be holding at this point, aged out of window or not.
-			// seedValue, not rowValue: a stored 0 seeds nothing, so the reference and its date
-			// both stay unset instead of carrying a value withinSanityBand would treat as "no
-			// reference" anyway.
-			Double seededReference = lastRealChange == null ? null : seedValue(field, lastRealChange);
-			sanityReferenceValue = seededReference;
-			sanityReferenceDate = seededReference == null ? null : lastRealChange.getCurrentFrom();
-		}
-
-		List<ThresholdHistoryEntry> entries = new ArrayList<>();
-		int total = activities.size();
-		int current = 0;
-
-		for (List<Activity> chunk : chunked(activities)) {
-			var records = replayRecordsFor(chunk);
-			for (Activity activity : chunk) {
-				LocalDate activityDate = dateOf(activity);
-
-				// Merge in every manual row whose effectiveFrom has arrived as of this activity -
-				// same ordering and effect as replayFullHistory's own merge (the pre-scan ones were
-				// already seeded above, so the list starts at the first post-seed row).
-				while (nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(activityDate)) {
-					ThresholdHistory manualRow = manualRows.get(nextManualIdx++);
-					Double manualValue = seedValue(field, manualRow);
-					if (manualValue != null) {
-						window = window.stream()
-								.filter(c -> !isBetter(field, manualValue, c.impliedValue()))
-								.collect(Collectors.toCollection(ArrayList::new));
-						window.add(new Candidate(null, manualRow.getEffectiveFrom(), manualValue));
-					}
-				}
-
-				// Same correction-only sanity-reference merge as replayFullHistory's - the
-				// pre-firstDate ones were already seeded above, so the pointer starts at the first
-				// post-seed row.
-				while (nextCorrectionIdx < correctionRows.size()
-						&& !correctionRows.get(nextCorrectionIdx).getEffectiveFrom().isAfter(activityDate)) {
-					ThresholdHistory correctionRow = correctionRows.get(nextCorrectionIdx++);
-					Double correctionValue = seedValue(field, correctionRow);
-					if (correctionValue != null
-							&& (sanityReferenceDate == null || !correctionRow.getEffectiveFrom().isBefore(sanityReferenceDate))) {
-						sanityReferenceValue = correctionValue;
-						sanityReferenceDate = correctionRow.getEffectiveFrom();
-					}
-				}
-
-				LocalDate cutoff = activityDate.minusDays(windowDays);
-				window = window.stream().filter(c -> c.date().isAfter(cutoff)).collect(Collectors.toCollection(ArrayList::new));
-
-				ImpliedValueDetail detail = impliedValueDetail(
-						activity, athlete, field, records.getOrDefault(activity.getId(), List.of()));
-				Double implied = detail == null ? null : detail.value();
-				boolean qualifies = implied != null
-						&& passesSanity(athlete, field, activity, implied, sanityReferenceValue, acceptedIds, corroboration);
-				if (qualifies) {
-					Candidate candidate = new Candidate(activity.getId(), activityDate, implied);
-					window = window.stream()
-							.filter(c -> !isBetter(field, implied, c.impliedValue()))
-							.collect(Collectors.toCollection(ArrayList::new));
-					window.add(candidate);
-				}
-
-				Candidate best = window.isEmpty() ? null : window.get(0);
-				Double newValue = best == null ? null : best.impliedValue();
-				if (!Objects.equals(newValue, currentValue)) {
-					currentValue = newValue;
-					if (best != null && (sanityReferenceDate == null || !activityDate.isBefore(sanityReferenceDate))) {
-						sanityReferenceValue = newValue;
-						sanityReferenceDate = activityDate;
-					}
-					// Only a measured winner (a real activity) needs an entry - and only from
-					// fromDate onward: a change discovered earlier corresponds to a row that already
-					// exists with currentFrom < fromDate and was deliberately left in place. A manual
-					// winner's own row already exists untouched, same as replayFullHistory.
-					if (best != null && best.activityId() != null && !activityDate.isBefore(fromDate)) {
-						entries.add(new ThresholdHistoryEntry(field, newValue, best.activityId(), best.date(), activityDate));
-					}
-				}
-				current++;
-				onProgress.accept(current, total);
-				// Same load-bearing entityManager.clear() as replayFullHistory - see its own comment.
 				entityManager.clear();
 			}
 		}

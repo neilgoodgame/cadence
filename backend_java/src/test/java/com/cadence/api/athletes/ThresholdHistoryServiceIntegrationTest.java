@@ -873,6 +873,25 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void rebuildHistoryFromRetainsFutureDatedWinner() {
+		User athlete = newAthlete("threshold-history-740@example.cc");
+		athlete.setThresholdWindowDays(14);
+		userRepository.save(athlete);
+		LocalDate today = LocalDate.now(ZoneOffset.UTC);
+		// Force a measured restart point before the scan, then a winner beyond today.
+		newPowerActivity(athlete, today.minusDays(30).atStartOfDay(ZoneOffset.UTC).toInstant(), 200, 1200);
+		newPowerActivity(athlete, today.plusDays(7).atStartOfDay(ZoneOffset.UTC).toInstant(), 240, 1200);
+		thresholdHistoryService.rebuildHistory(athlete, ThresholdField.FTP, (a, b) -> { });
+		List<String> full = measuredLedgerSnapshot(athlete);
+		assertThat(full).hasSize(2);
+
+		thresholdHistoryService.rebuildHistoryFrom(athlete, ThresholdField.FTP, today, (a, b) -> { });
+
+		assertThat(measuredLedgerSnapshot(athlete)).isEqualTo(full);
+		assertThat(athlete.getFtp()).isEqualTo(228);
+	}
+
+	@Test
 	void rebuildHistoryFromMatchesAFullRebuildAfterADuplicateChange() {
 		// Issue #545's acceptance criterion: for a randomized history, rebuilding from the
 		// changed activity's date yields exactly the same ledger (and cached profile value) as a

@@ -2091,6 +2091,22 @@ class ThresholdHistoryAlgorithmTests(TestCase):
         )
         return [f"{r.value_numeric}@{r.effective_from}->{r.current_from}" for r in rows]
 
+    def test_rebuild_history_stream_from_retains_future_dated_winner(self):
+        self.athlete.threshold_window_days = 14
+        self.athlete.save(update_fields=["threshold_window_days"])
+        today = timezone.now().date()
+        midnight = datetime.combine(today, datetime.min.time(), tzinfo=UTC)
+        self._make_power_activity("bike", midnight - timedelta(days=30), 200)
+        self._make_power_activity("bike", midnight + timedelta(days=7), 240)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        full = self._measured_ledger_snapshot()
+        self.assertEqual(len(full), 2)
+
+        list(rebuild_history_stream_from(self.athlete, "ftp", today))
+
+        self.assertEqual(self._measured_ledger_snapshot(), full)
+        self.assertEqual(self.athlete.ftp, 228)
+
     def test_rebuild_history_stream_from_matches_a_full_rebuild_after_a_duplicate_change(self):
         # Issue #545's acceptance criterion: for a randomized history, rebuilding from the
         # changed activity's date yields exactly the same ledger (and cached profile value) as a
