@@ -524,9 +524,8 @@ public class ThresholdHistoryCalculator {
 		List<Activity> activities = List.of();
 		if (anchor != null) {
 			Instant start = anchor.date().minusDays(windowDays).atStartOfDay(ZoneOffset.UTC).toInstant();
-			Instant end = LocalDate.now().plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
 			activities = withoutExcluded(
-					activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), start, end), athlete, field);
+					activityRepository.findForThresholdReplayFrom(athlete.getId(), sportFor(field), start), athlete, field);
 			int index = 0;
 			while (index < activities.size() && !activities.get(index).getId().equals(anchor.activityId())) {
 				index++;
