@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import patch
 
 from django.test import TestCase
 from django.utils import timezone
@@ -12,7 +13,7 @@ from authn.oauth_utils import issue_token_pair
 from races.models import Race
 from uploads.processing import _trim_kind_window
 
-from . import threshold_suggestions
+from . import threshold_history, threshold_suggestions
 from .models import (
     AcceptedThresholdCandidate,
     BestEffortRecomputeJob,
@@ -3636,7 +3637,10 @@ class SanityCorroborationReplayTests(TestCase):
     def test_replay_from_counts_corroborators_from_before_the_scan_start(self):
         self._set(threshold_window_days=10)
         junk = self._ride("bike", date(2025, 12, 20), 62)  # 59
-        self._ride("bike", date(2026, 1, 5), 200)  # r1 190, before the scan start
+        empty = self._ride("bike", date(2026, 1, 4), 0, duration_seconds=0)
+        r1 = self._ride("bike", date(2026, 1, 5), 200, duration_seconds=1199)
+        # The final sample completes the 20-minute effort after a device clock jump.
+        Record.objects.create(activity=r1, t=1199, ts=r1.start_date + timedelta(hours=49), power=200)
         self._ride("bike", date(2026, 1, 9), 210)  # r2 200
         r3 = self._ride("bike", date(2026, 1, 14), 220)  # 209
         t = self._ride("bike", date(2026, 1, 20), 253)  # 240
@@ -3656,7 +3660,12 @@ class SanityCorroborationReplayTests(TestCase):
                 kind="measured",
             )
 
-        from_entries = replay_from(self.athlete, "ftp", from_date)
+        with patch.object(
+            threshold_history, "_batched_records_for", wraps=threshold_history._batched_records_for
+        ) as batch:
+            from_entries = replay_from(self.athlete, "ftp", from_date)
+
+        batch.assert_any_call([empty, r1], complete_streams=True)
 
         self.assertEqual(from_entries, [e for e in full if e.current_from >= from_date])
         self.assertEqual([e.activity_id for e in from_entries], [t.id])

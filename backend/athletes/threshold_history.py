@@ -141,9 +141,9 @@ def _implied_value_detail(
     this for every other, much more numerous caller that only ever wanted the final value.
 
     `records` lets a caller scanning many activities in one call (rejected_candidates,
-    candidate_statuses, current_window_value) pass in a batch-fetched (t, power, distance_km)
-    list instead of this method querying per activity - see _batched_records_for's own
-    docstring for why a per-activity query doesn't scale for those callers (issue #500).
+    candidate_statuses, current_window_value, and the _replay_from_into lookback) pass in a
+    batch-fetched (t, power, distance_km) list instead of this method querying per activity - see
+    _batched_records_for's docstring for why a per-activity query doesn't scale for those callers (issue #500).
     Omitted (None, not just empty), this activity's own records are fetched here directly - for
     a caller considering one activity at a time where that's cheap enough on its own
     (_replay_full_history_into's whole-history replay, upcoming_drop's 14-day recent-match
@@ -221,29 +221,25 @@ def _chunked(activities: Sequence[Activity], size: int = _RECORD_BATCH_SIZE) -> 
         yield activities[i : i + size]
 
 
-def _batched_records_for(chunk: Sequence[Activity]) -> dict[str, list[tuple[int, int | None, float | None]]]:
-    """One query for every activity in `chunk`'s records, instead of one per activity (issue
-    #500): record is natively range-partitioned on `ts` (see the Record model's own docstring),
-    so a query that filters only by activity_id - no ts bound at all - can't be pruned to any
-    partition and has to fan out across every one of them; a scan over many activities (a whole
-    year of threshold-calibration candidates, for list_threshold_candidates) multiplies that fan-
-    out cost once per activity. Scoping by `chunk`'s own start_date span lets Postgres prune to
-    just the relevant few partitions instead - `chunk` should be one of _chunked's pieces, not a
-    whole request's activities at once, both to keep that span tight and to bound how many
-    activities' streams are held in memory at once (see _RECORD_BATCH_SIZE's own comment)."""
+def _batched_records_for(
+    chunk: Sequence[Activity], *, complete_streams: bool = False
+) -> dict[str, list[tuple[int, int | None, float | None]]]:
+    """Fetch records for a start-date-ordered chunk in one query (#500).
+
+    The default time bounds let PostgreSQL prune monthly partitions. Replay requests
+    complete streams to match full history even after a pause or device clock jump.
+    That scans all partitions once per chunk instead of once per activity.
+    """
     if not chunk:
         return {}
     activity_ids = [a.id for a in chunk]
-    # chunk is start_date-ordered (every caller below orders activities by start_date before
-    # chunking), so the first/last give the span cheaply - 1 day/2 days of padding on either
-    # edge comfortably covers any single activity's own duration.
-    ts_start = chunk[0].start_date - timedelta(days=1)
-    ts_end = chunk[-1].start_date + timedelta(days=2)
-    rows = (
-        Record.objects.filter(activity_id__in=activity_ids, ts__gte=ts_start, ts__lt=ts_end)
-        .order_by("activity_id", "t")
-        .values_list("activity_id", "t", "power", "distance_km")
-    )
+    records = Record.objects.filter(activity_id__in=activity_ids)
+    if not complete_streams:
+        records = records.filter(
+            ts__gte=chunk[0].start_date - timedelta(days=1),
+            ts__lt=chunk[-1].start_date + timedelta(days=2),
+        )
+    rows = records.order_by("activity_id", "t").values_list("activity_id", "t", "power", "distance_km")
     batched: dict[str, list[tuple[int, int | None, float | None]]] = {}
     for activity_id, t, power, distance_km in rows:
         batched.setdefault(activity_id, []).append((t, power, distance_km))
@@ -667,7 +663,7 @@ def _replay_from_into(
     # window_days before it, so feed the tracker the window before scan_start too (implied values
     # only - these never become candidates here), to match _replay_full_history_into.
     corroboration = _new_corroboration(athlete)
-    prior_activities = (
+    prior_activities = list(
         Activity.objects.filter(
             athlete=athlete,
             sport=FIELD_SPORT[field],
@@ -676,12 +672,15 @@ def _replay_from_into(
             start_date__date__lt=scan_start,
         )
         .exclude(id__in=_excluded_activity_ids(athlete, field))
+        .select_related("athlete")
         .order_by("start_date")
     )
-    for prior in prior_activities:
-        prior_implied = _implied_value(prior, field)
-        if prior_implied is not None:
-            corroboration.add(prior.start_date.date(), prior_implied)
+    for chunk in _chunked(prior_activities):
+        batched_records = _batched_records_for(chunk, complete_streams=True)
+        for prior in chunk:
+            detail = _implied_value_detail(prior, field, batched_records.get(prior.id, []))
+            if detail is not None:
+                corroboration.add(prior.start_date.date(), detail.value)
 
     # The moving sanity reference as of the first scanned activity: apply that date's own manual
     # merge and aging pass to the seeded window first (a manual row dated between the scan start
