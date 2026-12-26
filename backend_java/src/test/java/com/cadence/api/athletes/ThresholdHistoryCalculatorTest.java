@@ -834,6 +834,29 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 	// --- replayFrom: seeding the correction-only sanity reference (issue #494) ---
 
 	@Test
+	void replayFromPreservesCorrectionWhenAWeakerSeedExpires() {
+		athlete = newAthlete("threshold-history-739@example.cc", null);
+		athlete.setThresholdWindowDays(14);
+		Activity first = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-01T07:00:00Z"), 263, 1200);
+		Activity best = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 274, 1200);
+		persistRow(athlete, ThresholdField.FTP, first, 263, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 1));
+		persistRow(athlete, ThresholdField.FTP, best, 274, LocalDate.of(2026, 1, 5), LocalDate.of(2026, 1, 5));
+		newCorrectionOnlyRow(athlete, ThresholdField.FTP, 200, LocalDate.of(2026, 1, 10));
+		// Both seeds are live on day 11. Expiring 250 W on day 15 cannot change the 260 W winner.
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-11T07:00:00Z"), 100, 1);
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-15T07:00:00Z"), 100, 1);
+		LocalDate fromDate = LocalDate.of(2026, 1, 25);
+		Activity probe = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-25T07:00:00Z"), 189, 1200);
+
+		var tail = tailFrom(calculator.replayFullHistory(athlete, ThresholdField.FTP), fromDate);
+		assertThat(tail).singleElement().satisfies(entry -> {
+			assertThat(entry.activityId()).isEqualTo(probe.getId());
+			assertThat(entry.value()).isEqualTo(180.0);
+		});
+		assertThat(calculator.replayFrom(athlete, ThresholdField.FTP, fromDate)).isEqualTo(tail);
+	}
+
+	@Test
 	void replayFromSeedsTheSanityReferenceFromACorrectionOnlyRowMoreRecentThanTheLastRealChange() {
 		// Both the real change (S, 380) and the correction (220) land before scanStart, so this
 		// exercises the new seeding comparison itself, not just the live per-activity merge - the

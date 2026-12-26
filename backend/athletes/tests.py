@@ -1727,6 +1727,32 @@ class ThresholdHistoryAlgorithmTests(TestCase):
 
     # --- replay_from: seeding the correction-only sanity reference (issue #494) ---
 
+    def test_replay_from_preserves_correction_when_a_weaker_seed_expires(self):
+        self.athlete.threshold_window_days = 14
+        self.athlete.save(update_fields=["threshold_window_days"])
+        for day, power in ((1, 263), (5, 274)):  # 250 W and 260 W
+            start = datetime(2026, 1, day, 7, tzinfo=UTC)
+            ride = self._make_power_activity("bike", start, power)
+            self._persist_measured_row(ride, power, start.date(), start.date())
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            value_numeric=200,
+            kind="manual",
+            is_correction_only=True,
+            effective_from=date(2026, 1, 10),
+            current_from=date(2026, 1, 10),
+        )
+        # Both seeds are live on day 11. Expiring the weaker one on day 15 cannot change the winner.
+        for day in (11, 15):
+            self._make_power_activity("bike", datetime(2026, 1, day, 7, tzinfo=UTC), 100, duration_seconds=1)
+        from_date = date(2026, 1, 25)
+        probe = self._make_power_activity("bike", datetime(2026, 1, 25, 7, tzinfo=UTC), 189)
+
+        tail = [e for e in replay_full_history(self.athlete, "ftp") if e.current_from >= from_date]
+        self.assertEqual([(e.activity_id, e.value) for e in tail], [(probe.id, 180)])
+        self.assertEqual(replay_from(self.athlete, "ftp", from_date), tail)
+
     def test_replay_from_seeds_the_sanity_reference_from_a_correction_only_row_more_recent_than_the_last_real_change(
         self,
     ):

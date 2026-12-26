@@ -625,13 +625,13 @@ def _replay_from_into(
     window_days = athlete.threshold_window_days
     scan_start = from_date - timedelta(days=window_days)
 
-    window: list[Candidate] = []
+    seeds: list[Candidate] = []
     for row in ThresholdHistory.objects.filter(
         athlete=athlete, field=field, kind="measured", effective_from__lt=scan_start
     ).order_by("effective_from"):
         value = _seed_value(field, row)
         if value is not None:
-            window.append(Candidate(activity_id=row.source_activity_id, date=row.effective_from, implied_value=value))
+            seeds.append(Candidate(activity_id=row.source_activity_id, date=row.effective_from, implied_value=value))
 
     manual_rows = list(
         ThresholdHistory.objects.filter(athlete=athlete, field=field, kind="manual", is_correction_only=False).order_by(
@@ -645,13 +645,6 @@ def _replay_from_into(
         )
     )
     next_correction_idx = 0
-    while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= scan_start:
-        manual_row = manual_rows[next_manual_idx]
-        next_manual_idx += 1
-        manual_value = _seed_value(field, manual_row)
-        if manual_value is not None:
-            window.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
-
     accepted_ids = _accepted_activity_ids(athlete, field)
     activities = list(
         Activity.objects.filter(
@@ -694,10 +687,18 @@ def _replay_from_into(
         next_manual_idx += 1
         manual_value = _seed_value(field, manual_row)
         if manual_value is not None:
-            window = [c for c in window if not _is_better(field, manual_value, c.implied_value)]
-            window.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
+            seeds.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
+
+    # Full replay applies manual rows before same-day activities. Keep the best live seed
+    # first so expiring a weaker row cannot look like a change and undo a correction (#739).
     initial_cutoff = first_date - timedelta(days=window_days)
-    window = [c for c in window if c.date > initial_cutoff]
+    seeds = [seed for seed in seeds if seed.date > initial_cutoff]
+    seeds.sort(key=lambda c: (c.date, c.activity_id is not None))
+    window: list[Candidate] = []
+    for seed in seeds:
+        while window and _is_better(field, seed.implied_value, window[-1].implied_value):
+            window.pop()
+        window.append(seed)
     current_value = window[0].implied_value if window else None
 
     # Strictly before first_date, not on-or-before: a row whose current_from *is* first_date was
