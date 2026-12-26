@@ -686,14 +686,19 @@ public class ThresholdHistoryCalculator {
 		// (implied values only - these never become candidates here), to match replayFullHistory.
 		SanityCorroboration corroboration = newCorroboration(athlete);
 		Instant corroborationStart = scanStart.minusDays(windowDays).atStartOfDay(ZoneOffset.UTC).toInstant();
-		for (Activity prior : withoutExcluded(
+		List<Activity> priorActivities = withoutExcluded(
 				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), corroborationStart, start),
-				athlete, field)) {
-			Double priorImplied = impliedValue(prior, athlete, field);
-			if (priorImplied != null) {
-				corroboration.add(dateOf(prior), priorImplied);
+				athlete, field);
+		for (List<Activity> chunk : chunked(priorActivities)) {
+			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = batchedRecordsFor(chunk);
+			for (Activity prior : chunk) {
+				ImpliedValueDetail detail = impliedValueDetail(
+						prior, athlete, field, batchedRecords.getOrDefault(prior.getId(), List.of()));
+				if (detail != null) {
+					corroboration.add(dateOf(prior), detail.value());
+				}
+				entityManager.clear();
 			}
-			entityManager.clear();
 		}
 
 		// The moving sanity reference as of the first scanned activity: apply that date's own

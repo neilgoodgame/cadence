@@ -667,7 +667,7 @@ def _replay_from_into(
     # window_days before it, so feed the tracker the window before scan_start too (implied values
     # only - these never become candidates here), to match _replay_full_history_into.
     corroboration = _new_corroboration(athlete)
-    prior_activities = (
+    prior_activities = list(
         Activity.objects.filter(
             athlete=athlete,
             sport=FIELD_SPORT[field],
@@ -678,10 +678,12 @@ def _replay_from_into(
         .exclude(id__in=_excluded_activity_ids(athlete, field))
         .order_by("start_date")
     )
-    for prior in prior_activities:
-        prior_implied = _implied_value(prior, field)
-        if prior_implied is not None:
-            corroboration.add(prior.start_date.date(), prior_implied)
+    for chunk in _chunked(prior_activities):
+        batched_records = _batched_records_for(chunk)
+        for prior in chunk:
+            detail = _implied_value_detail(prior, field, batched_records.get(prior.id, []))
+            if detail is not None:
+                corroboration.add(prior.start_date.date(), detail.value)
 
     # The moving sanity reference as of the first scanned activity: apply that date's own manual
     # merge and aging pass to the seeded window first (a manual row dated between the scan start

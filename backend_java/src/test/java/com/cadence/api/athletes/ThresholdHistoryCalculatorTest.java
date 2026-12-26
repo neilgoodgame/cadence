@@ -1,6 +1,7 @@
 package com.cadence.api.athletes;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verify;
 
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
@@ -17,13 +18,14 @@ import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /** currentWindowValue/replayFullHistory - the pure rolling-window algorithm, tested
  * independently of any endpoint. Default thresholdWindowDays=112, thresholdSanityPct=30 unless a
  * test overrides them. */
 class ThresholdHistoryCalculatorTest extends IntegrationTest {
 
-	@Autowired
+	@MockitoSpyBean
 	private ThresholdHistoryCalculator calculator;
 	@Autowired
 	private UserRepository userRepository;
@@ -988,7 +990,8 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		athlete = newAthlete("threshold-history-631-from@example.cc", null);
 		athlete.setThresholdWindowDays(10);
 		Activity junk = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2025-12-20T07:00:00Z"), 62, 1200); // 59
-		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 200, 1200); // r1 190
+		Activity empty = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-04T07:00:00Z"), 0, 0);
+		Activity r1 = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 200, 1200); // r1 190
 		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-09T07:00:00Z"), 210, 1200); // r2 200
 		Activity r3 = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-14T07:00:00Z"), 220, 1200); // 209
 		Activity t = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-20T07:00:00Z"), 253, 1200); // 240
@@ -1004,6 +1007,8 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> from =
 				calculator.replayFrom(athlete, ThresholdField.FTP, fromDate);
 
+		verify(calculator).batchedRecordsFor(org.mockito.ArgumentMatchers.argThat(chunk ->
+				chunk.stream().map(Activity::getId).toList().equals(List.of(empty.getId(), r1.getId()))));
 		assertThat(from).isEqualTo(tailFrom(full, fromDate));
 		assertThat(from).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId).containsExactly(t.getId());
 	}
