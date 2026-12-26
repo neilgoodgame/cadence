@@ -149,8 +149,8 @@ public class ThresholdHistoryCalculator {
 	 * recent-match check): each already bounds how many activities/records it touches on its
 	 * own, so a dedicated per-activity query is fine there. A caller scanning many activities in
 	 * one go (rejectedCandidates, candidateStatuses, currentWindowValue) should batch-fetch with
-	 * {@link #batchedRecordsFor} instead and call the other overload below - see its own Javadoc
-	 * for why a per-activity query doesn't scale the same way. */
+	 * {@link #batchedRecordsFor} and call the other overload below. The replayFrom lookback uses
+	 * {@link #replayRecordsFor} to batch complete streams. */
 	ImpliedValueDetail impliedValueDetail(Activity activity, User athlete, ThresholdField field) {
 		return impliedValueDetail(
 				activity, athlete, field, recordRepository.findPowerTimeDistanceByActivityIdOrderByT(activity.getId()));
@@ -262,6 +262,13 @@ public class ThresholdHistoryCalculator {
 		Instant chunkStart = chunk.get(0).getStartDate().minus(Duration.ofDays(1));
 		Instant chunkEnd = chunk.get(chunk.size() - 1).getStartDate().plus(Duration.ofDays(2));
 		return recordRepository.findPowerTimeDistanceByActivityIdInAndTsBetween(activityIds, chunkStart, chunkEnd).stream()
+				.collect(Collectors.groupingBy(RecordRepository.PowerTimeDistanceRow::getActivityId));
+	}
+
+	/** Match full replay even when a pause or clock jump puts samples outside the usual time bounds. */
+	Map<String, List<RecordRepository.PowerTimeDistanceRow>> replayRecordsFor(List<Activity> chunk) {
+		List<String> ids = chunk.stream().map(Activity::getId).toList();
+		return recordRepository.findPowerTimeDistanceByActivityIdIn(ids).stream()
 				.collect(Collectors.groupingBy(RecordRepository.PowerTimeDistanceRow::getActivityId));
 	}
 
@@ -690,7 +697,7 @@ public class ThresholdHistoryCalculator {
 				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), corroborationStart, start),
 				athlete, field);
 		for (List<Activity> chunk : chunked(priorActivities)) {
-			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = batchedRecordsFor(chunk);
+			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = replayRecordsFor(chunk);
 			for (Activity prior : chunk) {
 				ImpliedValueDetail detail = impliedValueDetail(
 						prior, athlete, field, batchedRecords.getOrDefault(prior.getId(), List.of()));

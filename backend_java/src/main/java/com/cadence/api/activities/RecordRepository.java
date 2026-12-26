@@ -122,6 +122,11 @@ public interface RecordRepository extends JpaRepository<Record, RecordId> {
 	List<PowerTimeDistanceRow> findPowerTimeDistanceByActivityIdInAndTsBetween(
 			@Param("activityIds") List<String> activityIds, @Param("tsStart") Instant tsStart, @Param("tsEnd") Instant tsEnd);
 
+	/** Replay must see every sample, including those outside the padded activity window. */
+	@Query("select r.id.activityId as activityId, r.t as t, r.power as power, r.distanceKm as distanceKm "
+			+ "from Record r where r.id.activityId in :activityIds order by r.id.activityId, r.t")
+	List<PowerTimeDistanceRow> findPowerTimeDistanceByActivityIdIn(@Param("activityIds") List<String> activityIds);
+
 	/** Just (t, power, heartrate, cadence) for every activity in `activityIds` at once, scoped by
 	 * [tsStart, tsEnd) - AgreementTrendService's batched equivalent of
 	 * findPowerTimeDistanceByActivityIdInAndTsBetween above (see its own Javadoc for why a

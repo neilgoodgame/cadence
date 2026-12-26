@@ -3638,7 +3638,9 @@ class SanityCorroborationReplayTests(TestCase):
         self._set(threshold_window_days=10)
         junk = self._ride("bike", date(2025, 12, 20), 62)  # 59
         empty = self._ride("bike", date(2026, 1, 4), 0, duration_seconds=0)
-        r1 = self._ride("bike", date(2026, 1, 5), 200)  # r1 190, before the scan start
+        r1 = self._ride("bike", date(2026, 1, 5), 200, duration_seconds=1199)
+        # The final sample completes the 20-minute effort after a device clock jump.
+        Record.objects.create(activity=r1, t=1199, ts=r1.start_date + timedelta(hours=49), power=200)
         self._ride("bike", date(2026, 1, 9), 210)  # r2 200
         r3 = self._ride("bike", date(2026, 1, 14), 220)  # 209
         t = self._ride("bike", date(2026, 1, 20), 253)  # 240
@@ -3663,7 +3665,7 @@ class SanityCorroborationReplayTests(TestCase):
         ) as batch:
             from_entries = replay_from(self.athlete, "ftp", from_date)
 
-        batch.assert_any_call([empty, r1])
+        batch.assert_any_call([empty, r1], complete_streams=True)
 
         self.assertEqual(from_entries, [e for e in full if e.current_from >= from_date])
         self.assertEqual([e.activity_id for e in from_entries], [t.id])
