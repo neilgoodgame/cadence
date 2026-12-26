@@ -17,6 +17,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -644,14 +645,14 @@ public class ThresholdHistoryCalculator {
 		int windowDays = athlete.getThresholdWindowDays();
 		LocalDate scanStart = fromDate.minusDays(windowDays);
 
-		List<Candidate> window = new ArrayList<>();
+		List<Candidate> seeds = new ArrayList<>();
 		// Seed: pre-scan measured rows, oldest first (see the seeding contract above).
 		for (ThresholdHistory row : thresholdHistoryRepository
 				.findByAthleteIdAndFieldAndKindAndEffectiveFromLessThanOrderByEffectiveFromAsc(
 						athlete.getId(), field, ThresholdHistoryKind.MEASURED, scanStart)) {
 			Double value = seedValue(field, row);
 			if (value != null) {
-				window.add(new Candidate(row.getSourceActivity().getId(), row.getEffectiveFrom(), value));
+				seeds.add(new Candidate(row.getSourceActivity().getId(), row.getEffectiveFrom(), value));
 			}
 		}
 		// Seed: pre-scan manual rows (surviving ones only - a correction-only row never competed
@@ -661,14 +662,6 @@ public class ThresholdHistoryCalculator {
 				.findByAthleteIdAndFieldAndKindAndCorrectionOnlyFalseOrderByEffectiveFromAsc(athlete.getId(), field,
 						ThresholdHistoryKind.MANUAL);
 		int nextManualIdx = 0;
-		for (; nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(scanStart);
-				nextManualIdx++) {
-			ThresholdHistory manualRow = manualRows.get(nextManualIdx);
-			Double manualValue = seedValue(field, manualRow);
-			if (manualValue != null) {
-				window.add(new Candidate(null, manualRow.getEffectiveFrom(), manualValue));
-			}
-		}
 		List<ThresholdHistory> correctionRows = thresholdHistoryRepository
 				.findByAthleteIdAndFieldAndKindAndCorrectionOnlyTrueOrderByEffectiveFromAscIdAsc(athlete.getId(), field,
 						ThresholdHistoryKind.MANUAL);
@@ -711,14 +704,22 @@ public class ThresholdHistoryCalculator {
 			ThresholdHistory manualRow = manualRows.get(nextManualIdx++);
 			Double manualValue = seedValue(field, manualRow);
 			if (manualValue != null) {
-				window = window.stream()
-						.filter(c -> !isBetter(field, manualValue, c.impliedValue()))
-						.collect(Collectors.toCollection(ArrayList::new));
-				window.add(new Candidate(null, manualRow.getEffectiveFrom(), manualValue));
+				seeds.add(new Candidate(null, manualRow.getEffectiveFrom(), manualValue));
 			}
 		}
+
+		// Full replay applies manual rows before same-day activities. Keep the best live seed
+		// first so expiring a weaker row cannot look like a change and undo a correction (#739).
 		LocalDate initialCutoff = firstDate.minusDays(windowDays);
-		window = window.stream().filter(c -> c.date().isAfter(initialCutoff)).collect(Collectors.toCollection(ArrayList::new));
+		seeds.removeIf(seed -> !seed.date().isAfter(initialCutoff));
+		seeds.sort(Comparator.comparing(Candidate::date).thenComparing(c -> c.activityId() != null));
+		List<Candidate> window = new ArrayList<>();
+		for (Candidate seed : seeds) {
+			while (!window.isEmpty() && isBetter(field, seed.impliedValue(), window.getLast().impliedValue())) {
+				window.removeLast();
+			}
+			window.add(seed);
+		}
 		Double currentValue = window.isEmpty() ? null : window.get(0).impliedValue();
 
 		// Strictly before firstDate, not on-or-before: a row whose currentFrom *is* firstDate
