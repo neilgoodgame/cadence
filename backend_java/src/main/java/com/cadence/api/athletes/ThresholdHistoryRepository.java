@@ -139,14 +139,12 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	void deleteByAthleteIdAndFieldAndKind(
 			@Param("athleteId") String athleteId, @Param("field") ThresholdField field, @Param("kind") ThresholdHistoryKind kind);
 
-	// ThresholdHistoryCalculator.replayFrom's seed (issue #545) - every measured row dated
-	// before the scan start, oldest first: each one re-enters the replay's window as a candidate
-	// at its own effectiveFrom, exactly like replayFullHistory would have left it there. Rows
-	// whose candidate was already removed from the window by a better arrival are harmless to
-	// include - that better candidate is itself either one of these rows (and outlives this
-	// one, since it's dated later) or a scan candidate that re-removes it.
-	List<ThresholdHistory> findByAthleteIdAndFieldAndKindAndEffectiveFromLessThanOrderByEffectiveFromAsc(
-			String athleteId, ThresholdField field, ThresholdHistoryKind kind, LocalDate effectiveFrom);
+	// Only immediate measured winners establish both the window and the sanity reference (#744).
+	@Query("select t from ThresholdHistory t where t.athlete.id = :athleteId and t.field = :field "
+			+ "and t.kind = :kind and t.sourceActivity is not null and t.currentFrom = t.effectiveFrom "
+			+ "and t.currentFrom < :before order by t.currentFrom desc, t.id desc limit 1")
+	Optional<ThresholdHistory> findReplayAnchor(@Param("athleteId") String athleteId, @Param("field") ThresholdField field,
+			@Param("kind") ThresholdHistoryKind kind, @Param("before") LocalDate before);
 
 	// Threshold suggestions' undo-accept: removes the ledger row accept() created for this
 	// candidate, so a fresh recompute isn't comparing the sanity band against itself. See
@@ -162,18 +160,6 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	// see the comment on the other currentFrom lookup above.
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndCurrentFromLessThanOrderByCurrentFromDescIdDesc(
 			String athleteId, ThresholdField field, LocalDate before);
-
-	// ThresholdHistoryCalculator.replayFrom's correction-only sanity-reference seed (issue #494)
-	// - the latest *real* (non-correction) row's own currentFrom, strictly before the scan's
-	// first activity date: what the live per-activity loop's own sanity reference would still be
-	// holding at that point, correction-only rows aside. Strictly-before, not on-or-before - see
-	// replayFrom's own comment on this exact query for why. Excludes DECAYED too - a leftover
-	// from a since-disabled thresholdDecayEnabled period isn't a real window-max event this
-	// (purely windowed-max, decay-unaware) replay ever produced, so using one here would seed
-	// the reference from a value this algorithm wouldn't otherwise recognize at all.
-	Optional<ThresholdHistory>
-			findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotAndCurrentFromLessThanOrderByCurrentFromDescIdDesc(
-					String athleteId, ThresholdField field, ThresholdHistoryKind kind, LocalDate before);
 
 	// ThresholdHistoryService.recordManualValue's issue #494 diff - the measured rows already
 	// stored at/after a manual edit's own date, snapshotted before the edit is written, to

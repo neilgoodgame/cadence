@@ -1,6 +1,8 @@
 package com.cadence.api.athletes;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -18,7 +20,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.stream.IntStream;
 import java.util.function.BiConsumer;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
@@ -832,6 +839,94 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 	}
 
 	// --- replayFrom: seeding the correction-only sanity reference (issue #494) ---
+
+	// Issue #744. Stub only the implied values so these comparisons exercise the real ledger and scan.
+	private record DayValue(int day, int value) {}
+
+	private void compareReplays(String label, Map<Integer, Integer> rides, List<DayValue> manual,
+			List<DayValue> corrections, int... offsets) {
+		User owner = newAthlete("threshold-744-" + label + "@example.cc", null);
+		owner.setThresholdWindowDays(14);
+		LocalDate base = LocalDate.of(2026, 1, 1);
+		Map<String, Activity> activities = new HashMap<>();
+		Map<String, Integer> values = new HashMap<>();
+		rides.forEach((day, value) -> {
+			Instant start = base.plusDays(day).atStartOfDay(ZoneOffset.UTC).toInstant();
+			Activity ride = newPowerActivity(owner, Sport.BIKE, start, 0, 0);
+			activities.put(ride.getId(), ride);
+			values.put(ride.getId(), value);
+		});
+		for (DayValue row : manual) {
+			newEntry(owner, ThresholdField.FTP, null, row.value(), base.plusDays(row.day()), ThresholdHistoryKind.MANUAL);
+		}
+		for (DayValue row : corrections) {
+			newCorrectionOnlyRow(owner, ThresholdField.FTP, row.value(), base.plusDays(row.day()));
+		}
+		var replay = spy(calculator);
+		doAnswer(call -> {
+			Activity ride = call.getArgument(0);
+			int value = values.get(ride.getId());
+			return new ThresholdHistoryCalculator.ImpliedValueDetail("20min", value, value);
+		}).when(replay).impliedValueDetail(any(), any(), any(), any());
+		var full = replay.replayFullHistory(owner, ThresholdField.FTP);
+		for (var entry : full) {
+			var row = newEntry(owner, ThresholdField.FTP, activities.get(entry.activityId()), (int) entry.value(),
+					entry.effectiveFrom(), ThresholdHistoryKind.MEASURED);
+			row.setCurrentFrom(entry.currentFrom());
+			thresholdHistoryRepository.save(row);
+		}
+		for (int offset : offsets) {
+			LocalDate start = base.plusDays(offset);
+			assertThat(replay.replayFrom(owner, ThresholdField.FTP, start))
+					.as("%s from day %d", label, offset).isEqualTo(tailFrom(full, start));
+		}
+	}
+
+	@Test
+	void replayFromLosingManualValue() {
+		compareReplays("manual", Map.of(21, 249, 37, 268, 40, 290), List.of(new DayValue(22, 184)), List.of(), 40);
+	}
+
+	@Test
+	void replayFromUnrecordedTie() {
+		compareReplays("tie", Map.of(4, 270, 14, 270, 24, 260, 34, 100), List.of(), List.of(), 32);
+	}
+
+	@Test
+	void replayFromExpiryOnFirstScannedDay() {
+		compareReplays("expiry", Map.of(11, 247, 16, 231, 26, 100, 27, 169, 40, 100), List.of(), List.of(), 40);
+	}
+
+	@Test
+	void replayFromFixedHistories() {
+		for (boolean ties : List.of(false, true)) {
+			for (int seed = 1; seed <= 16; seed++) {
+				Random random = new Random(seed);
+				var days = new ArrayList<>(IntStream.range(0, 60).boxed().toList());
+				var pool = new ArrayList<>(IntStream.range(150, 300).boxed().toList());
+				Collections.shuffle(days, random);
+				Collections.shuffle(pool, random);
+				java.util.function.IntSupplier value = () -> ties ? 150 + 10 * random.nextInt(15) : pool.removeLast();
+				Map<Integer, Integer> rides = new HashMap<>();
+				for (int day : days.subList(0, 22)) {
+					rides.put(day, value.getAsInt());
+				}
+				List<DayValue> manual = new ArrayList<>();
+				List<DayValue> corrections = new ArrayList<>();
+				if (seed % 2 == 1) {
+					for (int i = 0; i < 3; i++) {
+						manual.add(new DayValue(random.nextInt(45), value.getAsInt()));
+					}
+				}
+				if (seed % 4 >= 2) {
+					for (int i = 0; i < 2; i++) {
+						corrections.add(new DayValue(random.nextInt(45), value.getAsInt()));
+					}
+				}
+				compareReplays("fixed-" + ties + "-" + seed, rides, manual, corrections, 25, 32, 40, 48);
+			}
+		}
+	}
 
 	@Test
 	void replayFromKeepsALaterMeasuredSeedWhenAManualWinnerExpires() {
