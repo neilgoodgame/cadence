@@ -137,8 +137,8 @@ def _implied_value_detail(
     """Like _implied_value, but also returns the window label and the raw pre-transform value
     (e.g. the raw 20-min power before FTP's x0.95 multiplier) - None for the no-qualifying-
     effort case. Used directly by the Threshold suggestions feature's "implies" copy for a
-    rejected candidate (threshold_suggestions.py); _implied_value below is a thin wrapper over
-    this for every other, much more numerous caller that only ever wanted the final value.
+    rejected candidate (threshold_suggestions.py). Only upcoming_drop uses the value-only
+    wrapper _implied_value.
 
     Replay scans pass complete streams from _replay_values. Windowed scans use the
     timestamp-bounded loader. Only None triggers a single-activity query (upcoming_drop).

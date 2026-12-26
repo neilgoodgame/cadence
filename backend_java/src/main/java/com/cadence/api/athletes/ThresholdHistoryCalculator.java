@@ -138,9 +138,8 @@ public class ThresholdHistoryCalculator {
 
 	/** Like {@link #impliedValue}, but also returns the window label and the raw pre-transform
 	 * value (e.g. the raw 20-min power before FTP's x0.95 multiplier) - used directly by the
-	 * Threshold suggestions feature's "implies" copy for a rejected candidate; impliedValue below
-	 * is a thin wrapper over this for every other, much more numerous caller that only ever
-	 * wanted the final value. */
+	 * Threshold suggestions feature's "implies" copy for a rejected candidate. Only
+	 * upcomingDrop uses the value-only wrapper impliedValue. */
 	record ImpliedValueDetail(String window, double rawValue, double value) {
 	}
 
@@ -589,13 +588,9 @@ public class ThresholdHistoryCalculator {
 				}
 				current++;
 				onProgress.accept(current, total);
-				// Load-bearing, not cosmetic (see ExportWriter's Javadoc for the same pattern):
-				// Hibernate's persistence context pins every Activity and Record loaded here for the
-				// life of the enclosing @Transactional call. Unlike currentWindowValue, this walks an
-				// athlete's *entire* history - thousands of activities and millions of Record rows
-				// for a long-established account - so without this the identity map grows unbounded
-				// and OOMs the JVM well before the replay finishes (found live: crashed the backend
-				// container on every attempt against a real account with 700+ activities per sport).
+				// Clear managed entities throughout the transaction to prevent persistence-context
+				// growth on long histories. ReplaySample projections are unmanaged and remain
+				// reachable through the records map until this chunk finishes.
 				entityManager.clear();
 			}
 		}
