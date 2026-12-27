@@ -142,8 +142,8 @@ def _implied_value_detail(
     rejected candidate (threshold_suggestions.py). Only upcoming_drop uses the value-only
     wrapper _implied_value.
 
-    Replay scans pass complete streams from _replay_values. Windowed scans use the
-    timestamp-bounded loader. Only None triggers a single-activity query (upcoming_drop).
+    Replay and windowed scans pass complete streams from _batched_records_for.
+    Only records=None triggers a single-activity query, as in upcoming_drop.
     """
     if records is None:
         records = list(activity.records.order_by("t").values_list("t", "power", "distance_km"))
