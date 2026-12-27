@@ -31,15 +31,15 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	// compares against. Tiebroken by id - see the comment above.
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(String athleteId, ThresholdField field);
 
-	// As above, but excluding correction-only rows (issue #493 - a backdated manual edit that
+	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromAsc(
+			String athleteId, ThresholdField field, ThresholdHistoryKind kind);
+
+	// The current entry excluding correction-only rows (issue #493 - a backdated manual edit that
 	// never actually took over, because a later row already existed or it was already outside
 	// the window the moment it was saved). This is THE "what's current" lookup - every one of
 	// recordManualValue's own dedup check, isStale, summaryFor, and
 	// ThresholdHistoryCalculator.manualAnchorCandidate (#484's fix) must use this, not the
 	// unfiltered method above, so a correction-only row is never mistaken for the live value.
-	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromAsc(
-			String athleteId, ThresholdField field, ThresholdHistoryKind kind);
-
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(
 			String athleteId, ThresholdField field);
 
