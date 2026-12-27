@@ -961,6 +961,29 @@ class ActivityToolsTests(TestCase):
         self.assertEqual(result["avg_air_temp"], 24.5)
         self.assertEqual(result["avg_humidity"], 58)
 
+    def test_get_activity_stream_summary_caps_only_running_power(self) -> None:
+        athlete = User.objects.create_user(
+            email="mcp-stream-cap@example.cc", password="x", name="Athlete", max_running_power_watts=600
+        )
+        tools = ActivityMCPTools(request=_mcp_request(athlete, "activities:read"))
+        for sport in ("run", "bike"):
+            activity = Activity.objects.create(
+                athlete=athlete, sport=sport, name=sport, start_date=timezone.now(), moving_time=46
+            )
+            for t, power in enumerate((300, 601, 600, 2000)):
+                Record.objects.create(
+                    activity=activity, t=t * 15, ts=activity.start_date + timedelta(seconds=t * 15), power=power
+                )
+
+            result = tools.get_activity_stream_summary(activity_id=activity.id, fields="time,power")
+            self.assertEqual(result["series"]["time"], [0, 15, 30, 45])
+            if sport == "run":
+                self.assertEqual(result["series"]["power"], [300, None, 600, None])
+                self.assertEqual(result["stats"]["power"], {"min": 300, "max": 600, "avg": 450})
+            else:
+                self.assertEqual(result["series"]["power"], [300, 601, 600, 2000])
+                self.assertEqual(result["stats"]["power"]["max"], 2000)
+
     def test_get_activity_stream_summary_decimates_relative_to_the_first_sample(self) -> None:
         # Regression test: decimation moved from Python-slicing a fully-materialized record list
         # to a DB-side MOD filter, to stop a long activity's full 1Hz record set from being

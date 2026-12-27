@@ -47,6 +47,7 @@ class UserSerializer(serializers.ModelSerializer):
             "decoupling_hot_air_temp",
             "decoupling_hot_skin_temp",
             "ftp_calculation_method",
+            "max_running_power_watts",
             "running_power_source",
             "bike_power_source",
             "hr_source",

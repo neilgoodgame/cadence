@@ -9,6 +9,7 @@ changing either.
 
 from collections.abc import Iterable
 
+from activities.running_power import sanitize_power
 from athletes import threshold_suggestions
 from athletes.threshold_history import FIELD_SPORT, recompute_for_activity
 from uploads.processing import (
@@ -60,7 +61,7 @@ def recompute_duration_curve_and_best_efforts(target_id: str) -> None:
     records = list(activity.records.order_by("t"))
     if not records:
         return
-    power_series = [r.power for r in records]
+    power_series = sanitize_power((r.power for r in records), activity.sport, athlete.max_running_power_watts)
     hr_series = [None if r.hr_excluded else r.heartrate for r in records]
     hr_excluded = [r.hr_excluded for r in records]
     t_series = [r.t for r in records]

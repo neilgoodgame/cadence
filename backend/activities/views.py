@@ -13,6 +13,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from activities.running_power import sanitize_sample
 from athletes.threshold_history import invalidate_activity_anchors
 from core.auth_context import get_effective_athlete_id
 from core.cql import compile_ast_to_q, parse, resolve_order_by
@@ -1126,6 +1127,9 @@ class StreamsView(APIView):
         # Stream<> + fetchSize hint, and necessary for .values() alone to actually bound memory
         # here rather than just avoiding model-instance overhead.
         rows = queryset.values(*value_fields).iterator(chunk_size=500)
+        ceiling = (
+            activity.athlete.max_running_power_watts if activity.sport == "run" and "power" in scalar_channels else None
+        )
 
         def generate():
             # Still assembled one field at a time before any of it is written out - a parallel-
@@ -1142,6 +1146,8 @@ class StreamsView(APIView):
                 c: [] for c in channels if c in scalar_channels or (c == "latlng" and wants_latlng)
             }
             for row in rows:
+                if ceiling is not None:
+                    row["power"] = sanitize_sample(row["power"], ceiling)
                 for channel in scalar_channels:
                     buffers[channel].append(row[SCALAR_STREAM_FIELDS[channel]])
                 if wants_latlng and row["lat"] is not None and row["lng"] is not None:

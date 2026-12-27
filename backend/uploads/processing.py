@@ -12,6 +12,7 @@ from activities.intensity_histogram import rebuild_histogram, rolling_mean_power
 from activities.match_preferences import apply_match_rename, apply_match_side_effects
 from activities.models import Activity, ActivityDurability, ActivityTag, BestEffort, DurationCurve, Lap, Record, Tag
 from activities.overlap_detection import detect_and_resolve_overlap
+from activities.running_power import sanitize_power, sanitize_sample
 from athletes.models import ThresholdHistory
 from athletes.threshold_history import (
     FIELD_SPORT,
@@ -733,7 +734,7 @@ def compute_decoupling_and_durability_for_activity(activity: Activity, athlete: 
             "t", "power", "heartrate", "hr_excluded", "air_temp", "core_temp", "skin_temp"
         )
     )
-    power_series = [r["power"] for r in records]
+    power_series = sanitize_power((r["power"] for r in records), activity.sport, athlete.max_running_power_watts)
     if activity.sport == "run" and not activity.matches_running_power_preference(athlete):
         power_series = [None] * len(power_series)
     hr_series = [None if r["hr_excluded"] else r["heartrate"] for r in records]
@@ -867,6 +868,8 @@ def rate_activity(
         # intensity sees the same gated series rather than being derived from a power source
         # the athlete currently excludes.
         power_series = [None] * len(power_series)
+    elif activity.sport == "run":
+        power_series = sanitize_power(power_series, activity.sport, athlete.max_running_power_watts)
     norm_power = compute_normalized_power(power_series) if any(p is not None for p in power_series) else None
 
     threshold = None
@@ -1155,7 +1158,7 @@ def backfill_extended_stats(activity: Activity, athlete: User, avg_left_balance_
         )
     )
 
-    power_series = [r["power"] for r in records]
+    power_series = sanitize_power((r["power"] for r in records), activity.sport, athlete.max_running_power_watts)
     if activity.sport == "run" and not activity.matches_running_power_preference(athlete):
         # This run's stored power came from the source the athlete currently excludes -
         # max_power/calories below must not be derived from it, same reasoning as
@@ -1718,7 +1721,9 @@ def _ingest_activity(
                 activity=activity,
                 t=s["t"],
                 ts=activity.start_date + timedelta(seconds=s["t"]),
-                power=s.get("power"),
+                power=sanitize_sample(s.get("power"), athlete.max_running_power_watts)
+                if sport == "run"
+                else s.get("power"),
                 heartrate=s.get("heartrate"),
                 cadence=s.get("cadence"),
                 altitude=s.get("altitude"),

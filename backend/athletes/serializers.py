@@ -79,6 +79,9 @@ class AthleteUpdateSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(f'"{key}" must be an integer between 1 and {MAX_BLOCK_PLAN_WEEKS}.')
         return {**self.instance.race_block_week_defaults, **value}
 
+    def validate_max_running_power_watts(self, value: int) -> int:
+        return max(400, min(2000, value))
+
     def update(self, instance: User, validated_data: dict[str, Any]) -> User:
         settings = validated_data.pop("course_section_settings", None)
         if settings is not None:
@@ -104,6 +107,7 @@ class AthleteUpdateSerializer(serializers.ModelSerializer):
             "best_effort_top_n_running_pace",
             "best_effort_top_n_power",
             "ftp_calculation_method",
+            "max_running_power_watts",
             "running_power_source",
             "bike_power_source",
             "hr_source",
