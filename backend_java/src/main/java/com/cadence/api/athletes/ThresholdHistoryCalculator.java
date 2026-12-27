@@ -11,7 +11,6 @@ import com.cadence.api.races.Race;
 import com.cadence.api.races.RaceRepository;
 import com.cadence.api.users.User;
 import jakarta.persistence.EntityManager;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -143,8 +142,7 @@ public class ThresholdHistoryCalculator {
 	record ImpliedValueDetail(String window, double rawValue, double value) {
 	}
 
-	/** Single-activity lookup for upcomingDrop. Replay scans use replayRecordsFor to read
-	 * complete streams in chunks. Windowed scans use batchedRecordsFor. */
+	/** Single-activity lookup for upcomingDrop. Window scans and replays batch complete streams. */
 	ImpliedValueDetail impliedValueDetail(Activity activity, User athlete, ThresholdField field) {
 		return impliedValueDetail(
 				activity, athlete, field, recordRepository.findPowerTimeDistanceByActivityIdOrderByT(activity.getId()));
@@ -238,29 +236,9 @@ public class ThresholdHistoryCalculator {
 		return chunks;
 	}
 
-	/** One query for every activity in `chunk`'s records, instead of one per activity (issue
-	 * #500) - see {@link com.cadence.api.activities.RecordRepository#findPowerTimeDistanceByActivityIdInAndTsBetween}
-	 * for why a per-activity query doesn't scale here. `chunk` should be one of {@link #chunked}'s
-	 * pieces, not a whole request's activities at once - the ts bound below is derived from the
-	 * chunk's own (startDate-ordered) activities, both to keep partition pruning tight and to
-	 * bound how many activities' streams are held in memory at once (see {@link
-	 * #RECORD_BATCH_SIZE}'s own Javadoc). */
-	Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecordsFor(List<Activity> chunk) {
-		if (chunk.isEmpty()) {
-			return Map.of();
-		}
-		List<String> activityIds = chunk.stream().map(Activity::getId).toList();
-		// chunk is startDate-ordered (findForThresholdWindow's own "order by a.startDate"), so the
-		// first/last give the span cheaply - minusDays(1)/plusDays(2) comfortably covers any single
-		// activity's own duration on either edge.
-		Instant chunkStart = chunk.get(0).getStartDate().minus(Duration.ofDays(1));
-		Instant chunkEnd = chunk.get(chunk.size() - 1).getStartDate().plus(Duration.ofDays(2));
-		return recordRepository.findPowerTimeDistanceByActivityIdInAndTsBetween(activityIds, chunkStart, chunkEnd).stream()
-				.collect(Collectors.groupingBy(RecordRepository.PowerTimeDistanceRow::getActivityId));
-	}
-
-	/** Match full replay even when a pause or clock jump puts samples outside the usual time bounds. */
-	Map<String, List<RecordRepository.ReplaySample>> replayRecordsFor(List<Activity> chunk) {
+	/** Select the window by activity date only. Even a sample days later can decide an effort
+	 * after a pause or clock jump (#741). Batch the partition scan once per chunk (#500). */
+	Map<String, List<RecordRepository.ReplaySample>> batchedRecordsFor(List<Activity> chunk) {
 		List<String> ids = chunk.stream().map(Activity::getId).toList();
 		return recordRepository.findPowerTimeDistanceByActivityIdIn(ids).stream()
 				.collect(Collectors.groupingBy(RecordRepository.ReplaySample::activityId));
@@ -432,7 +410,7 @@ public class ThresholdHistoryCalculator {
 		// Issue #631: corroborators come from this scan's own window only - see the Javadoc.
 		SanityCorroboration corroboration = newCorroboration(athlete);
 		for (List<Activity> chunk : chunked(activities)) {
-			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = batchedRecordsFor(chunk);
+			Map<String, List<RecordRepository.ReplaySample>> batchedRecords = batchedRecordsFor(chunk);
 			for (Activity activity : chunk) {
 				ImpliedValueDetail detail = impliedValueDetail(
 						activity, athlete, field, batchedRecords.getOrDefault(activity.getId(), List.of()));
@@ -537,7 +515,7 @@ public class ThresholdHistoryCalculator {
 			} else {
 				// Rejected efforts also count as evidence for the first post-anchor activity.
 				for (List<Activity> chunk : chunked(activities.subList(0, index + 1))) {
-					var records = replayRecordsFor(chunk);
+					var records = batchedRecordsFor(chunk);
 					for (Activity prior : chunk) {
 						var detail = impliedValueDetail(prior, athlete, field, records.getOrDefault(prior.getId(), List.of()));
 						if (detail != null) {
@@ -591,7 +569,7 @@ public class ThresholdHistoryCalculator {
 		var chunks = chunked(activities.subList(0, split));
 		chunks.addAll(chunked(activities.subList(split, activities.size())));
 		for (List<Activity> chunk : chunks) {
-			var records = replayRecordsFor(chunk);
+			var records = batchedRecordsFor(chunk);
 			for (Activity activity : chunk) {
 				LocalDate activityDate = dateOf(activity);
 
@@ -712,7 +690,7 @@ public class ThresholdHistoryCalculator {
 		SanityCorroboration corroboration = newCorroboration(athlete);
 		boolean lowerIsBetter = LOWER_IS_BETTER.contains(field);
 		for (List<Activity> chunk : chunked(activities)) {
-			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = batchedRecordsFor(chunk);
+			Map<String, List<RecordRepository.ReplaySample>> batchedRecords = batchedRecordsFor(chunk);
 			for (Activity activity : chunk) {
 				ImpliedValueDetail detail;
 				try {
@@ -787,7 +765,7 @@ public class ThresholdHistoryCalculator {
 		List<CandidateStatusEntry> statuses = new ArrayList<>();
 		SanityCorroboration corroboration = newCorroboration(athlete);
 		for (List<Activity> chunk : chunked(activities)) {
-			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batchedRecords = batchedRecordsFor(chunk);
+			Map<String, List<RecordRepository.ReplaySample>> batchedRecords = batchedRecordsFor(chunk);
 			for (Activity activity : chunk) {
 				LocalDate activityDate = dateOf(activity);
 				ImpliedValueDetail detail;

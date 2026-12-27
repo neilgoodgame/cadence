@@ -50,6 +50,8 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 	@Autowired
 	private ThresholdHistoryCalculator calculator;
 	@Autowired
+	private ThresholdDecayRecomputeService decayRecomputeService;
+	@Autowired
 	private TssRecomputeService tssRecomputeService;
 
 	private User newAthlete(String email) {
@@ -900,6 +902,36 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 			assertThat(entry.value()).isEqualTo((double) expected);
 		});
 		assertThat(calculator.replayFrom(owner, ThresholdField.FTP, start)).isEqualTo(tail);
+	}
+
+	@Test
+	void windowCountsFinalSampleAfterClockJump() {
+		User owner = uploadAthlete("clock");
+		LocalDate day = LocalDate.now(ZoneOffset.UTC);
+		Instant start = day.atStartOfDay(ZoneOffset.UTC).toInstant();
+		Activity ride = newPowerActivity(owner, start, 200, 1199);
+		Record last = new Record();
+		last.setId(new RecordId(ride.getId(), start.plusSeconds(49 * 3600)));
+		last.setActivity(ride);
+		last.setT(1199);
+		last.setPower(200);
+		recordRepository.save(last);
+
+		var candidate = calculator.currentWindowValue(owner, ThresholdField.FTP, day);
+		assertThat(candidate).isNotNull();
+		assertThat(candidate.impliedValue()).isEqualTo(190);
+		assertThat(calculator.candidateStatuses(owner, ThresholdField.FTP, day, day))
+				.extracting(ThresholdHistoryCalculator.CandidateStatusEntry::impliedValue).containsExactly(190.0);
+		owner.setThresholdDecayEnabled(true);
+		assertThat(decayRecomputeService.simulateSuffixSteps(owner, ThresholdField.FTP, day, day))
+				.singleElement().satisfies(step -> {
+					assertThat(step.activityId()).isEqualTo(ride.getId());
+					assertThat(step.value()).isEqualTo(190);
+				});
+		owner.setThresholdDecayEnabled(false);
+		owner.setFtp(74);
+		assertThat(calculator.rejectedCandidates(owner, ThresholdField.FTP, day))
+				.extracting(ThresholdHistoryCalculator.RejectedCandidate::activityId).containsExactly(ride.getId());
 	}
 
 	@Test
