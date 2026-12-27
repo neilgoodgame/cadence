@@ -14,6 +14,7 @@ import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ThresholdHistory;
 import com.cadence.api.athletes.ThresholdHistoryKind;
 import com.cadence.api.athletes.ThresholdHistoryRepository;
+import com.cadence.api.athletes.ThresholdHistoryService;
 import com.cadence.api.athletes.ZoneSet;
 import com.cadence.api.athletes.ZoneSetRepository;
 import com.cadence.api.common.domain.Sport;
@@ -130,6 +131,7 @@ public class ImportReader {
 	private final JsonMapper jsonMapper;
 	private final UserRepository userRepository;
 	private final ThresholdHistoryRepository thresholdHistoryRepository;
+	private final ThresholdHistoryService thresholdHistoryService;
 	private final ZoneSetRepository zoneSetRepository;
 	private final com.cadence.api.athletes.ThresholdSuggestionService thresholdSuggestionService;
 	private final TransactionTemplate transactionTemplate;
@@ -143,7 +145,7 @@ public class ImportReader {
 			LapRepository lapRepository, com.cadence.api.activities.ActivityDurabilityRepository activityDurabilityRepository,
 			JdbcBatchItemWriter<RecordRow> recordItemWriter, JsonMapper jsonMapper,
 			UserRepository userRepository, ThresholdHistoryRepository thresholdHistoryRepository,
-			ZoneSetRepository zoneSetRepository,
+			ThresholdHistoryService thresholdHistoryService, ZoneSetRepository zoneSetRepository,
 			com.cadence.api.athletes.ThresholdSuggestionService thresholdSuggestionService,
 			PlatformTransactionManager transactionManager,
 			com.cadence.api.athletes.ExcludedThresholdCandidateRepository excludedThresholdCandidateRepository,
@@ -166,6 +168,7 @@ public class ImportReader {
 		this.jsonMapper = jsonMapper;
 		this.userRepository = userRepository;
 		this.thresholdHistoryRepository = thresholdHistoryRepository;
+		this.thresholdHistoryService = thresholdHistoryService;
 		this.zoneSetRepository = zoneSetRepository;
 		this.thresholdSuggestionService = thresholdSuggestionService;
 		this.transactionTemplate = new TransactionTemplate(transactionManager);
@@ -519,6 +522,8 @@ public class ImportReader {
 
 				String newId = transactionTemplate.execute(status -> {
 					Activity activity = buildActivity(entry.activity(), athlete, workoutsByOldId, bikesByOldId, shoesByOldId);
+					// Each activity commits independently, including its effect on existing replay anchors.
+					thresholdHistoryService.invalidateActivityAnchors(activity);
 					activity = activityRepository.save(activity);
 					// recordItemWriter below is raw JDBC on this same connection/transaction - Hibernate
 					// defers the actual INSERT for the row above until flush, so without this the record
@@ -762,6 +767,7 @@ public class ImportReader {
 					child.setParentActivity(target);
 				}
 				else {
+					thresholdHistoryService.invalidateActivityAnchors(child);
 					child.setPrimaryActivity(target);
 				}
 				activityRepository.save(child);
@@ -938,6 +944,9 @@ public class ImportReader {
 					// measured (can't have been "decayed" - that kind doesn't exist yet either).
 					row.setKind(entry.kind() != null ? entry.kind()
 							: rawSourceActivityId == null ? ThresholdHistoryKind.MANUAL : ThresholdHistoryKind.MEASURED);
+					if (row.getKind() == ThresholdHistoryKind.MANUAL) {
+						thresholdHistoryService.invalidateReplayAnchors(athlete.getId(), row.getField(), row.getEffectiveFrom());
+					}
 					thresholdHistoryRepository.save(row);
 				});
 				counts.thresholdHistory++;
@@ -974,10 +983,15 @@ public class ImportReader {
 				counts.skipped++;
 				continue;
 			}
-			String wireField = field.wireValue();
+			ThresholdField excludedField = field;
 			try {
-				transactionTemplate.executeWithoutResult(status -> excludedThresholdCandidateRepository
-						.insertIfAbsent(athlete.getId(), wireField, newActivityId, null));
+				transactionTemplate.executeWithoutResult(status -> {
+					// Even a deduplicated import can exclude an existing activity.
+					Activity activity = activityRepository.getReferenceById(newActivityId);
+					thresholdHistoryService.invalidateReplayAnchors(athlete.getId(), excludedField,
+							activity.getStartDate().atZone(ZoneOffset.UTC).toLocalDate());
+					excludedThresholdCandidateRepository.insertIfAbsent(athlete.getId(), excludedField.wireValue(), newActivityId, null);
+				});
 			}
 			catch (Exception e) {
 				counts.skipped++;

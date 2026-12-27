@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Any
 
+from django.db import transaction
 from django.db.models import Count, Exists, F, FloatField, Min, OuterRef, Q, Value
 from django.db.models.functions import Coalesce, Mod
 from django.http import HttpResponse, StreamingHttpResponse
@@ -12,6 +13,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from athletes.threshold_history import invalidate_activity_anchors
 from core.auth_context import get_effective_athlete_id
 from core.cql import compile_ast_to_q, parse, resolve_order_by
 from core.exceptions import ConflictError, UnprocessableEntityError
@@ -603,11 +605,13 @@ class ActivityDetailView(APIView):
             apply_match_side_effects(activity, newly_matched_workout, activity.athlete)
         return Response(ActivitySerializer(activity).data)
 
+    @transaction.atomic
     def delete(self, request: Request, id: str) -> Response:
         activity = get_object_or_404(Activity, pk=id)
         sub, _ = get_effective_athlete_id(request)
         if not user_may_write(sub, activity.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
+        invalidate_activity_anchors(activity)
         # PR #707 review (finding 1): while marked as a duplicate the activity contributes
         # nothing to gear totals (marking retracted it), so deleting it must not subtract
         # again - that was a double-retract, visible as negative rides/hours since #689.

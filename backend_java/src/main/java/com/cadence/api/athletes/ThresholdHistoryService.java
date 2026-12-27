@@ -148,6 +148,18 @@ public class ThresholdHistoryService {
 		}
 	}
 
+	/** Called inside the transaction that changes the replay inputs, including each imported activity. */
+	public void invalidateActivityAnchors(Activity activity) {
+		for (ThresholdField field : ThresholdField.forSport(activity.getSport())) {
+			invalidateReplayAnchors(activity.getAthlete().getId(), field, dateOf(activity));
+		}
+	}
+
+	public void invalidateReplayAnchors(String athleteId, ThresholdField field, LocalDate since) {
+		rebuildLock.acquire(athleteId);
+		thresholdHistoryRepository.invalidateReplayAnchors(athleteId, field, since);
+	}
+
 	private static boolean fieldAppliesTo(ThresholdField field, Activity activity) {
 		return switch (field) {
 			case FTP -> activity.getSport() == com.cadence.api.common.domain.Sport.BIKE;

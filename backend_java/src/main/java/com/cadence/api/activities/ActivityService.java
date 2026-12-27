@@ -382,6 +382,7 @@ public class ActivityService {
 	@Transactional
 	public void deleteActivity(String id) {
 		Activity activity = activityRepository.findById(id).orElseThrow(() -> new NotFoundException("No such activity."));
+		thresholdHistoryService.invalidateActivityAnchors(activity);
 		// PR #707 review (finding 1): while marked as a duplicate the activity contributes
 		// nothing to gear totals (marking retracted it), so deleting it must not subtract
 		// again - that was a double-retract, visible as negative rides/hours since #689.

@@ -3675,6 +3675,34 @@ class SanityCorroborationReplayTests(TestCase):
         self.assertEqual([(e.activity_id, e.value) for e in tail], [(probe.id, expected)])
         self.assertEqual(replay_from(self.athlete, "ftp", start), tail)
 
+    def test_delete_invalidates_later_winner(self):
+        self._set(threshold_window_days=14)
+        self._upload(1, 189)
+        middle = self._upload(3, 242)
+        self._upload(5, 305)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        response = _bearer_client(self.athlete).delete(f"/v1/activities/{middle.id}")
+        self.assertEqual(response.status_code, 204)
+        self._check_upload_tail(211, 200)
+
+    def test_accept_and_undo_invalidate_later_winners(self):
+        self._set(threshold_window_days=14)
+        today = date.today()
+        first = self._ride("bike", today - timedelta(days=4), 189)
+        rejected = self._ride("bike", today - timedelta(days=2), 316)
+        self._ride("bike", today, 211)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        anchors = ThresholdHistory.objects.filter(athlete=self.athlete, field="ftp", is_replay_anchor=True)
+        self.assertEqual(anchors.count(), 2)
+        self.assertIsNotNone(threshold_suggestions.accept(self.athlete, f"ftp:rejected:{rejected.id}"))
+        self.assertEqual(anchors.get().source_activity_id, first.id)
+
+        later = self._ride("bike", today + timedelta(days=1), 326)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        self.assertTrue(anchors.filter(source_activity=later).exists())
+        threshold_suggestions.undo_accept(self.athlete, "ftp", rejected.id)
+        self.assertEqual(anchors.get().source_activity_id, first.id)
+
     def test_upload_order_does_not_determine_replay_reference(self):
         self._set(threshold_window_days=14)
         self._upload(5, 316)  # 300 W wins on upload but fails against the earlier 180 W ride.

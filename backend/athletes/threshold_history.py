@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from itertools import chain
 
 from django.db import transaction
@@ -749,10 +749,22 @@ def _recompute_and_record(athlete: User, field: str, as_of: date | None = None) 
     return True
 
 
-def _invalidate_replay_anchors(athlete: User, field: str, since: date) -> None:
+def invalidate_activity_anchors(activity: Activity) -> None:
+    """Call in the same transaction as a change to the activities available to replay."""
+    for field, sport in FIELD_SPORT.items():
+        if activity.sport == sport:
+            invalidate_replay_anchors(activity.athlete_id, field, activity.start_date.astimezone(UTC).date())
+
+
+def invalidate_replay_anchors(athlete_id: str, field: str, since: date) -> None:
+    rebuild_lock.acquire(athlete_id)
+    _invalidate_replay_anchors(athlete_id, field, since)
+
+
+def _invalidate_replay_anchors(athlete_id: str, field: str, since: date) -> None:
     # Even an upload that writes no ledger row can change the chronological winners.
     ThresholdHistory.objects.filter(
-        athlete=athlete, field=field, is_replay_anchor=True, current_from__gte=since
+        athlete_id=athlete_id, field=field, is_replay_anchor=True, current_from__gte=since
     ).update(is_replay_anchor=False)
 
 
@@ -781,7 +793,7 @@ def recompute_for_activity(activity: Activity) -> None:
 
                 resimulate_suffix(athlete, field, activity.start_date.date())
             else:
-                _invalidate_replay_anchors(athlete, field, activity.start_date.date())
+                _invalidate_replay_anchors(athlete.id, field, activity.start_date.date())
                 _recompute_and_record(athlete, field, as_of=activity.start_date.date())
 
 
@@ -989,7 +1001,7 @@ def record_manual_value(
         if not preview:
             rebuild_lock.acquire(athlete.id)
         if not preview and not decay_on:
-            _invalidate_replay_anchors(athlete, field, given_date)
+            _invalidate_replay_anchors(athlete.id, field, given_date)
         # The preview's "before" side, read before the row exists - see step_qualification_diff.
         baseline_steps = simulate_suffix_steps(athlete, field, given_date, today) if decay_on and preview else []
 

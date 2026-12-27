@@ -190,6 +190,10 @@ public class ThresholdHistory {
 		this.kind = kind;
 	}
 
+	public boolean isReplayAnchor() {
+		return replayAnchor;
+	}
+
 	public void setReplayAnchor(boolean replayAnchor) {
 		this.replayAnchor = replayAnchor;
 	}

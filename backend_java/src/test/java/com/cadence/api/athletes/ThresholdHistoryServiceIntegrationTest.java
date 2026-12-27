@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
+import com.cadence.api.activities.ActivityService;
 import com.cadence.api.activities.Record;
 import com.cadence.api.activities.RecordId;
 import com.cadence.api.activities.RecordRepository;
@@ -28,6 +29,10 @@ import org.springframework.beans.factory.annotation.Autowired;
  * other ledger entry from that point on. */
 class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 
+	@Autowired
+	private ActivityService activityService;
+	@Autowired
+	private ThresholdSuggestionService suggestions;
 	@Autowired
 	private ThresholdHistoryService thresholdHistoryService;
 	@Autowired
@@ -895,6 +900,40 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 			assertThat(entry.value()).isEqualTo((double) expected);
 		});
 		assertThat(calculator.replayFrom(owner, ThresholdField.FTP, start)).isEqualTo(tail);
+	}
+
+	@Test
+	void deleteInvalidatesLaterWinner() {
+		User owner = uploadAthlete("delete");
+		uploadRide(owner, 1, 189);
+		Activity middle = uploadRide(owner, 3, 242);
+		uploadRide(owner, 5, 305);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		activityService.deleteActivity(middle.getId());
+		checkUploadTail(owner, 211, 200);
+	}
+
+	@Test
+	void acceptAndUndoInvalidateLaterWinners() {
+		User owner = uploadAthlete("accept");
+		Activity first = uploadRide(owner, 1, 189);
+		Activity rejected = uploadRide(owner, 3, 316);
+		Activity best = uploadRide(owner, 5, 211);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		assertThat(lastAnchor(owner)).isEqualTo(best.getId());
+		assertThat(suggestions.accept(owner, "ftp:rejected:" + rejected.getId())).isNotNull();
+		assertThat(lastAnchor(owner)).isEqualTo(first.getId());
+
+		Activity later = uploadRide(owner, 6, 326);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		assertThat(lastAnchor(owner)).isEqualTo(later.getId());
+		suggestions.undoAccept(owner, ThresholdField.FTP, rejected.getId());
+		assertThat(lastAnchor(owner)).isEqualTo(first.getId());
+	}
+
+	private String lastAnchor(User owner) {
+		return thresholdHistoryRepository.findReplayAnchor(owner.getId(), ThresholdField.FTP,
+				ThresholdHistoryKind.MEASURED, LocalDate.now(ZoneOffset.UTC)).orElseThrow().getSourceActivity().getId();
 	}
 
 	@Test
