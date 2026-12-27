@@ -233,6 +233,16 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	List<Activity> findForThresholdReplayFrom(@Param("athleteId") String athleteId,
 			@Param("sport") com.cadence.api.common.domain.Sport sport, @Param("start") Instant start);
 
+	// Avoid managing legs in Hibernate when the database will cascade the parent deletion.
+	interface LegStart {
+		com.cadence.api.common.domain.Sport getSport();
+		Instant getStartDate();
+	}
+
+	@Query("select a.sport as sport, min(a.startDate) as startDate from Activity a "
+			+ "where a.parentActivity.id = :parentId group by a.sport")
+	List<LegStart> findEarliestLegStarts(@Param("parentId") String parentId);
+
 	@Query("select a.id from Activity a where a.parentActivity.id = :parentId order by a.startDate")
 	List<String> findChildIds(@Param("parentId") String parentId);
 

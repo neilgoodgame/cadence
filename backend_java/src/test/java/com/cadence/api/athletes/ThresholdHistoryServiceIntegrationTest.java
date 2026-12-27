@@ -903,6 +903,26 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void deleteMultisportParentInvalidatesLaterWinner() {
+		User owner = uploadAthlete("delete-parent");
+		uploadRide(owner, 1, 189);
+		Activity leg = uploadRide(owner, 3, 242);
+		Activity parent = new Activity();
+		parent.setAthlete(owner);
+		parent.setSport(Sport.MULTISPORT);
+		parent.setName("Triathlon");
+		parent.setStartDate(leg.getStartDate());
+		parent.setMovingTime(3600);
+		leg.setParentActivity(activityRepository.save(parent));
+		activityRepository.save(leg);
+		uploadRide(owner, 5, 305);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		activityService.deleteActivity(parent.getId());
+		assertThat(activityRepository.existsById(leg.getId())).isFalse();
+		checkUploadTail(owner, 211, 200);
+	}
+
+	@Test
 	void deleteInvalidatesLaterWinner() {
 		User owner = uploadAthlete("delete");
 		uploadRide(owner, 1, 189);

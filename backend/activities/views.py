@@ -612,6 +612,9 @@ class ActivityDetailView(APIView):
         if not user_may_write(sub, activity.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
         invalidate_activity_anchors(activity)
+        if activity.sport == "multisport":
+            for leg in activity.child_activities.all():
+                invalidate_activity_anchors(leg)
         # PR #707 review (finding 1): while marked as a duplicate the activity contributes
         # nothing to gear totals (marking retracted it), so deleting it must not subtract
         # again - that was a double-retract, visible as negative rides/hours since #689.

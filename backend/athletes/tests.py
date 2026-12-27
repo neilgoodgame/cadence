@@ -3675,6 +3675,22 @@ class SanityCorroborationReplayTests(TestCase):
         self.assertEqual([(e.activity_id, e.value) for e in tail], [(probe.id, expected)])
         self.assertEqual(replay_from(self.athlete, "ftp", start), tail)
 
+    def test_delete_multisport_parent_invalidates_later_winner(self):
+        self._set(threshold_window_days=14)
+        self._upload(1, 189)
+        leg = self._upload(3, 242)
+        parent = Activity.objects.create(
+            athlete=self.athlete, sport="multisport", name="Triathlon", start_date=leg.start_date, moving_time=3600
+        )
+        leg.parent_activity = parent
+        leg.save(update_fields=["parent_activity"])
+        self._upload(5, 305)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        response = _bearer_client(self.athlete).delete(f"/v1/activities/{parent.id}")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Activity.objects.filter(pk=leg.id).exists())
+        self._check_upload_tail(211, 200)
+
     def test_delete_invalidates_later_winner(self):
         self._set(threshold_window_days=14)
         self._upload(1, 189)
