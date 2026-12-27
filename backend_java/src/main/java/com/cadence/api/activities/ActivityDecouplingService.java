@@ -2,6 +2,7 @@ package com.cadence.api.activities;
 
 import com.cadence.api.activities.calc.DecouplingQualificationCalculator;
 import com.cadence.api.activities.calc.DurabilityCalculator;
+import com.cadence.api.activities.calc.RunningPowerSanitizer;
 import com.cadence.api.athletes.ZoneService;
 import com.cadence.api.athletes.ZoneType;
 import com.cadence.api.common.domain.Sport;
@@ -54,8 +55,10 @@ public class ActivityDecouplingService {
 	public void computeAndPersist(Activity activity, User athlete) {
 		List<Record> records = recordRepository.findByActivityIdOrderByT(activity.getId());
 		List<Integer> powerSeries = records.stream().map(Record::getPower).toList();
-		if (activity.getSport() == Sport.RUN && !activity.matchesRunningPowerPreference(athlete)) {
-			powerSeries = java.util.Collections.nCopies(powerSeries.size(), null);
+		if (activity.getSport() == Sport.RUN) {
+			powerSeries = activity.matchesRunningPowerPreference(athlete)
+					? RunningPowerSanitizer.sanitize(powerSeries, activity.getSport(), athlete.getMaxRunningPowerWatts())
+					: java.util.Collections.nCopies(powerSeries.size(), null);
 		}
 		List<Integer> hrSeries = records.stream().map(Record::getHeartrateForStats).toList();
 		List<Integer> tSeries = records.stream().map(Record::getT).toList();
