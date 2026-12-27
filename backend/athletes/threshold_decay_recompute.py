@@ -193,7 +193,8 @@ def _simulate_suffix(
     seed_anchor_value, seed_anchor_date, seed_anchor_kind = _seed_anchor(athlete, field, from_date)
 
     start = seed_anchor_date + timedelta(days=1) if settings.enabled and seed_anchor_date is not None else from_date
-    window_start = min(start, from_date - timedelta(days=settings.window_days))
+    # A correction can make even a below-anchor successor depend on earlier corroboration.
+    window_start = start - timedelta(days=settings.window_days)
     candidates = _gather_candidates(athlete, field, window_start, end)
     # Existing manual rows normally go in as already_recorded, so `simulate` resets the anchor
     # without emitting a Step for a row the ledger already has (resimulate_suffix keeps them).
@@ -333,7 +334,7 @@ def resimulate_suffix(
 
         would_requalify = step_qualification_diff(field, baseline_steps, steps) if collect_qualification_diff else []
 
-        ThresholdHistory.objects.filter(
+        deleted, _ = ThresholdHistory.objects.filter(
             athlete=athlete, field=field, current_from__gte=from_date, kind__in=["measured", "decayed"]
         ).delete()
 
@@ -361,15 +362,16 @@ def resimulate_suffix(
             )
         ThresholdHistory.objects.bulk_create(rows)
 
-        changed = bool(steps)
+        # Removing the last qualifying run may leave no replacement steps. The cached
+        # power must then follow the surviving ledger before pace reads its fallback.
+        changed = bool(steps) or (deleted > 0 and field in ("critical_run_power", "threshold_pace"))
         rerated_count, would_rerate = 0, []
         if changed:
             current = _latest_entry(athlete, field)
-            live_value = (
-                current.value_pace
-                if (current and field == "threshold_pace")
-                else (current.value_numeric if current else None)
-            )
+            if field == "threshold_pace":
+                live_value = current.value_pace if current else ""
+            else:
+                live_value = current.value_numeric if current else None
             setattr(athlete, field, live_value)
             athlete.save(update_fields=[field])
 

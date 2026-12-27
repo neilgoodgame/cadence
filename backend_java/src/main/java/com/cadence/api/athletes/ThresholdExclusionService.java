@@ -144,6 +144,7 @@ public class ThresholdExclusionService {
 				// months back could otherwise outlast the MCP proxy's timeout, twice per change).
 				thresholdHistoryService.rebuildHistoryFrom(athlete, field, fromDate, (current, total) -> { });
 				if (!preview) {
+					thresholdHistoryService.refreshDependentPace(athlete, field);
 					tssRecomputeService.recomputeForAthleteFrom(athlete, fromDate.atStartOfDay(ZoneOffset.UTC).toInstant(),
 							sportFor(field));
 				}

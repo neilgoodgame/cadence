@@ -209,9 +209,9 @@ public class ThresholdDecayRecomputeService {
 		SeedAnchor anchor = seedAnchor(athlete, field, fromDate);
 
 		LocalDate start = anchor.date() != null ? anchor.date().plusDays(1) : fromDate;
-		LocalDate windowStart = fromDate.minusDays(settings.windowDays());
-		List<ThresholdDecay.DecayCandidate> candidates =
-				gatherCandidates(athlete, field, start.isBefore(windowStart) ? start : windowStart, end);
+		// A correction can make even a below-anchor successor depend on earlier corroboration.
+		LocalDate windowStart = start.minusDays(settings.windowDays());
+		List<ThresholdDecay.DecayCandidate> candidates = gatherCandidates(athlete, field, windowStart, end);
 		List<ThresholdDecay.ManualEntry> manualEntries =
 				gatherManualEntries(athlete, field, fromDate, end, newManualEntry, !emitExistingManual);
 		List<ThresholdDecay.ManualEntry> corrections = gatherCorrections(athlete, field, end);
@@ -300,7 +300,7 @@ public class ThresholdDecayRecomputeService {
 				? stepQualificationDiff(field, baselineSteps, steps)
 				: List.of();
 
-		thresholdHistoryRepository.deleteByAthleteIdAndFieldAndCurrentFromGreaterThanEqualAndKindIn(
+		int deleted = thresholdHistoryRepository.deleteByAthleteIdAndFieldAndCurrentFromGreaterThanEqualAndKindIn(
 				athlete.getId(), field, fromDate, List.of(ThresholdHistoryKind.MEASURED, ThresholdHistoryKind.DECAYED));
 
 		for (ThresholdDecay.Step step : steps) {
@@ -325,7 +325,9 @@ public class ThresholdDecayRecomputeService {
 			thresholdHistoryRepository.save(row);
 		}
 
-		boolean changed = !steps.isEmpty();
+		// Removing the last qualifying run can leave no replacement steps. Update the
+		// cached power from the surviving ledger before pace reads its fallback.
+		boolean changed = !steps.isEmpty() || (deleted > 0 && field != ThresholdField.FTP);
 		int reratedCount = 0;
 		List<ThresholdHistoryService.RerateDiff> wouldRerate = List.of();
 		if (changed) {
@@ -335,7 +337,7 @@ public class ThresholdDecayRecomputeService {
 			switch (field) {
 				case FTP -> athlete.setFtp(current != null ? current.getValueNumeric() : null);
 				case CRITICAL_RUN_POWER -> athlete.setCriticalRunPower(current != null ? current.getValueNumeric() : null);
-				case THRESHOLD_PACE -> athlete.setThresholdPace(current != null ? current.getValuePace() : null);
+				case THRESHOLD_PACE -> athlete.setThresholdPace(current != null ? current.getValuePace() : "");
 			}
 			userRepository.save(athlete);
 

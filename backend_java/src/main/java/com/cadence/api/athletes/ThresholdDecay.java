@@ -234,13 +234,6 @@ public final class ThresholdDecay {
 	private record WindowEntry(LocalDate date, double effort, String activityId) {
 	}
 
-	/** {@code corrections} must be sorted by date. The sanity-band reference is normally {@code
-	 * v} itself, but a correction-only row overrides it from its own date until the next anchor
-	 * reset (a manual entry or a measured upward reset) - the same "latest of the two" rule
-	 * {@link ThresholdHistoryCalculator}'s replayFullHistory applies for a decay-disabled athlete
-	 * (issue #605, following #494). A correction never touches {@code v}, the anchor, or the
-	 * successor window, so it can let a later ride qualify but can never itself become the
-	 * value. */
 	/** The load series measured against one anchor (its value in native units, and its date). */
 	@FunctionalInterface
 	public interface LoadForAnchor {
@@ -266,6 +259,13 @@ public final class ThresholdDecay {
 				indexByDay(manualEntries), loadForAnchor, start, emitFrom, end, seedVValue, sortedCorrections);
 	}
 
+	/** {@code corrections} must be sorted by date. The sanity-band reference is normally {@code
+	 * v} itself, but a correction-only row overrides it from its own date until the next anchor
+	 * reset (a manual entry or a measured upward reset) - the same "latest of the two" rule
+	 * {@link ThresholdHistoryCalculator}'s replayFullHistory applies for a decay-disabled athlete
+	 * (issue #605, following #494). A correction never touches {@code v}, the anchor, or the
+	 * successor window, so it can let a later ride qualify but can never itself become the
+	 * value. */
 	private static List<Step> simulateEnabled(
 			ThresholdField field, DecaySettings settings, Double seedAnchorValue, LocalDate seedAnchorDate,
 			Map<LocalDate, List<DecayCandidate>> candidatesByDay, Map<LocalDate, ManualEntry> manualByDay,

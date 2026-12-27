@@ -862,6 +862,26 @@ class ManualValueResult:
     would_requalify: list[QualificationDiff] = dataclass_field(default_factory=list)
 
 
+def refresh_dependent_pace(athlete: User, field: str, end: date) -> None:
+    """Power exclusions change pace load even when the power ledger itself stays identical.
+    Earlier pace anchors can use today's profile power as their fallback, so start at the
+    first pace anchor. Power already handles the run TSS re-rate.
+    """
+    if field != "critical_run_power" or not athlete.threshold_decay_enabled:
+        return
+    from .threshold_decay_recompute import resimulate_suffix
+
+    first = (
+        ThresholdHistory.objects.filter(athlete=athlete, field="threshold_pace", is_correction_only=False)
+        .exclude(kind="decayed")
+        .order_by("effective_from")
+        .values_list("effective_from", flat=True)
+        .first()
+    )
+    if first and first <= end:
+        resimulate_suffix(athlete, "threshold_pace", first, end=end, rerate_activities=False)
+
+
 def record_manual_value(
     athlete: User,
     field: str,
@@ -967,6 +987,8 @@ def record_manual_value(
             )
             if preview:
                 transaction.set_rollback(True)
+            else:
+                refresh_dependent_pace(athlete, field, today)
         return ManualValueResult(
             changed=True,
             became_current=True,
@@ -1020,6 +1042,8 @@ def record_manual_value(
                     field, baseline_steps, simulate_suffix_steps(athlete, field, given_date, today)
                 )
             resimulate_suffix(athlete, field, given_date, end=today, rerate_activities=False)
+            if not preview:
+                refresh_dependent_pace(athlete, field, today)
         elif preview:
             # Reading this now rather than before the insert above is fine (and cheaper, since
             # most calls never reach this branch) - inserting the new manual/correction row
@@ -1126,7 +1150,9 @@ def refresh_field(athlete: User, field: str) -> bool:
     if athlete.threshold_decay_enabled:
         from .threshold_decay_recompute import resimulate_suffix
 
-        return resimulate_suffix(athlete, field, date.today()).changed
+        changed = resimulate_suffix(athlete, field, date.today()).changed
+        refresh_dependent_pace(athlete, field, date.today())
+        return changed
     return _recompute_and_record(athlete, field)
 
 
@@ -1183,6 +1209,7 @@ def rebuild_history_stream(athlete: User, field: str) -> Iterator[tuple[int, int
         candidates = [d for d in [first_activity_date and first_activity_date.date(), earliest_manual_date] if d]
         if candidates:
             resimulate_suffix(athlete, field, min(candidates))
+            refresh_dependent_pace(athlete, field, date.today())
         yield 1, 1
         return
 

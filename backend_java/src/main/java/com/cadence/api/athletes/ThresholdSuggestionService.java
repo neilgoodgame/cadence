@@ -263,6 +263,7 @@ public class ThresholdSuggestionService {
 			acceptedRepository.save(accepted);
 		}
 		thresholdHistoryService.recordCandidate(athlete, field, candidate, LocalDate.now());
+		thresholdHistoryService.refreshDependentPace(athlete, field);
 		invalidate(athlete.getId());
 		return thresholdHistoryRepository
 				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(athlete.getId(), field)

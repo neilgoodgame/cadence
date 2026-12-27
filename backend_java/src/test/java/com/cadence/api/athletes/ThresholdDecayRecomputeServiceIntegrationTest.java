@@ -3,6 +3,8 @@ package com.cadence.api.athletes;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.cadence.api.activities.Activity;
+import com.cadence.api.activities.ActivityIntensityHistogram;
+import com.cadence.api.activities.ActivityIntensityHistogramRepository;
 import com.cadence.api.activities.ActivityRepository;
 import com.cadence.api.activities.Record;
 import com.cadence.api.activities.RecordId;
@@ -16,6 +18,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -40,6 +43,86 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 	private RecordRepository recordRepository;
 	@Autowired
 	private ThresholdHistoryRepository thresholdHistoryRepository;
+
+	@Autowired
+	private ThresholdExclusionService exclusions;
+	@Autowired
+	private ActivityIntensityHistogramRepository histograms;
+
+	@Test
+	void resumeAfterCorrectionKeepsPreAnchorCorroboration() {
+		User athlete = newDecayAthlete("resume-correction-732@example.cc");
+		LocalDate day = LocalDate.of(2026, 1, 2);
+		Instant start = day.atStartOfDay(ZoneOffset.UTC).toInstant();
+		newPowerActivity(athlete, start.minusSeconds(86400), 300, 1200);
+		newPowerActivity(athlete, start, 316, 1200);
+		newPowerActivity(athlete, start.plusSeconds(2 * 86400), 300, 1200);
+		ledgerRow(athlete, day.plusDays(1), 100, true);
+		// The 285 W successor needs both preceding rides to pass the corrected sanity check.
+		LocalDate expiry = day.plusDays(11);
+		decayRecomputeService.resimulateSuffix(athlete, ThresholdField.FTP, day.minusDays(1), expiry, null, null, false, false, false);
+		Integer rebuilt = athlete.getFtp();
+		decayRecomputeService.resimulateSuffix(athlete, ThresholdField.FTP, expiry, expiry, null, null, false, false, false);
+		assertThat(athlete.getFtp()).isEqualTo(rebuilt);
+	}
+
+	private Activity runWithLoad(User athlete, LocalDate day, int watts) {
+		Activity run = new Activity();
+		run.setAthlete(athlete);
+		run.setSport(Sport.RUN);
+		run.setName("Run");
+		run.setMovingTime(3600);
+		run.setStartDate(day.atStartOfDay(ZoneOffset.UTC).toInstant());
+		run = activityRepository.save(run);
+		var histogram = new ActivityIntensityHistogram(run.getId());
+		histogram.setPower30s(Map.of(watts, 3600));
+		histograms.save(histogram);
+		return run;
+	}
+
+	@Test
+	void powerChangesRefreshPaceDecay() {
+		User athlete = newDecayAthlete("pace-exclusion-732@example.cc");
+		athlete.setCriticalRunPower(250);
+		athlete = userRepository.save(athlete);
+		LocalDate day = LocalDate.now().minusDays(16);
+		ThresholdHistory pace = new ThresholdHistory();
+		pace.setAthlete(athlete);
+		pace.setField(ThresholdField.THRESHOLD_PACE);
+		pace.setKind(ThresholdHistoryKind.MANUAL);
+		pace.setValuePace("5:00");
+		pace.setEffectiveFrom(day);
+		pace.setCurrentFrom(day);
+		thresholdHistoryRepository.save(pace);
+		runWithLoad(athlete, day, 300);
+		Activity run = runWithLoad(athlete, day.plusDays(9), 200);
+		// Exercise expired days both without and with a successor (#735 changes which uses load).
+		Activity successor = runWithLoad(athlete, day.plusDays(13), 0);
+		for (int t : List.of(0, 3600)) {
+			Record sample = new Record();
+			sample.setActivity(successor);
+			sample.setId(new RecordId(successor.getId(), successor.getStartDate().plusSeconds(t)));
+			sample.setT(t);
+			sample.setDistanceKm(t / 360.0);
+			recordRepository.save(sample);
+		}
+		decayRecomputeService.resimulateSuffix(athlete, ThresholdField.THRESHOLD_PACE, day, LocalDate.now(), null, null, false, false, false);
+		String original = athlete.getThresholdPace();
+		exclusions.exclude(athlete, ThresholdField.CRITICAL_RUN_POWER, run.getId(), athlete, false);
+		athlete = userRepository.findById(athlete.getId()).orElseThrow();
+		String excluded = athlete.getThresholdPace();
+		decayRecomputeService.resimulateSuffix(athlete, ThresholdField.THRESHOLD_PACE, day, LocalDate.now(), null, null, false, false, false);
+		assertThat(excluded).isEqualTo(athlete.getThresholdPace()).isNotEqualTo(original);
+		exclusions.include(athlete, ThresholdField.CRITICAL_RUN_POWER, run.getId(), false);
+		athlete = userRepository.findById(athlete.getId()).orElseThrow();
+		assertThat(athlete.getThresholdPace()).isEqualTo(original);
+		// A later manual power value also changes the fallback for earlier pace anchors.
+		thresholdHistoryService.recordManualValue(athlete, ThresholdField.CRITICAL_RUN_POWER, 300, null);
+		athlete = userRepository.findById(athlete.getId()).orElseThrow();
+		assertThat(athlete.getThresholdPace()).isEqualTo(excluded);
+		decayRecomputeService.resimulateSuffix(athlete, ThresholdField.THRESHOLD_PACE, day, LocalDate.now(), null, null, false, false, false);
+		assertThat(athlete.getThresholdPace()).isEqualTo(excluded);
+	}
 
 	private User newDecayAthlete(String email) {
 		User user = new User();

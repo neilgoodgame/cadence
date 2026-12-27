@@ -160,6 +160,9 @@ def _apply_threshold_patch(
         # like any other ledger entry - see threshold_history.py::record_manual_value. The
         # Preferences form resubmits every field on every save regardless of whether it was
         # edited, so record_manual_value's own no-op-if-unchanged check is load-bearing here.
+        # Compare a resubmitted pace against the original ledger before power can rebuild it.
+        if "critical_run_power" in threshold_values and "threshold_pace" in threshold_values:
+            threshold_values["critical_run_power"] = threshold_values.pop("critical_run_power")
         for field, value in threshold_values.items():
             threshold_results[field] = record_manual_value(
                 athlete,

@@ -19,7 +19,13 @@ from activities.models import Activity
 
 from . import threshold_suggestions
 from .models import THRESHOLD_FIELD_CHOICES, AcceptedThresholdCandidate, ExcludedThresholdCandidate, ThresholdHistory
-from .threshold_history import FIELD_SPORT, _row_value, _seconds_to_mmss, rebuild_history_stream_from
+from .threshold_history import (
+    FIELD_SPORT,
+    _row_value,
+    _seconds_to_mmss,
+    rebuild_history_stream_from,
+    refresh_dependent_pace,
+)
 
 _FIELDS = {value for value, _label in THRESHOLD_FIELD_CHOICES}
 
@@ -95,6 +101,7 @@ def _apply(athlete: User, field: str, activity: Activity, change, preview: bool,
             for _ in rebuild_history_stream_from(athlete, field, from_date):
                 pass
             if not preview:
+                refresh_dependent_pace(athlete, field, date.today())
                 recompute_tss_for_athlete_from(athlete, from_date, sport=FIELD_SPORT[field])
         after = _ledger_from(athlete, field, from_date)
         value_after = _live_value(athlete, field)

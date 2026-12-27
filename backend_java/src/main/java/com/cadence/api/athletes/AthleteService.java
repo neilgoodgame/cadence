@@ -88,21 +88,22 @@ public class AthleteService {
 			}
 			suggestionsAffected = true;
 		}
-		if (request.criticalRunPower() != null) {
-			var result = thresholdHistoryService.recordManualValue(athlete, ThresholdField.CRITICAL_RUN_POWER,
-					request.criticalRunPower(), null, setBy, request.effectiveFrom(), rerateActivities, preview);
-			thresholdResults.put(ThresholdField.CRITICAL_RUN_POWER, result);
-			if (result.becameCurrent()) {
-				changed.add("criticalRunPower");
-			}
-			suggestionsAffected = true;
-		}
+		// Compare a resubmitted pace against the original ledger before power can rebuild it.
 		if (request.thresholdPace() != null) {
 			var result = thresholdHistoryService.recordManualValue(athlete, ThresholdField.THRESHOLD_PACE, null,
 					request.thresholdPace(), setBy, request.effectiveFrom(), rerateActivities, preview);
 			thresholdResults.put(ThresholdField.THRESHOLD_PACE, result);
 			if (result.becameCurrent()) {
 				changed.add("thresholdPace");
+			}
+			suggestionsAffected = true;
+		}
+		if (request.criticalRunPower() != null) {
+			var result = thresholdHistoryService.recordManualValue(athlete, ThresholdField.CRITICAL_RUN_POWER,
+					request.criticalRunPower(), null, setBy, request.effectiveFrom(), rerateActivities, preview);
+			thresholdResults.put(ThresholdField.CRITICAL_RUN_POWER, result);
+			if (result.becameCurrent()) {
+				changed.add("criticalRunPower");
 			}
 			suggestionsAffected = true;
 		}

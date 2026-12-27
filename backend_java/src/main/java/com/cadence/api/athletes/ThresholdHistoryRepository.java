@@ -37,6 +37,9 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	// recordManualValue's own dedup check, isStale, summaryFor, and
 	// ThresholdHistoryCalculator.manualAnchorCandidate (#484's fix) must use this, not the
 	// unfiltered method above, so a correction-only row is never mistaken for the live value.
+	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromAsc(
+			String athleteId, ThresholdField field, ThresholdHistoryKind kind);
+
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(
 			String athleteId, ThresholdField field);
 
@@ -205,7 +208,7 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	@Modifying
 	@Query("delete from ThresholdHistory t where t.athlete.id = :athleteId and t.field = :field "
 			+ "and t.currentFrom >= :from and t.kind in :kinds")
-	void deleteByAthleteIdAndFieldAndCurrentFromGreaterThanEqualAndKindIn(
+	int deleteByAthleteIdAndFieldAndCurrentFromGreaterThanEqualAndKindIn(
 			@Param("athleteId") String athleteId, @Param("field") ThresholdField field, @Param("from") LocalDate from,
 			@Param("kinds") Collection<ThresholdHistoryKind> kinds);
 }

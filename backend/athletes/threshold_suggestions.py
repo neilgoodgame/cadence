@@ -31,6 +31,7 @@ from .threshold_history import (
     _record_candidate,
     _seconds_to_mmss,
     invalidate_replay_anchors,
+    refresh_dependent_pace,
     refresh_field,
     rejected_candidates,
     upcoming_drop,
@@ -188,6 +189,7 @@ def accept(athlete: User, suggestion_id: str) -> ThresholdHistory | None:
     invalidate_replay_anchors(athlete.id, field, candidate.date)
     AcceptedThresholdCandidate.objects.get_or_create(athlete=athlete, field=field, activity_id=activity_id)
     _record_candidate(athlete, field, candidate, current_from=date.today())
+    refresh_dependent_pace(athlete, field, date.today())
     invalidate(athlete.id)
     return _latest_entry(athlete, field)
 
