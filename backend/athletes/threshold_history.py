@@ -393,7 +393,8 @@ def current_window_value(athlete: User, field: str, as_of: date | None = None) -
     accepted_ids = _accepted_activity_ids(athlete, field)
 
     activities = list(
-        Activity.objects.filter(
+        Activity.objects.select_related("athlete")
+        .filter(
             athlete=athlete,
             sport=FIELD_SPORT[field],
             primary_activity__isnull=True,
@@ -1304,7 +1305,8 @@ def rejected_candidates(athlete: User, field: str, as_of: date | None = None) ->
     accepted_ids = _accepted_activity_ids(athlete, field)
 
     activities = list(
-        Activity.objects.filter(
+        Activity.objects.select_related("athlete")
+        .filter(
             athlete=athlete,
             sport=FIELD_SPORT[field],
             primary_activity__isnull=True,
@@ -1397,7 +1399,7 @@ def candidate_statuses(
     accepted_ids = _accepted_activity_ids(athlete, field)
     excluded_ids = _excluded_activity_ids(athlete, field)
 
-    qs = Activity.objects.filter(
+    qs = Activity.objects.select_related("athlete").filter(
         athlete=athlete,
         sport=FIELD_SPORT[field],
         start_date__date__gte=from_date,
@@ -1547,13 +1549,17 @@ def upcoming_drop(athlete: User, field: str, today: date | None = None) -> dict 
     # current, so it's likely to naturally replace it before the drop happens anyway.
     if current_value is not None and current_value != 0:
         recent_start = today - timedelta(days=14)
-        recent_activities = Activity.objects.filter(
-            athlete=athlete,
-            sport=FIELD_SPORT[field],
-            primary_activity__isnull=True,
-            start_date__date__gte=recent_start,
-            start_date__date__lte=today,
-        ).exclude(id__in=_excluded_activity_ids(athlete, field))
+        recent_activities = (
+            Activity.objects.select_related("athlete")
+            .filter(
+                athlete=athlete,
+                sport=FIELD_SPORT[field],
+                primary_activity__isnull=True,
+                start_date__date__gte=recent_start,
+                start_date__date__lte=today,
+            )
+            .exclude(id__in=_excluded_activity_ids(athlete, field))
+        )
         for activity in recent_activities:
             implied = _implied_value(activity, field)
             if implied is not None and abs(implied - current_value) / current_value <= 0.02:
