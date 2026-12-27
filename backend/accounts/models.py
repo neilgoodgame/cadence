@@ -174,6 +174,7 @@ class User(PrefixedIDModel, AbstractBaseUser, PermissionsMixin):
         ("stryd", "Stryd"),
         ("native", "Native (e.g. Garmin Running Power)"),
     ]
+    max_running_power_watts = models.IntegerField(default=1000, db_default=1000)
     running_power_source = models.CharField(max_length=10, choices=RUNNING_POWER_SOURCE_CHOICES, default="stryd")
     # Issue #499/#503 (phase 1): bike-power equivalent of running_power_source above - which
     # source (pedals/trainer) to prefer when attaching a second power stream decides a default

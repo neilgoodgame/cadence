@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Any
 
+from django.db import transaction
 from django.db.models import Count, Exists, F, FloatField, Min, OuterRef, Q, Value
 from django.db.models.functions import Coalesce, Mod
 from django.http import HttpResponse, StreamingHttpResponse
@@ -12,6 +13,8 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from activities.running_power import sanitize_sample
+from athletes.threshold_history import invalidate_activity_anchors
 from core.auth_context import get_effective_athlete_id
 from core.cql import compile_ast_to_q, parse, resolve_order_by
 from core.exceptions import ConflictError, UnprocessableEntityError
@@ -603,11 +606,16 @@ class ActivityDetailView(APIView):
             apply_match_side_effects(activity, newly_matched_workout, activity.athlete)
         return Response(ActivitySerializer(activity).data)
 
+    @transaction.atomic
     def delete(self, request: Request, id: str) -> Response:
         activity = get_object_or_404(Activity, pk=id)
         sub, _ = get_effective_athlete_id(request)
         if not user_may_write(sub, activity.athlete_id):
             raise PermissionDenied("You do not have write access to that athlete's data.")
+        invalidate_activity_anchors(activity)
+        if activity.sport == "multisport":
+            for leg in activity.child_activities.all():
+                invalidate_activity_anchors(leg)
         # PR #707 review (finding 1): while marked as a duplicate the activity contributes
         # nothing to gear totals (marking retracted it), so deleting it must not subtract
         # again - that was a double-retract, visible as negative rides/hours since #689.
@@ -1119,6 +1127,9 @@ class StreamsView(APIView):
         # Stream<> + fetchSize hint, and necessary for .values() alone to actually bound memory
         # here rather than just avoiding model-instance overhead.
         rows = queryset.values(*value_fields).iterator(chunk_size=500)
+        ceiling = (
+            activity.athlete.max_running_power_watts if activity.sport == "run" and "power" in scalar_channels else None
+        )
 
         def generate():
             # Still assembled one field at a time before any of it is written out - a parallel-
@@ -1135,6 +1146,8 @@ class StreamsView(APIView):
                 c: [] for c in channels if c in scalar_channels or (c == "latlng" and wants_latlng)
             }
             for row in rows:
+                if ceiling is not None:
+                    row["power"] = sanitize_sample(row["power"], ceiling)
                 for channel in scalar_channels:
                     buffers[channel].append(row[SCALAR_STREAM_FIELDS[channel]])
                 if wants_latlng and row["lat"] is not None and row["lng"] is not None:

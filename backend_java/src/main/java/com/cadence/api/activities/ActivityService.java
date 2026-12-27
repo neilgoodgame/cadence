@@ -382,6 +382,15 @@ public class ActivityService {
 	@Transactional
 	public void deleteActivity(String id) {
 		Activity activity = activityRepository.findById(id).orElseThrow(() -> new NotFoundException("No such activity."));
+		thresholdHistoryService.invalidateActivityAnchors(activity);
+		if (activity.getSport() == Sport.MULTISPORT) {
+			for (var leg : activityRepository.findEarliestLegStarts(id)) {
+				LocalDate since = leg.getStartDate().atZone(ZoneOffset.UTC).toLocalDate();
+				for (ThresholdField field : ThresholdField.forSport(leg.getSport())) {
+					thresholdHistoryService.invalidateReplayAnchors(activity.getAthlete().getId(), field, since);
+				}
+			}
+		}
 		// PR #707 review (finding 1): while marked as a duplicate the activity contributes
 		// nothing to gear totals (marking retracted it), so deleting it must not subtract
 		// again - that was a double-retract, visible as negative rides/hours since #689.

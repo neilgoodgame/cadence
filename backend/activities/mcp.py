@@ -43,6 +43,7 @@ from .merge_apply import CopyMode, NullPolicy, ZeroPolicy
 from .merge_service import MergeResult, run_merge
 from .models import Activity, ActivityComment, ActivityTag, DurationCurve, Merge, Tag
 from .overlaps import find_overlaps
+from .running_power import sanitize_power
 from .serializers import ActivityCommentSerializer
 from .splits import get_custom_activity_splits
 from .tag_management import rename_tag as tag_rename
@@ -503,7 +504,12 @@ class ActivityMCPTools(ScopedMCPToolset):
             if channel == "latlng":
                 series["latlng"] = [[r.lat, r.lng] for r in records if r.lat is not None and r.lng is not None]
                 continue
-            values = [getattr(r, SCALAR_STREAM_FIELDS[channel]) for r in records]
+            if channel == "power" and activity.sport == "run":
+                values = sanitize_power(
+                    (r.power for r in records), activity.sport, activity.athlete.max_running_power_watts
+                )
+            else:
+                values = [getattr(r, SCALAR_STREAM_FIELDS[channel]) for r in records]
             series[channel] = values
             numeric = [v for v in values if v is not None]
             if numeric:

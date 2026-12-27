@@ -12,13 +12,16 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
+from itertools import chain
 
 from django.db import transaction
+from django.db.models import F
 from rest_framework.exceptions import ValidationError
 
 from accounts.models import User
 from activities.models import Activity, Record
+from activities.running_power import sanitize_power
 from races.models import Race
 
 from . import rebuild_lock
@@ -137,23 +140,17 @@ def _implied_value_detail(
     """Like _implied_value, but also returns the window label and the raw pre-transform value
     (e.g. the raw 20-min power before FTP's x0.95 multiplier) - None for the no-qualifying-
     effort case. Used directly by the Threshold suggestions feature's "implies" copy for a
-    rejected candidate (threshold_suggestions.py); _implied_value below is a thin wrapper over
-    this for every other, much more numerous caller that only ever wanted the final value.
+    rejected candidate (threshold_suggestions.py). Only upcoming_drop uses the value-only
+    wrapper _implied_value.
 
-    `records` lets a caller scanning many activities in one call (rejected_candidates,
-    candidate_statuses, current_window_value) pass in a batch-fetched (t, power, distance_km)
-    list instead of this method querying per activity - see _batched_records_for's own
-    docstring for why a per-activity query doesn't scale for those callers (issue #500).
-    Omitted (None, not just empty), this activity's own records are fetched here directly - for
-    a caller considering one activity at a time where that's cheap enough on its own
-    (_replay_full_history_into's whole-history replay, upcoming_drop's 14-day recent-match
-    check)."""
+    Replay and windowed scans pass complete streams from _batched_records_for.
+    Only records=None triggers a single-activity query, as in upcoming_drop.
+    """
     if records is None:
         records = list(activity.records.order_by("t").values_list("t", "power", "distance_km"))
     if not records:
         return None
     t_series = [r[0] for r in records]
-    power_series = [r[1] if r[1] is not None else 0 for r in records]
     distance_km_series = [r[2] for r in records]
 
     if field == "ftp":
@@ -164,6 +161,7 @@ def _implied_value_detail(
         # attached - the common case) also always matches.
         if not activity.matches_bike_power_preference(activity.athlete):
             return None
+        power_series = [r[1] or 0 for r in records]
         if activity.athlete.ftp_calculation_method == "sixty_min_direct":
             best_60min = _sliding_window_best_avg(power_series, RUNNING_THRESHOLD_WINDOW_SECONDS)
             return _positive_detail("60min", best_60min, round(best_60min)) if best_60min is not None else None
@@ -172,18 +170,12 @@ def _implied_value_detail(
             return None
         return _positive_detail("20min", best_20min, round(FTP_TEST_MULTIPLIER * best_20min))
     if field == "critical_run_power":
-        # Excluded (source doesn't match the athlete's current preference), or every sample is
-        # genuinely absent (e.g. "native" preferred but this file has no native power meter at
-        # all) - either way, not a qualifying candidate. _sliding_window_best_avg treats a
-        # missing sample as 0W, not "no data" (power_series above already substituted 0 for
-        # every None), so an all-absent series must be caught here rather than left to fall
-        # through to it. A series that is all literal 0s instead - a power channel that recorded
-        # nothing useful rather than nothing at all - is caught one step later, by
-        # _positive_detail.
-        if not activity.matches_running_power_preference(activity.athlete) or not any(
-            r[1] is not None for r in records
-        ):
+        if not activity.matches_running_power_preference(activity.athlete):
             return None
+        samples = sanitize_power((r[1] for r in records), activity.sport, activity.athlete.max_running_power_watts)
+        if not any(p is not None for p in samples):
+            return None
+        power_series = [p or 0 for p in samples]
         best_60min = _sliding_window_best_avg(power_series, RUNNING_THRESHOLD_WINDOW_SECONDS)
         return _positive_detail("60min", best_60min, round(best_60min)) if best_60min is not None else None
     if field == "threshold_pace":
@@ -221,33 +213,33 @@ def _chunked(activities: Sequence[Activity], size: int = _RECORD_BATCH_SIZE) -> 
         yield activities[i : i + size]
 
 
-def _batched_records_for(chunk: Sequence[Activity]) -> dict[str, list[tuple[int, int | None, float | None]]]:
-    """One query for every activity in `chunk`'s records, instead of one per activity (issue
-    #500): record is natively range-partitioned on `ts` (see the Record model's own docstring),
-    so a query that filters only by activity_id - no ts bound at all - can't be pruned to any
-    partition and has to fan out across every one of them; a scan over many activities (a whole
-    year of threshold-calibration candidates, for list_threshold_candidates) multiplies that fan-
-    out cost once per activity. Scoping by `chunk`'s own start_date span lets Postgres prune to
-    just the relevant few partitions instead - `chunk` should be one of _chunked's pieces, not a
-    whole request's activities at once, both to keep that span tight and to bound how many
-    activities' streams are held in memory at once (see _RECORD_BATCH_SIZE's own comment)."""
+def _batched_records_for(
+    chunk: Sequence[Activity],
+) -> dict[str, list[tuple[int, int | None, float | None]]]:
+    """Read complete streams in one query per chunk (#500, #741).
+
+    Activity dates select the window. A pause or clock jump can put individual
+    samples outside it, so every scan selects records by activity ID alone.
+    """
     if not chunk:
         return {}
     activity_ids = [a.id for a in chunk]
-    # chunk is start_date-ordered (every caller below orders activities by start_date before
-    # chunking), so the first/last give the span cheaply - 1 day/2 days of padding on either
-    # edge comfortably covers any single activity's own duration.
-    ts_start = chunk[0].start_date - timedelta(days=1)
-    ts_end = chunk[-1].start_date + timedelta(days=2)
-    rows = (
-        Record.objects.filter(activity_id__in=activity_ids, ts__gte=ts_start, ts__lt=ts_end)
-        .order_by("activity_id", "t")
-        .values_list("activity_id", "t", "power", "distance_km")
-    )
+    records = Record.objects.filter(activity_id__in=activity_ids)
+    rows = records.order_by("activity_id", "t").values_list("activity_id", "t", "power", "distance_km")
     batched: dict[str, list[tuple[int, int | None, float | None]]] = {}
     for activity_id, t, power, distance_km in rows:
         batched.setdefault(activity_id, []).append((t, power, distance_km))
     return batched
+
+
+def _replay_values(activities: Sequence[Activity], field: str) -> Iterator[tuple[Activity, float | None]]:
+    """Preserve scan order and yield once per activity, including empty streams."""
+    for chunk in _chunked(activities):
+        records = _batched_records_for(chunk)
+        for activity in chunk:
+            detail = _implied_value_detail(activity, field, records.get(activity.id, []))
+            yield activity, detail.value if detail is not None else None
+        del records  # Release this chunk before fetching the next one.
 
 
 def _is_better(field: str, a: float, b: float) -> bool:
@@ -396,7 +388,8 @@ def current_window_value(athlete: User, field: str, as_of: date | None = None) -
     accepted_ids = _accepted_activity_ids(athlete, field)
 
     activities = list(
-        Activity.objects.filter(
+        Activity.objects.select_related("athlete")
+        .filter(
             athlete=athlete,
             sport=FIELD_SPORT[field],
             primary_activity__isnull=True,
@@ -427,6 +420,12 @@ def current_window_value(athlete: User, field: str, as_of: date | None = None) -
 def _replay_full_history_into(
     athlete: User, field: str, entries_out: list[ThresholdHistoryEntry]
 ) -> Iterator[tuple[int, int]]:
+    yield from _replay_into(athlete, field, entries_out, None)
+
+
+def _replay_into(
+    athlete: User, field: str, entries_out: list[ThresholdHistoryEntry], from_date: date | None
+) -> Iterator[tuple[int, int]]:
     """The actual replay loop, shared by replay_full_history (silently exhausted) and
     rebuild_history_stream (surfaced as SSE progress) - appends to `entries_out` in place
     (rather than returning a list directly) so a generator can also yield (current, total)
@@ -455,12 +454,62 @@ def _replay_full_history_into(
     real current_value change, by the activity_date that discovered it, is more recent - exactly
     the "latest non-decayed row" anchor concept threshold_decay_recompute.py's resimulate_suffix
     already uses, applied here without disturbing window-max selection at all."""
-    activities = list(
+    # A replay-confirmed winner on its own date dominates earlier candidates and sets the
+    # reference. Later promotions, tied efforts and losing manual rows cannot be inferred
+    # from the ledger. Resume after that winner and replay every subsequent activity (#744).
+    span = timedelta(days=athlete.threshold_window_days)
+    scan_start = from_date - span if from_date else None
+    anchor = None
+    if scan_start:
+        row = (
+            ThresholdHistory.objects.filter(
+                athlete=athlete,
+                field=field,
+                kind="measured",
+                is_replay_anchor=True,
+                current_from__lt=scan_start,
+                effective_from=F("current_from"),
+                source_activity__isnull=False,
+            )
+            .order_by("-current_from", "-id")
+            .first()
+        )
+        if row and (value := _seed_value(field, row)) is not None:
+            anchor = Candidate(row.source_activity_id, row.effective_from, value)
+
+    query = (
         Activity.objects.filter(athlete=athlete, sport=FIELD_SPORT[field], primary_activity__isnull=True)
         .exclude(id__in=_excluded_activity_ids(athlete, field))
+        .select_related("athlete")
         .order_by("start_date")
     )
-    total = len(activities)
+    corroboration = _new_corroboration(athlete)
+    if anchor:
+        activities = list(query.filter(start_date__date__gte=anchor.date - span))
+        index = next(
+            (i for i, a in enumerate(activities) if a.id == anchor.activity_id and a.start_date.date() == anchor.date),
+            None,
+        )
+        if index is None:
+            # The source may have been excluded or merged since the ledger was written.
+            anchor = None
+        else:
+            # Rejected efforts also count as evidence for the first post-anchor activity.
+            for prior, value in _replay_values(activities[: index + 1], field):
+                if value is not None:
+                    corroboration.add(prior.start_date.date(), value)
+            activities = activities[index + 1 :]
+    if not anchor:
+        activities = list(query)
+
+    # Reconstruct state before the original progress range without emitting extra ticks.
+    split = 0
+    if scan_start:
+        while split < len(activities) and activities[split].start_date.date() < scan_start:
+            split += 1
+    total = len(activities) - split
+    if not total:
+        return
     accepted_ids = _accepted_activity_ids(athlete, field)
     manual_rows = list(
         ThresholdHistory.objects.filter(athlete=athlete, field=field, kind="manual", is_correction_only=False).order_by(
@@ -475,13 +524,21 @@ def _replay_full_history_into(
     )
     next_correction_idx = 0
 
-    window: list[Candidate] = []
-    current_value: float | None = None
-    sanity_reference_value: float | None = None
-    sanity_reference_date: date | None = None
-    corroboration = _new_corroboration(athlete)
+    window = [anchor] if anchor else []
+    current_value = anchor.implied_value if anchor else None
+    sanity_reference_value = current_value
+    sanity_reference_date = anchor.date if anchor else None
+    if anchor:
+        while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= anchor.date:
+            next_manual_idx += 1
+        while (
+            next_correction_idx < len(correction_rows)
+            and correction_rows[next_correction_idx].effective_from <= anchor.date
+        ):
+            next_correction_idx += 1
 
-    for i, activity in enumerate(activities):
+    values = chain(_replay_values(activities[:split], field), _replay_values(activities[split:], field))
+    for i, (activity, implied) in enumerate(values):
         activity_date = activity.start_date.date()
 
         # Merge in every manual row whose effective_from has arrived as of this activity, before
@@ -518,7 +575,6 @@ def _replay_full_history_into(
         cutoff = activity_date - timedelta(days=athlete.threshold_window_days)
         window = [c for c in window if c.date > cutoff]
 
-        implied = _implied_value(activity, field)
         qualifies = implied is not None and _passes_sanity(
             athlete, field, activity, implied, sanity_reference_value, accepted_ids, corroboration
         )
@@ -540,7 +596,7 @@ def _replay_full_history_into(
             # Only a measured winner (a real activity) needs a fresh entry - a manual winner's
             # own row already exists in the ledger untouched (see this function's own
             # docstring), so writing one here would duplicate it.
-            if best is not None and best.activity_id is not None:
+            if best is not None and best.activity_id is not None and (from_date is None or activity_date >= from_date):
                 # current_from is *this* iteration's activity_date - the date whose recompute
                 # pass discovered best as the new window winner - not best.date (effective_from),
                 # which can be much earlier when best only wins now because a better, more
@@ -554,7 +610,8 @@ def _replay_full_history_into(
                         current_from=activity_date,
                     )
                 )
-        yield i + 1, total
+        if i >= split:
+            yield i + 1 - split, total
 
 
 def replay_full_history(athlete: User, field: str) -> list[ThresholdHistoryEntry]:
@@ -581,231 +638,8 @@ def replay_from(athlete: User, field: str, from_date: date) -> list[ThresholdHis
 def _replay_from_into(
     athlete: User, field: str, from_date: date, entries_out: list[ThresholdHistoryEntry]
 ) -> Iterator[tuple[int, int]]:
-    """As _replay_full_history_into, but replays only from `from_date` onward (issue #545) - a
-    duplicate-status change on an activity dated d can only alter the ledger from d onward, so
-    this re-derives just that tail instead of replaying the athlete's whole history. Appends
-    exactly the entries replay_full_history would emit with current_from >= from_date; rows dated
-    before that are the caller's to leave in place (see rebuild_history_stream_from's delete
-    predicate). Progress is (current, total) over the scanned tail's own activities, not the
-    athlete's whole history. Mirrors backend_java's ThresholdHistoryCalculator.replayFrom - keep
-    the two in sync when changing either.
-
-    Seeding contract: the replay's state at any date is its sliding window of not-yet-expired,
-    not-yet-dominated candidates plus the moving sanity reference (the window's best). At the
-    first date >= from_date every candidate still in that window is dated after
-    `from_date - threshold_window_days` (older ones have aged out by definition), so the scan
-    below covers every candidate that can matter in the tail. The part of the window dated before
-    the scan start is seeded from the ledger itself: every measured row and every surviving (not
-    correction-only) manual row with effective_from before the scan start re-enters as a window
-    candidate at its own effective_from. That is exact, not an approximation: a pre-scan
-    candidate that never became current (and so has no row of its own) can only matter in the
-    tail if it later becomes the window's best, which is impossible while a better candidate
-    outlives it - and any such better candidate either has its own row (seeded here, dated later,
-    so it outlives the shadowed one) or is itself a scan candidate that re-removes it on arrival.
-    A pre-scan candidate rejected by the sanity band never entered the window in the first place,
-    so it's absent from both.
-
-    The moving reference is initialised to the seeded window's best (aged as of the first
-    scanned activity) and then tracked exactly like _replay_full_history_into's - including
-    updating it when a manual candidate takes over without emitting an entry. Entries are only
-    emitted for dates >= from_date: value changes discovered during the pre-from_date part of the
-    scan correspond to rows that already exist with current_from < from_date and were not
-    deleted, so re-emitting them would duplicate.
-
-    The sanity-band reference actually used below (`sanity_reference_value`) is seeded
-    separately from the window (issue #494), since a correction-only row never enters the window
-    (see above) but must still win as the reference when it's more recent than the ledger's own
-    last real (non-correction) current-value change - exactly the "latest of the two, by date"
-    rule _replay_full_history_into's own version of this tracks incrementally. Seeded once here,
-    at `first_date`, by comparing the latest correction-only row with effective_from <=
-    first_date against the latest is_correction_only=False row's own current_from <= first_date
-    (the ledger's record of when the real reference last changed) - whichever is later wins the
-    seed. From then on it's tracked exactly like _replay_full_history_into's."""
-    window_days = athlete.threshold_window_days
-    scan_start = from_date - timedelta(days=window_days)
-
-    window: list[Candidate] = []
-    for row in ThresholdHistory.objects.filter(
-        athlete=athlete, field=field, kind="measured", effective_from__lt=scan_start
-    ).order_by("effective_from"):
-        value = _seed_value(field, row)
-        if value is not None:
-            window.append(Candidate(activity_id=row.source_activity_id, date=row.effective_from, implied_value=value))
-
-    manual_rows = list(
-        ThresholdHistory.objects.filter(athlete=athlete, field=field, kind="manual", is_correction_only=False).order_by(
-            "effective_from"
-        )
-    )
-    next_manual_idx = 0
-    correction_rows = list(
-        ThresholdHistory.objects.filter(athlete=athlete, field=field, kind="manual", is_correction_only=True).order_by(
-            "effective_from", "id"
-        )
-    )
-    next_correction_idx = 0
-    while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= scan_start:
-        manual_row = manual_rows[next_manual_idx]
-        next_manual_idx += 1
-        manual_value = _seed_value(field, manual_row)
-        if manual_value is not None:
-            window.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
-
-    accepted_ids = _accepted_activity_ids(athlete, field)
-    activities = list(
-        Activity.objects.filter(
-            athlete=athlete, sport=FIELD_SPORT[field], primary_activity__isnull=True, start_date__date__gte=scan_start
-        )
-        .exclude(id__in=_excluded_activity_ids(athlete, field))
-        .order_by("start_date")
-    )
-    total = len(activities)
-    if not activities:
-        return
-
-    # Issue #631: an activity scanned from scan_start can be corroborated by efforts up to
-    # window_days before it, so feed the tracker the window before scan_start too (implied values
-    # only - these never become candidates here), to match _replay_full_history_into.
-    corroboration = _new_corroboration(athlete)
-    prior_activities = (
-        Activity.objects.filter(
-            athlete=athlete,
-            sport=FIELD_SPORT[field],
-            primary_activity__isnull=True,
-            start_date__date__gte=scan_start - timedelta(days=window_days),
-            start_date__date__lt=scan_start,
-        )
-        .exclude(id__in=_excluded_activity_ids(athlete, field))
-        .order_by("start_date")
-    )
-    for prior in prior_activities:
-        prior_implied = _implied_value(prior, field)
-        if prior_implied is not None:
-            corroboration.add(prior.start_date.date(), prior_implied)
-
-    # The moving sanity reference as of the first scanned activity: apply that date's own manual
-    # merge and aging pass to the seeded window first (a manual row dated between the scan start
-    # and the first activity could be the better reference), then take its best.
-    first_date = activities[0].start_date.date()
-    while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= first_date:
-        manual_row = manual_rows[next_manual_idx]
-        next_manual_idx += 1
-        manual_value = _seed_value(field, manual_row)
-        if manual_value is not None:
-            window = [c for c in window if not _is_better(field, manual_value, c.implied_value)]
-            window.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
-    initial_cutoff = first_date - timedelta(days=window_days)
-    window = [c for c in window if c.date > initial_cutoff]
-    current_value = window[0].implied_value if window else None
-
-    # Strictly before first_date, not on-or-before: a row whose current_from *is* first_date was
-    # (or will be) discovered by that activity's own iteration of the loop below, same as
-    # current_value's own seed above already excludes it (first_date's activity is re-scanned
-    # live, never read back from a row). Using <= here would let a same-day row pre-empt what
-    # the live loop is about to decide for itself. Excludes kind="decayed" - a leftover from a
-    # since-disabled threshold_decay_enabled period isn't a real window-max event this (purely
-    # windowed-max, decay-unaware) replay ever produced, so using one here would seed the
-    # reference from a value this algorithm wouldn't otherwise recognize at all.
-    last_real_change = (
-        ThresholdHistory.objects.filter(
-            athlete=athlete, field=field, is_correction_only=False, current_from__lt=first_date
-        )
-        .exclude(kind="decayed")
-        .order_by("-current_from", "-id")
-        .first()
-    )
-    last_correction_value: float | None = None
-    last_correction_date: date | None = None
-    while (
-        next_correction_idx < len(correction_rows) and correction_rows[next_correction_idx].effective_from <= first_date
-    ):
-        correction_row = correction_rows[next_correction_idx]
-        next_correction_idx += 1
-        correction_value = _seed_value(field, correction_row)
-        if correction_value is not None:
-            last_correction_value, last_correction_date = correction_value, correction_row.effective_from
-    # Strictly later, not >=: on a same-day tie the live loop below would apply the correction
-    # merge first and then, within that same iteration, let a same-day real change overwrite it
-    # (see the `activity_date >= (sanity_reference_date or date.min)` check further down) - so a
-    # real change must also win a same-day tie here, to match.
-    if last_correction_date is not None and (
-        last_real_change is None or last_correction_date > last_real_change.current_from
-    ):
-        sanity_reference_value, sanity_reference_date = last_correction_value, last_correction_date
-    else:
-        # last_real_change's own stored value, not current_value - the latter is only the
-        # *current* window-max, which (like sanity_reference_value itself, see the loop's own
-        # "best is not None" guard below) can have since gone to None via pure aging with no new
-        # row written for it; last_real_change's value is exactly what a live replay's sticky
-        # sanity_reference would still be holding at this point, aged out of window or not.
-        seeded_reference = _seed_value(field, last_real_change) if last_real_change else None
-        sanity_reference_value = seeded_reference
-        sanity_reference_date = last_real_change.current_from if seeded_reference is not None else None
-
-    for i, activity in enumerate(activities):
-        activity_date = activity.start_date.date()
-
-        # Merge in every manual row whose effective_from has arrived as of this activity - same
-        # ordering and effect as _replay_full_history_into's own merge (the pre-scan ones were
-        # already seeded above, so the list starts at the first post-seed row).
-        while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= activity_date:
-            manual_row = manual_rows[next_manual_idx]
-            next_manual_idx += 1
-            manual_value = _seed_value(field, manual_row)
-            if manual_value is not None:
-                window = [c for c in window if not _is_better(field, manual_value, c.implied_value)]
-                window.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
-
-        # Same correction-only sanity-reference merge as _replay_full_history_into's - the
-        # pre-first_date ones were already seeded above, so the pointer starts at the first
-        # post-seed row.
-        while (
-            next_correction_idx < len(correction_rows)
-            and correction_rows[next_correction_idx].effective_from <= activity_date
-        ):
-            correction_row = correction_rows[next_correction_idx]
-            next_correction_idx += 1
-            correction_value = _seed_value(field, correction_row)
-            if correction_value is not None and (
-                sanity_reference_date is None or correction_row.effective_from >= sanity_reference_date
-            ):
-                sanity_reference_value = correction_value
-                sanity_reference_date = correction_row.effective_from
-
-        cutoff = activity_date - timedelta(days=window_days)
-        window = [c for c in window if c.date > cutoff]
-
-        implied = _implied_value(activity, field)
-        qualifies = implied is not None and _passes_sanity(
-            athlete, field, activity, implied, sanity_reference_value, accepted_ids, corroboration
-        )
-        if qualifies:
-            candidate = Candidate(activity_id=activity.id, date=activity_date, implied_value=implied)
-            window = [c for c in window if not _is_better(field, implied, c.implied_value)]
-            window.append(candidate)
-
-        best = window[0] if window else None
-        new_value = best.implied_value if best else None
-        if new_value != current_value:
-            current_value = new_value
-            if best is not None and activity_date >= (sanity_reference_date or date.min):
-                sanity_reference_value = new_value
-                sanity_reference_date = activity_date
-            # Only a measured winner (a real activity) needs an entry - and only from from_date
-            # onward: a change discovered earlier corresponds to a row that already exists with
-            # current_from < from_date and was deliberately left in place. A manual winner's own
-            # row already exists untouched, same as _replay_full_history_into.
-            if best is not None and best.activity_id is not None and activity_date >= from_date:
-                entries_out.append(
-                    ThresholdHistoryEntry(
-                        field=field,
-                        value=new_value,
-                        activity_id=best.activity_id,
-                        effective_from=best.date,
-                        current_from=activity_date,
-                    )
-                )
-        yield i + 1, total
+    """Emit only changes discovered from from_date onward, with progress over the original scan window."""
+    yield from _replay_into(athlete, field, entries_out, from_date)
 
 
 def _latest_entry(athlete: User, field: str, include_decayed: bool = True) -> ThresholdHistory | None:
@@ -905,6 +739,25 @@ def _recompute_and_record(athlete: User, field: str, as_of: date | None = None) 
     return True
 
 
+def invalidate_activity_anchors(activity: Activity) -> None:
+    """Call in the same transaction as a change to the activities available to replay."""
+    for field, sport in FIELD_SPORT.items():
+        if activity.sport == sport:
+            invalidate_replay_anchors(activity.athlete_id, field, activity.start_date.astimezone(UTC).date())
+
+
+def invalidate_replay_anchors(athlete_id: str, field: str, since: date) -> None:
+    rebuild_lock.acquire(athlete_id)
+    _invalidate_replay_anchors(athlete_id, field, since)
+
+
+def _invalidate_replay_anchors(athlete_id: str, field: str, since: date) -> None:
+    # Even an upload that writes no ledger row can change the chronological winners.
+    ThresholdHistory.objects.filter(
+        athlete_id=athlete_id, field=field, is_replay_anchor=True, current_from__gte=since
+    ).update(is_replay_anchor=False)
+
+
 @transaction.atomic  # holds the athlete's rebuild lock to the end, as Java's @Transactional
 def recompute_for_activity(activity: Activity) -> None:
     """Checks whether `activity`'s own effort changes the athlete's current window value for
@@ -930,6 +783,7 @@ def recompute_for_activity(activity: Activity) -> None:
 
                 resimulate_suffix(athlete, field, activity.start_date.date())
             else:
+                _invalidate_replay_anchors(athlete.id, field, activity.start_date.date())
                 _recompute_and_record(athlete, field, as_of=activity.start_date.date())
 
 
@@ -1136,6 +990,8 @@ def record_manual_value(
     with transaction.atomic():
         if not preview:
             rebuild_lock.acquire(athlete.id)
+        if not preview and not decay_on:
+            _invalidate_replay_anchors(athlete.id, field, given_date)
         # The preview's "before" side, read before the row exists - see step_qualification_diff.
         baseline_steps = simulate_suffix_steps(athlete, field, given_date, today) if decay_on and preview else []
 
@@ -1343,6 +1199,7 @@ def rebuild_history_stream(athlete: User, field: str) -> Iterator[tuple[int, int
             source_activity_id=entry.activity_id,
             effective_from=entry.effective_from,
             current_from=entry.current_from,
+            is_replay_anchor=entry.current_from == entry.effective_from,
             kind="measured",
         )
         for entry in entries
@@ -1397,6 +1254,7 @@ def rebuild_history_stream_from(athlete: User, field: str, from_date: date) -> I
             source_activity_id=entry.activity_id,
             effective_from=entry.effective_from,
             current_from=entry.current_from,
+            is_replay_anchor=entry.current_from == entry.effective_from,
             kind="measured",
         )
         for entry in entries
@@ -1442,7 +1300,8 @@ def rejected_candidates(athlete: User, field: str, as_of: date | None = None) ->
     accepted_ids = _accepted_activity_ids(athlete, field)
 
     activities = list(
-        Activity.objects.filter(
+        Activity.objects.select_related("athlete")
+        .filter(
             athlete=athlete,
             sport=FIELD_SPORT[field],
             primary_activity__isnull=True,
@@ -1535,7 +1394,7 @@ def candidate_statuses(
     accepted_ids = _accepted_activity_ids(athlete, field)
     excluded_ids = _excluded_activity_ids(athlete, field)
 
-    qs = Activity.objects.filter(
+    qs = Activity.objects.select_related("athlete").filter(
         athlete=athlete,
         sport=FIELD_SPORT[field],
         start_date__date__gte=from_date,
@@ -1686,13 +1545,17 @@ def upcoming_drop(athlete: User, field: str, today: date | None = None) -> dict 
     # current, so it's likely to naturally replace it before the drop happens anyway.
     if current_value is not None and current_value != 0:
         recent_start = today - timedelta(days=14)
-        recent_activities = Activity.objects.filter(
-            athlete=athlete,
-            sport=FIELD_SPORT[field],
-            primary_activity__isnull=True,
-            start_date__date__gte=recent_start,
-            start_date__date__lte=today,
-        ).exclude(id__in=_excluded_activity_ids(athlete, field))
+        recent_activities = (
+            Activity.objects.select_related("athlete")
+            .filter(
+                athlete=athlete,
+                sport=FIELD_SPORT[field],
+                primary_activity__isnull=True,
+                start_date__date__gte=recent_start,
+                start_date__date__lte=today,
+            )
+            .exclude(id__in=_excluded_activity_ids(athlete, field))
+        )
         for activity in recent_activities:
             implied = _implied_value(activity, field)
             if implied is not None and abs(implied - current_value) / current_value <= 0.02:

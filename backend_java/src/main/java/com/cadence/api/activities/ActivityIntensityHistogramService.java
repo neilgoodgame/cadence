@@ -1,6 +1,7 @@
 package com.cadence.api.activities;
 
 import com.cadence.api.activities.calc.NormalizedPowerCalculator;
+import com.cadence.api.activities.calc.RunningPowerSanitizer;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.users.User;
 import java.util.Collections;
@@ -85,8 +86,10 @@ public class ActivityIntensityHistogramService {
 			List<RecordRepository.PowerHeartrate> rows =
 					recordRepository.findPowerHeartrateByActivityIdOrderByT(activity.getId());
 			List<Integer> powerSeries = rows.stream().map(RecordRepository.PowerHeartrate::getPower).toList();
-			if (activity.getSport() == Sport.RUN && !activity.matchesRunningPowerPreference(athlete)) {
-				powerSeries = Collections.nCopies(powerSeries.size(), null);
+			if (activity.getSport() == Sport.RUN) {
+				powerSeries = activity.matchesRunningPowerPreference(athlete)
+						? RunningPowerSanitizer.sanitize(powerSeries, activity.getSport(), athlete.getMaxRunningPowerWatts())
+						: Collections.nCopies(powerSeries.size(), null);
 			}
 			List<Integer> hrSeries = rows.stream().map(RecordRepository.PowerHeartrate::getHeartrateForStats).toList();
 			// Insert-if-absent rather than rebuildHistogram's save(): two requests can both miss

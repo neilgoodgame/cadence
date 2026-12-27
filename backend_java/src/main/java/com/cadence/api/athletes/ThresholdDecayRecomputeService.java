@@ -141,7 +141,7 @@ public class ThresholdDecayRecomputeService {
 
 		List<ThresholdDecay.DecayCandidate> candidates = new ArrayList<>();
 		for (List<Activity> chunk : calculator.chunked(activities)) {
-			Map<String, List<RecordRepository.PowerTimeDistanceRow>> batched = calculator.batchedRecordsFor(chunk);
+			Map<String, List<RecordRepository.ReplaySample>> batched = calculator.batchedRecordsFor(chunk);
 			for (Activity activity : chunk) {
 				var detail = calculator.impliedValueDetail(activity, athlete, field, batched.getOrDefault(activity.getId(), List.of()));
 				if (detail == null) {

@@ -1016,11 +1016,8 @@ public class ActivitySourceService {
 	}
 
 	/** Batched primary series for a whole chunk of activities at once - one query, bounded by
-	 * [tsStart, tsEnd) for partition pruning (same rationale as {@link
-	 * RecordRepository#findPowerTimeDistanceByActivityIdInAndTsBetween}'s own Javadoc), instead of
-	 * one query per activity per field. Callers chunk `activities` themselves and derive
-	 * tsStart/tsEnd from the chunk's own span - see AgreementTrendService.ACTIVITY_BATCH_SIZE and
-	 * ThresholdHistoryCalculator#batchedRecordsFor for the established padding convention. */
+	 * [tsStart, tsEnd) for partition pruning. AgreementTrendService derives the bounds
+	 * from the start dates in each chunk. */
 	public Map<String, PrimarySeriesLookup> loadPrimarySeriesLookups(List<Activity> activities, Instant tsStart,
 			Instant tsEnd) {
 		if (activities.isEmpty()) {

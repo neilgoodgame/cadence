@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
+import com.cadence.api.activities.ActivityService;
 import com.cadence.api.activities.Record;
 import com.cadence.api.activities.RecordId;
 import com.cadence.api.activities.RecordRepository;
@@ -29,6 +30,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 
 	@Autowired
+	private ActivityService activityService;
+	@Autowired
+	private ThresholdSuggestionService suggestions;
+	@Autowired
 	private ThresholdHistoryService thresholdHistoryService;
 	@Autowired
 	private AthleteService athleteService;
@@ -44,6 +49,8 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 	private ZoneService zoneService;
 	@Autowired
 	private ThresholdHistoryCalculator calculator;
+	@Autowired
+	private ThresholdDecayRecomputeService decayRecomputeService;
 	@Autowired
 	private TssRecomputeService tssRecomputeService;
 
@@ -870,6 +877,179 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 				.sorted(java.util.Comparator.comparing(ThresholdHistory::getCurrentFrom).thenComparing(ThresholdHistory::getEffectiveFrom))
 				.map(r -> r.getValueNumeric() + "@" + r.getEffectiveFrom() + "->" + r.getCurrentFrom())
 				.toList();
+	}
+
+	private User uploadAthlete(String label) {
+		User owner = newAthlete("upload-replay-" + label + "@example.cc");
+		owner.setThresholdWindowDays(14);
+		return userRepository.save(owner);
+	}
+
+	private Activity uploadRide(User owner, int day, int power) {
+		Instant start = LocalDate.now(ZoneOffset.UTC).minusDays(14 - day).atStartOfDay(ZoneOffset.UTC).toInstant();
+		Activity ride = newPowerActivity(owner, start, power, 1200);
+		thresholdHistoryService.recomputeForActivity(ride);
+		return ride;
+	}
+
+	private void checkUploadTail(User owner, int power, int expected) {
+		Activity probe = uploadRide(owner, 25, power);
+		LocalDate start = ThresholdHistoryCalculator.dateOf(probe);
+		var tail = calculator.replayFullHistory(owner, ThresholdField.FTP).stream()
+				.filter(entry -> !entry.currentFrom().isBefore(start)).toList();
+		assertThat(tail).singleElement().satisfies(entry -> {
+			assertThat(entry.activityId()).isEqualTo(probe.getId());
+			assertThat(entry.value()).isEqualTo((double) expected);
+		});
+		assertThat(calculator.replayFrom(owner, ThresholdField.FTP, start)).isEqualTo(tail);
+	}
+
+	@Test
+	void windowCountsFinalSampleAfterClockJump() {
+		User owner = uploadAthlete("clock");
+		LocalDate day = LocalDate.now(ZoneOffset.UTC);
+		Instant start = day.atStartOfDay(ZoneOffset.UTC).toInstant();
+		Activity ride = newPowerActivity(owner, start, 200, 1199);
+		Record last = new Record();
+		last.setId(new RecordId(ride.getId(), start.plusSeconds(49 * 3600)));
+		last.setActivity(ride);
+		last.setT(1199);
+		last.setPower(200);
+		recordRepository.save(last);
+
+		var candidate = calculator.currentWindowValue(owner, ThresholdField.FTP, day);
+		assertThat(candidate).isNotNull();
+		assertThat(candidate.impliedValue()).isEqualTo(190);
+		assertThat(calculator.candidateStatuses(owner, ThresholdField.FTP, day, day))
+				.extracting(ThresholdHistoryCalculator.CandidateStatusEntry::impliedValue).containsExactly(190.0);
+		owner.setThresholdDecayEnabled(true);
+		assertThat(decayRecomputeService.simulateSuffixSteps(owner, ThresholdField.FTP, day, day))
+				.singleElement().satisfies(step -> {
+					assertThat(step.activityId()).isEqualTo(ride.getId());
+					assertThat(step.value()).isEqualTo(190);
+				});
+		owner.setThresholdDecayEnabled(false);
+		owner.setFtp(74);
+		assertThat(calculator.rejectedCandidates(owner, ThresholdField.FTP, day))
+				.extracting(ThresholdHistoryCalculator.RejectedCandidate::activityId).containsExactly(ride.getId());
+	}
+
+	@Test
+	void deleteMultisportParentInvalidatesLaterWinner() {
+		User owner = uploadAthlete("delete-parent");
+		uploadRide(owner, 1, 189);
+		Activity leg = uploadRide(owner, 3, 242);
+		Activity parent = new Activity();
+		parent.setAthlete(owner);
+		parent.setSport(Sport.MULTISPORT);
+		parent.setName("Triathlon");
+		parent.setStartDate(leg.getStartDate());
+		parent.setMovingTime(3600);
+		leg.setParentActivity(activityRepository.save(parent));
+		activityRepository.save(leg);
+		uploadRide(owner, 5, 305);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		activityService.deleteActivity(parent.getId());
+		assertThat(activityRepository.existsById(leg.getId())).isFalse();
+		checkUploadTail(owner, 211, 200);
+	}
+
+	@Test
+	void deleteInvalidatesLaterWinner() {
+		User owner = uploadAthlete("delete");
+		uploadRide(owner, 1, 189);
+		Activity middle = uploadRide(owner, 3, 242);
+		uploadRide(owner, 5, 305);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		activityService.deleteActivity(middle.getId());
+		checkUploadTail(owner, 211, 200);
+	}
+
+	@Test
+	void acceptAndUndoInvalidateLaterWinners() {
+		User owner = uploadAthlete("accept");
+		Activity first = uploadRide(owner, 1, 189);
+		Activity rejected = uploadRide(owner, 3, 316);
+		Activity best = uploadRide(owner, 5, 211);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		assertThat(lastAnchor(owner)).isEqualTo(best.getId());
+		assertThat(suggestions.accept(owner, "ftp:rejected:" + rejected.getId())).isNotNull();
+		assertThat(lastAnchor(owner)).isEqualTo(first.getId());
+
+		Activity later = uploadRide(owner, 6, 326);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		assertThat(lastAnchor(owner)).isEqualTo(later.getId());
+		suggestions.undoAccept(owner, ThresholdField.FTP, rejected.getId());
+		assertThat(lastAnchor(owner)).isEqualTo(first.getId());
+	}
+
+	private String lastAnchor(User owner) {
+		return thresholdHistoryRepository.findReplayAnchor(owner.getId(), ThresholdField.FTP,
+				ThresholdHistoryKind.MEASURED, LocalDate.now(ZoneOffset.UTC)).orElseThrow().getSourceActivity().getId();
+	}
+
+	@Test
+	void uploadOrderDoesNotDetermineReplayReference() {
+		User owner = uploadAthlete("order");
+		uploadRide(owner, 5, 316); // 300 W wins on upload but fails against the earlier 180 W ride.
+		uploadRide(owner, 1, 189);
+		checkUploadTail(owner, 205, 195);
+	}
+
+	@Test
+	void uploadBeforeARebuiltWinnerInvalidatesIt() {
+		User owner = uploadAthlete("rebuilt");
+		uploadRide(owner, 5, 316);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		uploadRide(owner, 1, 189);
+		checkUploadTail(owner, 205, 195);
+	}
+
+	@Test
+	void uploadWinnerInvalidatedByBackdatedCorrection() {
+		User owner = uploadAthlete("correction");
+		Activity first = uploadRide(owner, 1, 189);
+		Activity later = uploadRide(owner, 5, 237);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (i, total) -> { });
+		LocalDate today = LocalDate.now(ZoneOffset.UTC);
+		assertThat(thresholdHistoryRepository.findReplayAnchor(owner.getId(), ThresholdField.FTP,
+				ThresholdHistoryKind.MEASURED, today).orElseThrow().getSourceActivity().getId()).isEqualTo(later.getId());
+
+		// The correction rules out the 225 W ride. Only the earlier 180 W winner is still safe.
+		thresholdHistoryService.recordManualValue(owner, ThresholdField.FTP, 130, null, owner,
+				today.minusDays(11), false, false);
+		assertThat(thresholdHistoryRepository.findReplayAnchor(owner.getId(), ThresholdField.FTP,
+				ThresholdHistoryKind.MEASURED, today).orElseThrow().getSourceActivity().getId()).isEqualTo(first.getId());
+		checkUploadTail(owner, 158, 150);
+	}
+
+	@Test
+	void uploadAfterLowerManualEditDoesNotDetermineReplayReference() {
+		User owner = uploadAthlete("manual");
+		uploadRide(owner, 1, 264); // 251 W stays best in replay.
+		thresholdHistoryService.recordManualValue(owner, ThresholdField.FTP, 180, null, owner,
+				LocalDate.now(ZoneOffset.UTC).minusDays(12), false, false);
+		uploadRide(owner, 5, 237); // 225 W wins against the upload profile.
+		checkUploadTail(owner, 326, 310);
+	}
+
+	@Test
+	void rebuildHistoryFromRetainsFutureDatedWinner() {
+		User athlete = newAthlete("threshold-history-740@example.cc");
+		athlete.setThresholdWindowDays(14);
+		userRepository.save(athlete);
+		LocalDate today = LocalDate.now(ZoneOffset.UTC);
+		// Force a measured restart point before the scan, then a winner beyond today.
+		newPowerActivity(athlete, today.minusDays(30).atStartOfDay(ZoneOffset.UTC).toInstant(), 200, 1200);
+		newPowerActivity(athlete, today.plusDays(7).atStartOfDay(ZoneOffset.UTC).toInstant(), 240, 1200);
+		thresholdHistoryService.rebuildHistory(athlete, ThresholdField.FTP, (a, b) -> { });
+		List<String> full = measuredLedgerSnapshot(athlete);
+		assertThat(full).hasSize(2);
+
+		thresholdHistoryService.rebuildHistoryFrom(athlete, ThresholdField.FTP, today, (a, b) -> { });
+
+		assertThat(measuredLedgerSnapshot(athlete)).isEqualTo(full);
+		assertThat(athlete.getFtp()).isEqualTo(228);
 	}
 
 	@Test

@@ -336,6 +336,41 @@ class ImportThresholdHistoryTests(TestCase):
     imported activities' zones should reflect what was actually true when they happened, not get
     re-derived against the importing athlete's own (possibly unrelated) fitness."""
 
+    def test_import_invalidates_only_affected_replay_anchors(self):
+        from django.core.files.storage import default_storage
+
+        source = _verified_user(email="anchor-source@example.cc", password="x", name="Source")
+        target = _verified_user(email="anchor-target@example.cc", password="x", name="Target")
+        _make_activity(source, sport="bike")
+        ThresholdHistory.objects.create(
+            athlete=source,
+            field="critical_run_power",
+            kind="manual",
+            value_numeric=210,
+            effective_from=date(2026, 1, 3),
+            current_from=date(2026, 1, 3),
+        )
+        for field, day in (("ftp", 5), ("critical_run_power", 1), ("critical_run_power", 5), ("threshold_pace", 5)):
+            on = date(2026, 1, day)
+            ThresholdHistory.objects.create(
+                athlete=target,
+                field=field,
+                kind="measured",
+                value_numeric=230,
+                effective_from=on,
+                current_from=on,
+                is_replay_anchor=True,
+            )
+        path = "exports/test/import-anchors.json.gz"
+        self.addCleanup(default_storage.delete, path)
+        write_export(source.id, None, path)
+        read_import(target.id, path)
+        anchors = ThresholdHistory.objects.filter(athlete=target, is_replay_anchor=True)
+        self.assertCountEqual(
+            list(anchors.values_list("field", "current_from")),
+            [("critical_run_power", date(2026, 1, 1)), ("threshold_pace", date(2026, 1, 5))],
+        )
+
     def test_imported_activity_carries_over_the_sources_own_historical_value_unchanged(self):
         source = _verified_user(email="threshold-history-source@example.cc", password="x", name="Source")
         target = _verified_user(email="threshold-history-target@example.cc", password="x", name="Target", ftp=222)

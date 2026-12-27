@@ -1,6 +1,11 @@
 package com.cadence.api.athletes;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
@@ -14,7 +19,15 @@ import com.cadence.api.users.UserRepository;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.stream.IntStream;
+import java.util.function.BiConsumer;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -739,6 +752,7 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		entry.setSourceActivity(source);
 		entry.setEffectiveFrom(effectiveFrom);
 		entry.setCurrentFrom(currentFrom);
+		entry.setReplayAnchor(currentFrom.equals(effectiveFrom));
 		entry.setKind(ThresholdHistoryKind.MEASURED);
 		return thresholdHistoryRepository.save(entry);
 	}
@@ -826,6 +840,141 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 	}
 
 	// --- replayFrom: seeding the correction-only sanity reference (issue #494) ---
+
+	// Issue #744. Stub only the implied values so these comparisons exercise the real ledger and scan.
+	private record DayValue(int day, int value) {}
+
+	private void compareReplays(String label, Map<Integer, Integer> rides, List<DayValue> manual,
+			List<DayValue> corrections, int... offsets) {
+		User owner = newAthlete("threshold-744-" + label + "@example.cc", null);
+		owner.setThresholdWindowDays(14);
+		LocalDate base = LocalDate.of(2026, 1, 1);
+		Map<String, Activity> activities = new HashMap<>();
+		Map<String, Integer> values = new HashMap<>();
+		rides.forEach((day, value) -> {
+			Instant start = base.plusDays(day).atStartOfDay(ZoneOffset.UTC).toInstant();
+			Activity ride = newPowerActivity(owner, Sport.BIKE, start, 0, 0);
+			activities.put(ride.getId(), ride);
+			values.put(ride.getId(), value);
+		});
+		for (DayValue row : manual) {
+			newEntry(owner, ThresholdField.FTP, null, row.value(), base.plusDays(row.day()), ThresholdHistoryKind.MANUAL);
+		}
+		for (DayValue row : corrections) {
+			newCorrectionOnlyRow(owner, ThresholdField.FTP, row.value(), base.plusDays(row.day()));
+		}
+		var replay = spy(calculator);
+		doAnswer(call -> {
+			Activity ride = call.getArgument(0);
+			int value = values.get(ride.getId());
+			return new ThresholdHistoryCalculator.ImpliedValueDetail("20min", value, value);
+		}).when(replay).impliedValueDetail(any(), any(), any(), any());
+		var full = replay.replayFullHistory(owner, ThresholdField.FTP);
+		for (var entry : full) {
+			var row = newEntry(owner, ThresholdField.FTP, activities.get(entry.activityId()), (int) entry.value(),
+					entry.effectiveFrom(), ThresholdHistoryKind.MEASURED);
+			row.setCurrentFrom(entry.currentFrom());
+			row.setReplayAnchor(entry.currentFrom().equals(entry.effectiveFrom()));
+			thresholdHistoryRepository.save(row);
+		}
+		for (int offset : offsets) {
+			LocalDate start = base.plusDays(offset);
+			assertThat(replay.replayFrom(owner, ThresholdField.FTP, start))
+					.as("%s from day %d", label, offset).isEqualTo(tailFrom(full, start));
+		}
+	}
+
+	@Test
+	void replayFromLosingManualValue() {
+		compareReplays("manual", Map.of(21, 249, 37, 268, 40, 290), List.of(new DayValue(22, 184)), List.of(), 40);
+	}
+
+	@Test
+	void replayFromUnrecordedTie() {
+		compareReplays("tie", Map.of(4, 270, 14, 270, 24, 260, 34, 100), List.of(), List.of(), 32);
+	}
+
+	@Test
+	void replayFromExpiryOnFirstScannedDay() {
+		compareReplays("expiry", Map.of(11, 247, 16, 231, 26, 100, 27, 169, 40, 100), List.of(), List.of(), 40);
+	}
+
+	@Test
+	void replayFromFixedHistories() {
+		for (boolean ties : List.of(false, true)) {
+			for (int seed = 1; seed <= 16; seed++) {
+				Random random = new Random(seed);
+				var days = new ArrayList<>(IntStream.range(0, 60).boxed().toList());
+				var pool = new ArrayList<>(IntStream.range(150, 300).boxed().toList());
+				Collections.shuffle(days, random);
+				Collections.shuffle(pool, random);
+				java.util.function.IntSupplier value = () -> ties ? 150 + 10 * random.nextInt(15) : pool.removeLast();
+				Map<Integer, Integer> rides = new HashMap<>();
+				for (int day : days.subList(0, 22)) {
+					rides.put(day, value.getAsInt());
+				}
+				List<DayValue> manual = new ArrayList<>();
+				List<DayValue> corrections = new ArrayList<>();
+				if (seed % 2 == 1) {
+					for (int i = 0; i < 3; i++) {
+						manual.add(new DayValue(random.nextInt(45), value.getAsInt()));
+					}
+				}
+				if (seed % 4 >= 2) {
+					for (int i = 0; i < 2; i++) {
+						corrections.add(new DayValue(random.nextInt(45), value.getAsInt()));
+					}
+				}
+				compareReplays("fixed-" + ties + "-" + seed, rides, manual, corrections, 25, 32, 40, 48);
+			}
+		}
+	}
+
+	@Test
+	void replayFromKeepsALaterMeasuredSeedWhenAManualWinnerExpires() {
+		athlete = newAthlete("threshold-history-739-manual@example.cc", null);
+		athlete.setThresholdWindowDays(14);
+		Activity first = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-01T07:00:00Z"), 263, 1200);
+		persistRow(athlete, ThresholdField.FTP, first, 263, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 1));
+		newEntry(athlete, ThresholdField.FTP, null, 270, LocalDate.of(2026, 1, 3), ThresholdHistoryKind.MANUAL);
+		Activity later = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 274, 1200);
+		// The 260 W ride becomes current only when the older 270 W manual row expires.
+		persistRow(athlete, ThresholdField.FTP, later, 274, LocalDate.of(2026, 1, 5), LocalDate.of(2026, 1, 17));
+		newCorrectionOnlyRow(athlete, ThresholdField.FTP, 200, LocalDate.of(2026, 1, 10));
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-11T07:00:00Z"), 100, 1);
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-17T07:00:00Z"), 100, 1);
+		LocalDate fromDate = LocalDate.of(2026, 1, 25);
+		Activity probe = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-25T07:00:00Z"), 326, 1200);
+
+		var full = calculator.replayFullHistory(athlete, ThresholdField.FTP);
+		assertThat(full).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
+				.containsExactly(first.getId(), later.getId(), probe.getId());
+		assertThat(full.get(1).currentFrom()).isEqualTo(LocalDate.of(2026, 1, 17));
+		assertThat(calculator.replayFrom(athlete, ThresholdField.FTP, fromDate)).isEqualTo(tailFrom(full, fromDate));
+	}
+
+	@Test
+	void replayFromPreservesCorrectionWhenAWeakerSeedExpires() {
+		athlete = newAthlete("threshold-history-739@example.cc", null);
+		athlete.setThresholdWindowDays(14);
+		Activity first = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-01T07:00:00Z"), 263, 1200);
+		Activity best = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 274, 1200);
+		persistRow(athlete, ThresholdField.FTP, first, 263, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 1));
+		persistRow(athlete, ThresholdField.FTP, best, 274, LocalDate.of(2026, 1, 5), LocalDate.of(2026, 1, 5));
+		newCorrectionOnlyRow(athlete, ThresholdField.FTP, 200, LocalDate.of(2026, 1, 10));
+		// Both seeds are live on day 11. Expiring 250 W on day 15 cannot change the 260 W winner.
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-11T07:00:00Z"), 100, 1);
+		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-15T07:00:00Z"), 100, 1);
+		LocalDate fromDate = LocalDate.of(2026, 1, 25);
+		Activity probe = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-25T07:00:00Z"), 189, 1200);
+
+		var tail = tailFrom(calculator.replayFullHistory(athlete, ThresholdField.FTP), fromDate);
+		assertThat(tail).singleElement().satisfies(entry -> {
+			assertThat(entry.activityId()).isEqualTo(probe.getId());
+			assertThat(entry.value()).isEqualTo(180.0);
+		});
+		assertThat(calculator.replayFrom(athlete, ThresholdField.FTP, fromDate)).isEqualTo(tail);
+	}
 
 	@Test
 	void replayFromSeedsTheSanityReferenceFromACorrectionOnlyRowMoreRecentThanTheLastRealChange() {
@@ -980,6 +1129,47 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 				.containsExactly(real.getId());
 	}
 
+	private Activity rideWithClockJump(Instant start) {
+		Activity ride = newPowerActivity(athlete, Sport.BIKE, start, 200, 1199);
+		// The final sample completes the 20-minute effort after a device clock jump.
+		Record last = new Record();
+		last.setId(new RecordId(ride.getId(), ride.getStartDate().plusSeconds(49 * 3600)));
+		last.setActivity(ride);
+		last.setT(1199);
+		last.setPower(200);
+		recordRepository.save(last);
+		return ride;
+	}
+
+	@Test
+	void mainReplaysBatchCompleteStreamsAndReportEachActivity() {
+		athlete = newAthlete("threshold-history-737@example.cc", null);
+		LocalDate start = LocalDate.of(2026, 1, 1);
+		for (int i = 0; i < 19; i++) {
+			newPowerActivity(athlete, Sport.BIKE, start.plusDays(i).atStartOfDay(ZoneOffset.UTC).toInstant(), 0, 0);
+		}
+		Activity ride = rideWithClockJump(start.plusDays(19).atStartOfDay(ZoneOffset.UTC).toInstant());
+		newPowerActivity(athlete, Sport.BIKE, start.plusDays(23).atStartOfDay(ZoneOffset.UTC).toInstant(), 180, 1200);
+
+		ThresholdHistoryCalculator replay = spy(calculator);
+		List<Integer> progress = new ArrayList<>();
+		BiConsumer<Integer, Integer> report = (current, total) -> {
+			assertThat(total).isEqualTo(21);
+			progress.add(current);
+		};
+		var full = replay.replayFullHistory(athlete, ThresholdField.FTP, report);
+		assertThat(progress).containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, 21).boxed().toList());
+		progress.clear();
+		var partial = replay.replayFrom(athlete, ThresholdField.FTP, start.plusDays(10), report);
+		assertThat(progress).containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, 21).boxed().toList());
+
+		ArgumentCaptor<List<Activity>> chunks = ArgumentCaptor.captor();
+		verify(replay, times(4)).batchedRecordsFor(chunks.capture());
+		assertThat(chunks.getAllValues()).extracting(List::size).containsExactly(20, 1, 20, 1);
+		assertThat(full).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId).containsExactly(ride.getId());
+		assertThat(partial).isEqualTo(full);
+	}
+
 	@Test
 	void replayFromCountsCorroboratorsFromBeforeTheScanStart() {
 		// r1 is dated before replayFrom's scan start, so it only reaches the tail through r3's
@@ -988,7 +1178,8 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		athlete = newAthlete("threshold-history-631-from@example.cc", null);
 		athlete.setThresholdWindowDays(10);
 		Activity junk = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2025-12-20T07:00:00Z"), 62, 1200); // 59
-		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-05T07:00:00Z"), 200, 1200); // r1 190
+		Activity empty = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-04T07:00:00Z"), 0, 0);
+		Activity r1 = rideWithClockJump(Instant.parse("2026-01-05T07:00:00Z"));
 		newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-09T07:00:00Z"), 210, 1200); // r2 200
 		Activity r3 = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-14T07:00:00Z"), 220, 1200); // 209
 		Activity t = newPowerActivity(athlete, Sport.BIKE, Instant.parse("2026-01-20T07:00:00Z"), 253, 1200); // 240
@@ -1001,9 +1192,12 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		persistRow(athlete, ThresholdField.FTP, junk, 59, LocalDate.of(2025, 12, 20), LocalDate.of(2025, 12, 20));
 		persistRow(athlete, ThresholdField.FTP, r3, 209, LocalDate.of(2026, 1, 14), LocalDate.of(2026, 1, 14));
 
+		ThresholdHistoryCalculator replay = spy(calculator);
 		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> from =
-				calculator.replayFrom(athlete, ThresholdField.FTP, fromDate);
+				replay.replayFrom(athlete, ThresholdField.FTP, fromDate);
 
+		verify(replay).batchedRecordsFor(org.mockito.ArgumentMatchers.argThat(chunk ->
+				chunk.stream().map(Activity::getId).toList().equals(List.of(empty.getId(), r1.getId()))));
 		assertThat(from).isEqualTo(tailFrom(full, fromDate));
 		assertThat(from).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId).containsExactly(t.getId());
 	}

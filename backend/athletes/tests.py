@@ -1,6 +1,9 @@
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import patch
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
@@ -12,7 +15,7 @@ from authn.oauth_utils import issue_token_pair
 from races.models import Race
 from uploads.processing import _trim_kind_window
 
-from . import threshold_suggestions
+from . import threshold_history, threshold_suggestions
 from .models import (
     AcceptedThresholdCandidate,
     BestEffortRecomputeJob,
@@ -78,6 +81,17 @@ class AthleteDetailViewTests(TestCase):
         client = _delegated_client(self.outsider, self.athlete, scopes=["activities:read"])
         response = client.get(f"/v1/athletes/{self.athlete.id}")
         self.assertEqual(response.status_code, 200)
+
+    def test_running_power_cap_defaults_and_clamps_updates(self):
+        client = _bearer_client(self.athlete)
+        url = f"/v1/athletes/{self.athlete.id}"
+        self.assertEqual(client.get(url).json()["max_running_power_watts"], 1000)
+        for requested, expected in ((300, 400), (725, 725), (2500, 2000)):
+            response = client.patch(url, {"max_running_power_watts": requested}, format="json")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["max_running_power_watts"], expected)
+            self.athlete.refresh_from_db()
+            self.assertEqual(self.athlete.max_running_power_watts, expected)
 
     def test_self_can_update_thresholds(self):
         response = _bearer_client(self.athlete).patch(f"/v1/athletes/{self.athlete.id}", {"ftp": 280}, format="json")
@@ -1654,6 +1668,7 @@ class ThresholdHistoryAlgorithmTests(TestCase):
             effective_from=effective_from,
             current_from=current_from,
             kind="measured",
+            is_replay_anchor=effective_from == current_from,
         )
 
     @staticmethod
@@ -1723,6 +1738,68 @@ class ThresholdHistoryAlgorithmTests(TestCase):
         self.assertEqual(len(from_entries), 1)
 
     # --- replay_from: seeding the correction-only sanity reference (issue #494) ---
+
+    def test_replay_from_keeps_a_later_measured_seed_when_a_manual_winner_expires(self):
+        self.athlete.threshold_window_days = 14
+        self.athlete.save(update_fields=["threshold_window_days"])
+        first = self._make_power_activity("bike", datetime(2026, 1, 1, 7, tzinfo=UTC), 263)
+        self._persist_measured_row(first, 263, date(2026, 1, 1), date(2026, 1, 1))
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            value_numeric=270,
+            kind="manual",
+            effective_from=date(2026, 1, 3),
+            current_from=date(2026, 1, 3),
+        )
+        later = self._make_power_activity("bike", datetime(2026, 1, 5, 7, tzinfo=UTC), 274)
+        # The 260 W ride becomes current only when the older 270 W manual row expires.
+        self._persist_measured_row(later, 274, date(2026, 1, 5), date(2026, 1, 17))
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            value_numeric=200,
+            kind="manual",
+            is_correction_only=True,
+            effective_from=date(2026, 1, 10),
+            current_from=date(2026, 1, 10),
+        )
+        for day in (11, 17):
+            self._make_power_activity("bike", datetime(2026, 1, day, 7, tzinfo=UTC), 100, duration_seconds=1)
+        from_date = date(2026, 1, 25)
+        probe = self._make_power_activity("bike", datetime(2026, 1, 25, 7, tzinfo=UTC), 326)
+
+        full = replay_full_history(self.athlete, "ftp")
+        self.assertEqual(
+            [(e.activity_id, e.current_from.day) for e in full], [(first.id, 1), (later.id, 17), (probe.id, 25)]
+        )
+        self.assertEqual(replay_from(self.athlete, "ftp", from_date), [e for e in full if e.current_from >= from_date])
+
+    def test_replay_from_preserves_correction_when_a_weaker_seed_expires(self):
+        self.athlete.threshold_window_days = 14
+        self.athlete.save(update_fields=["threshold_window_days"])
+        for day, power in ((1, 263), (5, 274)):  # 250 W and 260 W
+            start = datetime(2026, 1, day, 7, tzinfo=UTC)
+            ride = self._make_power_activity("bike", start, power)
+            self._persist_measured_row(ride, power, start.date(), start.date())
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            value_numeric=200,
+            kind="manual",
+            is_correction_only=True,
+            effective_from=date(2026, 1, 10),
+            current_from=date(2026, 1, 10),
+        )
+        # Both seeds are live on day 11. Expiring the weaker one on day 15 cannot change the winner.
+        for day in (11, 15):
+            self._make_power_activity("bike", datetime(2026, 1, day, 7, tzinfo=UTC), 100, duration_seconds=1)
+        from_date = date(2026, 1, 25)
+        probe = self._make_power_activity("bike", datetime(2026, 1, 25, 7, tzinfo=UTC), 189)
+
+        tail = [e for e in replay_full_history(self.athlete, "ftp") if e.current_from >= from_date]
+        self.assertEqual([(e.activity_id, e.value) for e in tail], [(probe.id, 180)])
+        self.assertEqual(replay_from(self.athlete, "ftp", from_date), tail)
 
     def test_replay_from_seeds_the_sanity_reference_from_a_correction_only_row_more_recent_than_the_last_real_change(
         self,
@@ -2025,6 +2102,22 @@ class ThresholdHistoryAlgorithmTests(TestCase):
             "current_from", "effective_from", "id"
         )
         return [f"{r.value_numeric}@{r.effective_from}->{r.current_from}" for r in rows]
+
+    def test_rebuild_history_stream_from_retains_future_dated_winner(self):
+        self.athlete.threshold_window_days = 14
+        self.athlete.save(update_fields=["threshold_window_days"])
+        today = timezone.now().date()
+        midnight = datetime.combine(today, datetime.min.time(), tzinfo=UTC)
+        self._make_power_activity("bike", midnight - timedelta(days=30), 200)
+        self._make_power_activity("bike", midnight + timedelta(days=7), 240)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        full = self._measured_ledger_snapshot()
+        self.assertEqual(len(full), 2)
+
+        list(rebuild_history_stream_from(self.athlete, "ftp", today))
+
+        self.assertEqual(self._measured_ledger_snapshot(), full)
+        self.assertEqual(self.athlete.ftp, 228)
 
     def test_rebuild_history_stream_from_matches_a_full_rebuild_after_a_duplicate_change(self):
         # Issue #545's acceptance criterion: for a randomized history, rebuilding from the
@@ -3581,6 +3674,142 @@ class SanityCorroborationReplayTests(TestCase):
         )
         return activity
 
+    def _upload(self, day, power):
+        ride = self._ride("bike", date(2026, 1, day), power)
+        threshold_history.recompute_for_activity(ride)
+        return ride
+
+    def _check_upload_tail(self, power, expected):
+        probe = self._upload(25, power)
+        start = probe.start_date.date()
+        tail = [e for e in replay_full_history(self.athlete, "ftp") if e.current_from >= start]
+        self.assertEqual([(e.activity_id, e.value) for e in tail], [(probe.id, expected)])
+        self.assertEqual(replay_from(self.athlete, "ftp", start), tail)
+
+    def test_window_scans_do_not_fetch_the_athlete_per_activity(self):
+        from athletes.threshold_decay_recompute import _gather_candidates
+
+        self._set(ftp=250, threshold_window_days=20)
+        today = date(2026, 1, 21)
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            kind="manual",
+            value_numeric=250,
+            effective_from=date(2026, 1, 1),
+            current_from=date(2026, 1, 1),
+        )
+        for day in (19, 20, 21):
+            self._ride("bike", date(2026, 1, day), 200, 1)
+
+        for scan, dates in (
+            (current_window_value, (today,)),
+            (_gather_candidates, (today, today)),
+            (threshold_history.rejected_candidates, (today,)),
+            (threshold_history.candidate_statuses, (today - timedelta(days=2), today)),
+            (threshold_history.upcoming_drop, (today,)),
+        ):
+            with self.subTest(scan=scan.__name__), CaptureQueriesContext(connection) as queries:
+                scan(self.athlete, "ftp", *dates)
+                sql = [q["sql"] for q in queries]
+                self.assertTrue(any(f'FROM "{Record._meta.db_table}"' in q for q in sql))
+                self.assertFalse(any(f'FROM "{User._meta.db_table}"' in q for q in sql))
+
+    def test_window_counts_final_sample_after_clock_jump(self):
+        from athletes.threshold_decay_recompute import _gather_candidates
+
+        day = date(2026, 1, 1)
+        ride = self._ride("bike", day, 200, 1199)
+        Record.objects.create(activity=ride, t=1199, ts=ride.start_date + timedelta(hours=49), power=200)
+        candidate = current_window_value(self.athlete, "ftp", day)
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate.implied_value, 190)
+        statuses = threshold_history.candidate_statuses(self.athlete, "ftp", day, day)
+        self.assertEqual([s.implied_value for s in statuses], [190])
+        decay = _gather_candidates(self.athlete, "ftp", day, day)
+        self.assertEqual([c.implied_value for c in decay], [190])
+        self._set(ftp=74)
+        rejected = threshold_history.rejected_candidates(self.athlete, "ftp", day)
+        self.assertEqual([c.activity_id for c in rejected], [ride.id])
+
+    def test_delete_multisport_parent_invalidates_later_winner(self):
+        self._set(threshold_window_days=14)
+        self._upload(1, 189)
+        leg = self._upload(3, 242)
+        parent = Activity.objects.create(
+            athlete=self.athlete, sport="multisport", name="Triathlon", start_date=leg.start_date, moving_time=3600
+        )
+        leg.parent_activity = parent
+        leg.save(update_fields=["parent_activity"])
+        self._upload(5, 305)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        response = _bearer_client(self.athlete).delete(f"/v1/activities/{parent.id}")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(Activity.objects.filter(pk=leg.id).exists())
+        self._check_upload_tail(211, 200)
+
+    def test_delete_invalidates_later_winner(self):
+        self._set(threshold_window_days=14)
+        self._upload(1, 189)
+        middle = self._upload(3, 242)
+        self._upload(5, 305)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        response = _bearer_client(self.athlete).delete(f"/v1/activities/{middle.id}")
+        self.assertEqual(response.status_code, 204)
+        self._check_upload_tail(211, 200)
+
+    def test_accept_and_undo_invalidate_later_winners(self):
+        self._set(threshold_window_days=14)
+        today = date.today()
+        first = self._ride("bike", today - timedelta(days=4), 189)
+        rejected = self._ride("bike", today - timedelta(days=2), 316)
+        self._ride("bike", today, 211)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        anchors = ThresholdHistory.objects.filter(athlete=self.athlete, field="ftp", is_replay_anchor=True)
+        self.assertEqual(anchors.count(), 2)
+        self.assertIsNotNone(threshold_suggestions.accept(self.athlete, f"ftp:rejected:{rejected.id}"))
+        self.assertEqual(anchors.get().source_activity_id, first.id)
+
+        later = self._ride("bike", today + timedelta(days=1), 326)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        self.assertTrue(anchors.filter(source_activity=later).exists())
+        threshold_suggestions.undo_accept(self.athlete, "ftp", rejected.id)
+        self.assertEqual(anchors.get().source_activity_id, first.id)
+
+    def test_upload_order_does_not_determine_replay_reference(self):
+        self._set(threshold_window_days=14)
+        self._upload(5, 316)  # 300 W wins on upload but fails against the earlier 180 W ride.
+        self._upload(1, 189)
+        self._check_upload_tail(205, 195)
+
+    def test_upload_before_a_rebuilt_winner_invalidates_it(self):
+        self._set(threshold_window_days=14)
+        self._upload(5, 316)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        self._upload(1, 189)
+        self._check_upload_tail(205, 195)
+
+    def test_upload_winner_invalidated_by_a_backdated_correction(self):
+        self._set(threshold_window_days=14)
+        first = self._upload(1, 189)
+        self._upload(5, 237)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        anchors = ThresholdHistory.objects.filter(athlete=self.athlete, field="ftp", is_replay_anchor=True)
+        self.assertEqual(anchors.count(), 2)
+
+        # The correction rules out the 225 W ride. Only the earlier 180 W winner is still safe.
+        record_manual_value(self.athlete, "ftp", 130, effective_from=date(2026, 1, 3), as_of=date(2026, 1, 6))
+        self.assertEqual(anchors.get().source_activity_id, first.id)
+        self._check_upload_tail(158, 150)
+
+    def test_upload_after_a_lower_manual_edit_does_not_determine_replay_reference(self):
+        self._set(threshold_window_days=14)
+        self._upload(1, 264)  # 251 W stays best in replay.
+        edit = date(2026, 1, 2)
+        record_manual_value(self.athlete, "ftp", 180, effective_from=edit, as_of=edit)
+        self._upload(5, 237)  # 225 W wins against the upload profile.
+        self._check_upload_tail(326, 310)
+
     def test_replay_escapes_a_junk_low_seed_once_efforts_corroborate(self):
         junk = self._ride("bike", date(2026, 1, 1), 62)  # 59
         self._ride("bike", date(2026, 3, 1), 200)  # 190, nothing agrees yet
@@ -3633,10 +3862,36 @@ class SanityCorroborationReplayTests(TestCase):
 
         self.assertEqual([e.activity_id for e in entries], [real.id])
 
+    def test_main_replays_batch_complete_streams_and_report_each_activity(self):
+        start = date(2026, 1, 1)
+        for i in range(19):
+            self._ride("bike", start + timedelta(days=i), 0, duration_seconds=0)
+        # The last sample of the first batch is needed for a 20-minute effort.
+        ride = self._ride("bike", start + timedelta(days=19), 200, duration_seconds=1199)
+        Record.objects.create(activity=ride, t=1199, ts=ride.start_date + timedelta(hours=49), power=200)
+        self._ride("bike", start + timedelta(days=23), 180)
+
+        full, partial = [], []
+        for scan in (
+            threshold_history._replay_full_history_into(self.athlete, "ftp", full),
+            threshold_history._replay_from_into(self.athlete, "ftp", start + timedelta(days=10), partial),
+        ):
+            with CaptureQueriesContext(connection) as queries:
+                self.assertEqual(list(scan), [(i, 21) for i in range(1, 22)])
+            sql = [q["sql"] for q in queries]
+            self.assertEqual(sum(f'FROM "{Record._meta.db_table}"' in q for q in sql), 2)
+            self.assertFalse(any(f'FROM "{User._meta.db_table}"' in q for q in sql))
+
+        self.assertEqual([entry.activity_id for entry in full], [ride.id])
+        self.assertEqual(partial, full)
+
     def test_replay_from_counts_corroborators_from_before_the_scan_start(self):
         self._set(threshold_window_days=10)
         junk = self._ride("bike", date(2025, 12, 20), 62)  # 59
-        self._ride("bike", date(2026, 1, 5), 200)  # r1 190, before the scan start
+        empty = self._ride("bike", date(2026, 1, 4), 0, duration_seconds=0)
+        r1 = self._ride("bike", date(2026, 1, 5), 200, duration_seconds=1199)
+        # The final sample completes the 20-minute effort after a device clock jump.
+        Record.objects.create(activity=r1, t=1199, ts=r1.start_date + timedelta(hours=49), power=200)
         self._ride("bike", date(2026, 1, 9), 210)  # r2 200
         r3 = self._ride("bike", date(2026, 1, 14), 220)  # 209
         t = self._ride("bike", date(2026, 1, 20), 253)  # 240
@@ -3654,9 +3909,15 @@ class SanityCorroborationReplayTests(TestCase):
                 effective_from=on,
                 current_from=on,
                 kind="measured",
+                is_replay_anchor=True,
             )
 
-        from_entries = replay_from(self.athlete, "ftp", from_date)
+        with patch.object(
+            threshold_history, "_batched_records_for", wraps=threshold_history._batched_records_for
+        ) as batch:
+            from_entries = replay_from(self.athlete, "ftp", from_date)
+
+        batch.assert_any_call([empty, r1])
 
         self.assertEqual(from_entries, [e for e in full if e.current_from >= from_date])
         self.assertEqual([e.activity_id for e in from_entries], [t.id])

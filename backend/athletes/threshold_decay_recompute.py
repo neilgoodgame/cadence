@@ -104,7 +104,8 @@ def _gather_candidates(athlete: User, field: str, window_start: date, end: date)
     use, just reused here rather than re-implemented (issue #485 slice 3)."""
     accepted_ids = _accepted_activity_ids(athlete, field)
     activities = list(
-        Activity.objects.filter(
+        Activity.objects.select_related("athlete")
+        .filter(
             athlete=athlete,
             sport=FIELD_SPORT[field],
             primary_activity__isnull=True,

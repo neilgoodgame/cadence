@@ -141,10 +141,23 @@ public class ThresholdHistoryService {
 					decayRecomputeService.resimulateSuffix(athlete, field, asOf);
 				}
 				else {
+					thresholdHistoryRepository.invalidateReplayAnchors(athlete.getId(), field, asOf);
 					recomputeAndRecord(athlete, field, asOf);
 				}
 			}
 		}
+	}
+
+	/** Called inside the transaction that changes the replay inputs, including each imported activity. */
+	public void invalidateActivityAnchors(Activity activity) {
+		for (ThresholdField field : ThresholdField.forSport(activity.getSport())) {
+			invalidateReplayAnchors(activity.getAthlete().getId(), field, dateOf(activity));
+		}
+	}
+
+	public void invalidateReplayAnchors(String athleteId, ThresholdField field, LocalDate since) {
+		rebuildLock.acquire(athleteId);
+		thresholdHistoryRepository.invalidateReplayAnchors(athleteId, field, since);
 	}
 
 	private static boolean fieldAppliesTo(ThresholdField field, Activity activity) {
@@ -285,6 +298,9 @@ public class ThresholdHistoryService {
 		// between on the old rule (issue #605 review). The preview's "before" side is read here,
 		// before the row exists - see ThresholdDecayRecomputeService.stepQualificationDiff.
 		boolean decayOn = athlete.isThresholdDecayEnabled();
+		if (!preview && !decayOn) {
+			thresholdHistoryRepository.invalidateReplayAnchors(athlete.getId(), field, givenDate);
+		}
 		List<ThresholdDecay.Step> baselineSteps = decayOn && preview
 				? decayRecomputeService.simulateSuffixSteps(athlete, field, givenDate, today)
 				: List.of();
@@ -584,6 +600,7 @@ public class ThresholdHistoryService {
 			row.setSourceActivity(activityRepository.getReferenceById(entry.activityId()));
 			row.setEffectiveFrom(entry.effectiveFrom());
 			row.setCurrentFrom(entry.currentFrom());
+			row.setReplayAnchor(entry.currentFrom().equals(entry.effectiveFrom()));
 			row.setKind(ThresholdHistoryKind.MEASURED);
 			if (field == ThresholdField.THRESHOLD_PACE) {
 				row.setValuePace(secondsToMmss(entry.value()));
@@ -644,6 +661,7 @@ public class ThresholdHistoryService {
 			row.setSourceActivity(activityRepository.getReferenceById(entry.activityId()));
 			row.setEffectiveFrom(entry.effectiveFrom());
 			row.setCurrentFrom(entry.currentFrom());
+			row.setReplayAnchor(entry.currentFrom().equals(entry.effectiveFrom()));
 			row.setKind(ThresholdHistoryKind.MEASURED);
 			if (field == ThresholdField.THRESHOLD_PACE) {
 				row.setValuePace(secondsToMmss(entry.value()));
