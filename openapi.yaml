@@ -918,6 +918,11 @@ paths:
           description: Deleted.
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: A threshold rebuild is in progress. Retry the deletion after it finishes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /v1/activities/{id}/laps:
     parameters:

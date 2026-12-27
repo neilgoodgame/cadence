@@ -58,6 +58,7 @@ from athletes.models import (
     ThresholdHistory,
     ZoneSet,
 )
+from athletes.threshold_history import invalidate_activity_anchors, invalidate_replay_anchors
 from athletes.zones import reference_for
 from courses.models import Course
 from gear.mileage import add_bike_totals, gear_time_seconds, round_hours
@@ -396,115 +397,118 @@ def _import_activities(
                     progress.tick()
                     continue
 
-                activity = Activity.objects.create(
-                    athlete_id=athlete_id,
-                    sport=ar["sport"],
-                    environment=ar.get("environment") or "outdoor",
-                    has_gps=ar.get("has_gps") or False,
-                    name=ar["name"],
-                    start_date=start_date,
-                    source=ar.get("source") or "",
-                    device=ar.get("device") or "",
-                    moving_time=ar.get("moving_time") or 0,
-                    # The export format predates elapsed_seconds, so there's nothing better to
-                    # restore from than moving_time - same fallback as any other ingest path
-                    # lacking it.
-                    elapsed_seconds=ar.get("elapsed_seconds") or ar.get("moving_time") or 0,
-                    distance_km=ar.get("distance_km") or 0,
-                    distance_source=ar.get("distance_source") or "gps",
-                    power_source=ar.get("power_source") or "",
-                    avg_power=ar.get("avg_power"),
-                    norm_power=ar.get("norm_power"),
-                    intensity=ar.get("intensity"),
-                    tss=ar.get("tss") or 0,
-                    avg_hr=ar.get("avg_hr"),
-                    max_hr=ar.get("max_hr"),
-                    ascent=ar.get("ascent"),
-                    max_power=ar.get("max_power"),
-                    avg_cadence=ar.get("avg_cadence"),
-                    max_cadence=ar.get("max_cadence"),
-                    max_speed=ar.get("max_speed"),
-                    total_descent=ar.get("total_descent"),
-                    elevation_min=ar.get("elevation_min"),
-                    elevation_max=ar.get("elevation_max"),
-                    calories=ar.get("calories"),
-                    trimp=ar.get("trimp"),
-                    avg_left_balance_pct=ar.get("avg_left_balance_pct"),
-                    start_weight_kg=ar.get("start_weight_kg"),
-                    end_weight_kg=ar.get("end_weight_kg"),
-                    fluids_ml=ar.get("fluids_ml"),
-                    avg_air_temp=ar.get("avg_air_temp"),
-                    avg_humidity=ar.get("avg_humidity"),
-                    avg_heat_strain=ar.get("avg_heat_strain"),
-                    max_heat_strain=ar.get("max_heat_strain"),
-                    avg_core_temp=ar.get("avg_core_temp"),
-                    max_core_temp=ar.get("max_core_temp"),
-                    avg_skin_temp=ar.get("avg_skin_temp"),
-                    max_skin_temp=ar.get("max_skin_temp"),
-                    aerobic_training_effect=ar.get("aerobic_training_effect"),
-                    anaerobic_training_effect=ar.get("anaerobic_training_effect"),
-                    training_effect_label=ar.get("training_effect_label") or "",
-                    decoupling_pct=ar.get("decoupling_pct"),
-                    ef_first=ar.get("ef_first"),
-                    ef_second=ar.get("ef_second"),
-                    steady_seconds=ar.get("steady_seconds"),
-                    decoupling_qualified=ar.get("decoupling_qualified") or False,
-                    decoupling_reasons=ar.get("decoupling_reasons") or [],
-                    decoupling_vi=ar.get("decoupling_vi"),
-                    decoupling_if=ar.get("decoupling_if"),
-                    decoupling_avg_temp=ar.get("decoupling_avg_temp"),
-                    decoupling_avg_core=ar.get("decoupling_avg_core"),
-                    decoupling_avg_skin=ar.get("decoupling_avg_skin"),
-                    decoupling_warm=ar.get("decoupling_warm") or False,
-                    decoupling_hot=ar.get("decoupling_hot") or False,
-                    decoupling_hr_coverage_pct=ar.get("decoupling_hr_coverage_pct"),
-                    decoupling_power_coverage_pct=ar.get("decoupling_power_coverage_pct"),
-                    decoupling_halves=ar.get("decoupling_halves") or [],
-                    workout_id=workouts_by_old_id.get(ar.get("workout_id")),
-                    bike_id=bikes_by_old_id.get(ar.get("bike_id")),
-                    shoe_id=shoes_by_old_id.get(ar.get("shoe_id")),
-                )
+                # Imports can stop between activities. Commit each stream and its invalidation together.
+                with transaction.atomic():
+                    activity = Activity.objects.create(
+                        athlete_id=athlete_id,
+                        sport=ar["sport"],
+                        environment=ar.get("environment") or "outdoor",
+                        has_gps=ar.get("has_gps") or False,
+                        name=ar["name"],
+                        start_date=start_date,
+                        source=ar.get("source") or "",
+                        device=ar.get("device") or "",
+                        moving_time=ar.get("moving_time") or 0,
+                        # The export format predates elapsed_seconds, so there's nothing better to
+                        # restore from than moving_time - same fallback as any other ingest path
+                        # lacking it.
+                        elapsed_seconds=ar.get("elapsed_seconds") or ar.get("moving_time") or 0,
+                        distance_km=ar.get("distance_km") or 0,
+                        distance_source=ar.get("distance_source") or "gps",
+                        power_source=ar.get("power_source") or "",
+                        avg_power=ar.get("avg_power"),
+                        norm_power=ar.get("norm_power"),
+                        intensity=ar.get("intensity"),
+                        tss=ar.get("tss") or 0,
+                        avg_hr=ar.get("avg_hr"),
+                        max_hr=ar.get("max_hr"),
+                        ascent=ar.get("ascent"),
+                        max_power=ar.get("max_power"),
+                        avg_cadence=ar.get("avg_cadence"),
+                        max_cadence=ar.get("max_cadence"),
+                        max_speed=ar.get("max_speed"),
+                        total_descent=ar.get("total_descent"),
+                        elevation_min=ar.get("elevation_min"),
+                        elevation_max=ar.get("elevation_max"),
+                        calories=ar.get("calories"),
+                        trimp=ar.get("trimp"),
+                        avg_left_balance_pct=ar.get("avg_left_balance_pct"),
+                        start_weight_kg=ar.get("start_weight_kg"),
+                        end_weight_kg=ar.get("end_weight_kg"),
+                        fluids_ml=ar.get("fluids_ml"),
+                        avg_air_temp=ar.get("avg_air_temp"),
+                        avg_humidity=ar.get("avg_humidity"),
+                        avg_heat_strain=ar.get("avg_heat_strain"),
+                        max_heat_strain=ar.get("max_heat_strain"),
+                        avg_core_temp=ar.get("avg_core_temp"),
+                        max_core_temp=ar.get("max_core_temp"),
+                        avg_skin_temp=ar.get("avg_skin_temp"),
+                        max_skin_temp=ar.get("max_skin_temp"),
+                        aerobic_training_effect=ar.get("aerobic_training_effect"),
+                        anaerobic_training_effect=ar.get("anaerobic_training_effect"),
+                        training_effect_label=ar.get("training_effect_label") or "",
+                        decoupling_pct=ar.get("decoupling_pct"),
+                        ef_first=ar.get("ef_first"),
+                        ef_second=ar.get("ef_second"),
+                        steady_seconds=ar.get("steady_seconds"),
+                        decoupling_qualified=ar.get("decoupling_qualified") or False,
+                        decoupling_reasons=ar.get("decoupling_reasons") or [],
+                        decoupling_vi=ar.get("decoupling_vi"),
+                        decoupling_if=ar.get("decoupling_if"),
+                        decoupling_avg_temp=ar.get("decoupling_avg_temp"),
+                        decoupling_avg_core=ar.get("decoupling_avg_core"),
+                        decoupling_avg_skin=ar.get("decoupling_avg_skin"),
+                        decoupling_warm=ar.get("decoupling_warm") or False,
+                        decoupling_hot=ar.get("decoupling_hot") or False,
+                        decoupling_hr_coverage_pct=ar.get("decoupling_hr_coverage_pct"),
+                        decoupling_power_coverage_pct=ar.get("decoupling_power_coverage_pct"),
+                        decoupling_halves=ar.get("decoupling_halves") or [],
+                        workout_id=workouts_by_old_id.get(ar.get("workout_id")),
+                        bike_id=bikes_by_old_id.get(ar.get("bike_id")),
+                        shoe_id=shoes_by_old_id.get(ar.get("shoe_id")),
+                    )
 
-                Lap.objects.bulk_create(
-                    [
-                        Lap(
-                            activity=activity,
-                            index=lap["index"],
-                            duration=lap["duration"],
-                            distance_km=lap["distance_km"],
-                            avg_hr=lap.get("avg_hr"),
-                            avg_power=lap.get("avg_power"),
-                        )
-                        for lap in entry.get("laps") or []
-                    ]
-                )
+                    Lap.objects.bulk_create(
+                        [
+                            Lap(
+                                activity=activity,
+                                index=lap["index"],
+                                duration=lap["duration"],
+                                distance_km=lap["distance_km"],
+                                avg_hr=lap.get("avg_hr"),
+                                avg_power=lap.get("avg_power"),
+                            )
+                            for lap in entry.get("laps") or []
+                        ]
+                    )
 
-                # "durability" is embedded in the activity dict itself (ActivitySerializer's
-                # own SerializerMethodField), not a sibling entry key like "laps"/"streams" -
-                # see ActivitySerializer.get_durability.
-                ActivityDurability.objects.bulk_create(
-                    [
-                        ActivityDurability(
-                            activity=activity,
-                            athlete_id=athlete_id,
-                            sport=activity.sport,
-                            basis="kj" if activity.sport == "bike" else "minutes",
-                            threshold=row["threshold"],
-                            window_s=row["window_s"],
-                            power=row["power"],
-                            start_offset_s=row["start_offset_s"],
-                            activity_date=start_date.date(),
-                        )
-                        for row in ar.get("durability") or []
-                    ]
-                )
+                    # "durability" is embedded in the activity dict itself (ActivitySerializer's
+                    # own SerializerMethodField), not a sibling entry key like "laps"/"streams" -
+                    # see ActivitySerializer.get_durability.
+                    ActivityDurability.objects.bulk_create(
+                        [
+                            ActivityDurability(
+                                activity=activity,
+                                athlete_id=athlete_id,
+                                sport=activity.sport,
+                                basis="kj" if activity.sport == "bike" else "minutes",
+                                threshold=row["threshold"],
+                                window_s=row["window_s"],
+                                power=row["power"],
+                                start_offset_s=row["start_offset_s"],
+                                activity_date=start_date.date(),
+                            )
+                            for row in ar.get("durability") or []
+                        ]
+                    )
 
-                records = _build_records(activity, start_date, entry.get("streams") or {})
-                if records:
-                    Record.objects.bulk_create(records, batch_size=5000)
+                    records = _build_records(activity, start_date, entry.get("streams") or {})
+                    if records:
+                        Record.objects.bulk_create(records, batch_size=5000)
 
-                for tag_name in ar.get("tags") or []:
-                    _attach_tag(activity, athlete_id, tag_name)
+                    for tag_name in ar.get("tags") or []:
+                        _attach_tag(activity, athlete_id, tag_name)
+                    invalidate_activity_anchors(activity)
 
                 activity_id_map[ar["id"]] = activity.id
                 existing_by_key[key] = activity.id
@@ -528,7 +532,10 @@ def _resolve_deferred_links(deferred_links: list[tuple[str, str, bool]], activit
         if is_parent:
             Activity.objects.filter(pk=new_child_id).update(parent_activity_id=new_target_id)
         else:
-            Activity.objects.filter(pk=new_child_id).update(primary_activity_id=new_target_id)
+            with transaction.atomic():
+                child = Activity.objects.get(pk=new_child_id)
+                invalidate_activity_anchors(child)
+                Activity.objects.filter(pk=new_child_id).update(primary_activity_id=new_target_id)
 
 
 def _add_imported_bike_totals(new_activity_ids: list[str]) -> None:
@@ -758,7 +765,14 @@ def _import_threshold_history(
             )
             counts["threshold_history_imported"] += 1
             progress.tick()
-    ThresholdHistory.objects.bulk_create(entries, batch_size=500)
+    earliest = {}
+    for entry in entries:
+        if entry.kind == "manual":
+            earliest[entry.field] = min(earliest.get(entry.field, entry.effective_from), entry.effective_from)
+    with transaction.atomic():
+        for field, since in earliest.items():
+            invalidate_replay_anchors(athlete_id, field, since)
+        ThresholdHistory.objects.bulk_create(entries, batch_size=500)
 
 
 def _import_threshold_exclusions(
@@ -784,7 +798,16 @@ def _import_threshold_exclusions(
             entries.append(
                 ExcludedThresholdCandidate(athlete_id=athlete_id, field=row["field"], activity_id=new_activity_id)
             )
-    ExcludedThresholdCandidate.objects.bulk_create(entries, batch_size=500, ignore_conflicts=True)
+    # A deduplicated import can still exclude an existing activity.
+    starts = dict(Activity.objects.filter(pk__in=[e.activity_id for e in entries]).values_list("id", "start_date"))
+    earliest = {}
+    for entry in entries:
+        day = starts[entry.activity_id].date()
+        earliest[entry.field] = min(earliest.get(entry.field, day), day)
+    with transaction.atomic():
+        for field, since in earliest.items():
+            invalidate_replay_anchors(athlete_id, field, since)
+        ExcludedThresholdCandidate.objects.bulk_create(entries, batch_size=500, ignore_conflicts=True)
 
 
 def _import_best_efforts(

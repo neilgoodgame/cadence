@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import date
 
 from django.core.cache import cache
+from django.db import transaction
 
 from accounts.models import User
 
@@ -29,6 +30,7 @@ from .threshold_history import (
     _latest_entry,
     _record_candidate,
     _seconds_to_mmss,
+    invalidate_replay_anchors,
     refresh_field,
     rejected_candidates,
     upcoming_drop,
@@ -164,6 +166,7 @@ def _find_suggestion(athlete: User, suggestion_id: str) -> dict | None:
     return next((s for s in list_suggestions(athlete) if s["id"] == suggestion_id), None)
 
 
+@transaction.atomic
 def accept(athlete: User, suggestion_id: str) -> ThresholdHistory | None:
     """Accepts a "rejected" suggestion: records it as a real ledger entry (bypassing the sanity
     band this once and forever after, via AcceptedThresholdCandidate - see
@@ -182,12 +185,14 @@ def accept(athlete: User, suggestion_id: str) -> ThresholdHistory | None:
     if candidate is None:
         return None
 
+    invalidate_replay_anchors(athlete.id, field, candidate.date)
     AcceptedThresholdCandidate.objects.get_or_create(athlete=athlete, field=field, activity_id=activity_id)
     _record_candidate(athlete, field, candidate, current_from=date.today())
     invalidate(athlete.id)
     return _latest_entry(athlete, field)
 
 
+@transaction.atomic
 def undo_accept(athlete: User, field: str, activity_id: str) -> None:
     """Removes the AcceptedThresholdCandidate override and re-runs the normal windowed recompute
     - the candidate goes back to being sanity-filtered like any other activity, which may or may
@@ -200,7 +205,11 @@ def undo_accept(athlete: User, field: str, activity_id: str) -> None:
     the very candidate being undone; recomputing without restoring it first would compare the
     rejected candidate against itself (0% deviation, trivially "within band"), silently
     re-accepting it."""
-    AcceptedThresholdCandidate.objects.filter(athlete=athlete, field=field, activity_id=activity_id).delete()
+    override = AcceptedThresholdCandidate.objects.filter(athlete=athlete, field=field, activity_id=activity_id)
+    start = override.values_list("activity__start_date", flat=True).first()
+    if start:
+        invalidate_replay_anchors(athlete.id, field, start.date())
+    override.delete()
     ThresholdHistory.objects.filter(athlete=athlete, field=field, source_activity_id=activity_id).delete()
     latest = _latest_entry(athlete, field)
     if latest is None:

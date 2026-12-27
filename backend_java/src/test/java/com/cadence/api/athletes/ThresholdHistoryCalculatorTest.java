@@ -752,6 +752,7 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		entry.setSourceActivity(source);
 		entry.setEffectiveFrom(effectiveFrom);
 		entry.setCurrentFrom(currentFrom);
+		entry.setReplayAnchor(currentFrom.equals(effectiveFrom));
 		entry.setKind(ThresholdHistoryKind.MEASURED);
 		return thresholdHistoryRepository.save(entry);
 	}
@@ -873,6 +874,7 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 			var row = newEntry(owner, ThresholdField.FTP, activities.get(entry.activityId()), (int) entry.value(),
 					entry.effectiveFrom(), ThresholdHistoryKind.MEASURED);
 			row.setCurrentFrom(entry.currentFrom());
+			row.setReplayAnchor(entry.currentFrom().equals(entry.effectiveFrom()));
 			thresholdHistoryRepository.save(row);
 		}
 		for (int offset : offsets) {

@@ -575,6 +575,52 @@ class ImportReaderIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void importInvalidatesOnlyAffectedReplayAnchors() throws Exception {
+		User source = newUser("import-anchor-source@example.cc");
+		User target = newUser("import-anchor-target@example.cc");
+		Activity ride = new Activity();
+		ride.setAthlete(source);
+		ride.setSport(Sport.BIKE);
+		ride.setName("Ride");
+		ride.setStartDate(Instant.parse("2026-01-01T07:00:00Z"));
+		activityRepository.save(ride);
+		LocalDate day = LocalDate.of(2026, 1, 3);
+		ThresholdHistory manual = new ThresholdHistory();
+		manual.setAthlete(source);
+		manual.setField(ThresholdField.CRITICAL_RUN_POWER);
+		manual.setKind(ThresholdHistoryKind.MANUAL);
+		manual.setValueNumeric(210);
+		manual.setEffectiveFrom(day);
+		manual.setCurrentFrom(day);
+		thresholdHistoryRepository.save(manual);
+		for (ThresholdField field : ThresholdField.values()) {
+			ThresholdHistory row = new ThresholdHistory();
+			row.setAthlete(target);
+			row.setField(field);
+			row.setKind(ThresholdHistoryKind.MEASURED);
+			row.setValueNumeric(230);
+			row.setEffectiveFrom(day.plusDays(2));
+			row.setCurrentFrom(day.plusDays(2));
+			row.setReplayAnchor(true);
+			thresholdHistoryRepository.save(row);
+		}
+		Path path = Files.createTempFile("import-anchors", ".json.gz");
+		try {
+			try (JsonGenerator generator = jsonMapper.createGenerator(
+					new GZIPOutputStream(new BufferedOutputStream(Files.newOutputStream(path))), JsonEncoding.UTF8)) {
+				exportWriter.write(source.getId(), null, generator);
+			}
+			importReader.read(target.getId(), path);
+			for (ThresholdField field : ThresholdField.values()) {
+				var row = thresholdHistoryRepository.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(target.getId(), field).getFirst();
+				assertThat(row.isReplayAnchor()).as(field.toString()).isEqualTo(field == ThresholdField.THRESHOLD_PACE);
+			}
+		} finally {
+			Files.deleteIfExists(path);
+		}
+	}
+
+	@Test
 	void aManuallyEnteredValueRoundTripsWithNoSourceActivity() throws Exception {
 		// sourceActivity=null (see ThresholdHistoryService.recordManualValue) - not a malformed
 		// or unmapped reference, so this must NOT be treated as a dangling link and skipped.

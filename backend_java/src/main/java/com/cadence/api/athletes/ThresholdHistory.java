@@ -100,6 +100,9 @@ public class ThresholdHistory {
 	@Column(name = "is_correction_only", nullable = false)
 	private boolean correctionOnly = false;
 
+	@Column(name = "is_replay_anchor", nullable = false)
+	private boolean replayAnchor;
+
 	@jakarta.persistence.PrePersist
 	private void onCreate() {
 		if (createdAt == null) {
@@ -185,6 +188,14 @@ public class ThresholdHistory {
 
 	public void setKind(ThresholdHistoryKind kind) {
 		this.kind = kind;
+	}
+
+	public boolean isReplayAnchor() {
+		return replayAnchor;
+	}
+
+	public void setReplayAnchor(boolean replayAnchor) {
+		this.replayAnchor = replayAnchor;
 	}
 
 	public boolean isCorrectionOnly() {

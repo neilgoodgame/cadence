@@ -254,6 +254,7 @@ public class ThresholdSuggestionService {
 			return null;
 		}
 
+		thresholdHistoryService.invalidateReplayAnchors(athlete.getId(), field, candidate.date());
 		if (acceptedRepository.findByAthleteIdAndFieldAndActivityId(athlete.getId(), field, activityId).isEmpty()) {
 			AcceptedThresholdCandidate accepted = new AcceptedThresholdCandidate();
 			accepted.setAthlete(athlete);
@@ -281,6 +282,9 @@ public class ThresholdSuggestionService {
 	 * it. */
 	@Transactional
 	public void undoAccept(User athlete, ThresholdField field, String activityId) {
+		acceptedRepository.findByAthleteIdAndFieldAndActivityId(athlete.getId(), field, activityId)
+				.ifPresent(override -> thresholdHistoryService.invalidateReplayAnchors(athlete.getId(), field,
+						ThresholdHistoryCalculator.dateOf(override.getActivity())));
 		acceptedRepository.deleteByAthleteIdAndFieldAndActivityId(athlete.getId(), field, activityId);
 		thresholdHistoryRepository.deleteByAthleteIdAndFieldAndSourceActivityId(athlete.getId(), field, activityId);
 		ThresholdHistory latest = thresholdHistoryRepository

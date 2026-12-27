@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from itertools import chain
 
 from django.db import transaction
@@ -464,7 +464,7 @@ def _replay_into(
     real current_value change, by the activity_date that discovered it, is more recent - exactly
     the "latest non-decayed row" anchor concept threshold_decay_recompute.py's resimulate_suffix
     already uses, applied here without disturbing window-max selection at all."""
-    # A measured winner on its own date dominates every earlier candidate and sets the
+    # A replay-confirmed winner on its own date dominates earlier candidates and sets the
     # reference. Later promotions, tied efforts and losing manual rows cannot be inferred
     # from the ledger. Resume after that winner and replay every subsequent activity (#744).
     span = timedelta(days=athlete.threshold_window_days)
@@ -476,6 +476,7 @@ def _replay_into(
                 athlete=athlete,
                 field=field,
                 kind="measured",
+                is_replay_anchor=True,
                 current_from__lt=scan_start,
                 effective_from=F("current_from"),
                 source_activity__isnull=False,
@@ -748,6 +749,25 @@ def _recompute_and_record(athlete: User, field: str, as_of: date | None = None) 
     return True
 
 
+def invalidate_activity_anchors(activity: Activity) -> None:
+    """Call in the same transaction as a change to the activities available to replay."""
+    for field, sport in FIELD_SPORT.items():
+        if activity.sport == sport:
+            invalidate_replay_anchors(activity.athlete_id, field, activity.start_date.astimezone(UTC).date())
+
+
+def invalidate_replay_anchors(athlete_id: str, field: str, since: date) -> None:
+    rebuild_lock.acquire(athlete_id)
+    _invalidate_replay_anchors(athlete_id, field, since)
+
+
+def _invalidate_replay_anchors(athlete_id: str, field: str, since: date) -> None:
+    # Even an upload that writes no ledger row can change the chronological winners.
+    ThresholdHistory.objects.filter(
+        athlete_id=athlete_id, field=field, is_replay_anchor=True, current_from__gte=since
+    ).update(is_replay_anchor=False)
+
+
 @transaction.atomic  # holds the athlete's rebuild lock to the end, as Java's @Transactional
 def recompute_for_activity(activity: Activity) -> None:
     """Checks whether `activity`'s own effort changes the athlete's current window value for
@@ -773,6 +793,7 @@ def recompute_for_activity(activity: Activity) -> None:
 
                 resimulate_suffix(athlete, field, activity.start_date.date())
             else:
+                _invalidate_replay_anchors(athlete.id, field, activity.start_date.date())
                 _recompute_and_record(athlete, field, as_of=activity.start_date.date())
 
 
@@ -979,6 +1000,8 @@ def record_manual_value(
     with transaction.atomic():
         if not preview:
             rebuild_lock.acquire(athlete.id)
+        if not preview and not decay_on:
+            _invalidate_replay_anchors(athlete.id, field, given_date)
         # The preview's "before" side, read before the row exists - see step_qualification_diff.
         baseline_steps = simulate_suffix_steps(athlete, field, given_date, today) if decay_on and preview else []
 
@@ -1186,6 +1209,7 @@ def rebuild_history_stream(athlete: User, field: str) -> Iterator[tuple[int, int
             source_activity_id=entry.activity_id,
             effective_from=entry.effective_from,
             current_from=entry.current_from,
+            is_replay_anchor=entry.current_from == entry.effective_from,
             kind="measured",
         )
         for entry in entries
@@ -1240,6 +1264,7 @@ def rebuild_history_stream_from(athlete: User, field: str, from_date: date) -> I
             source_activity_id=entry.activity_id,
             effective_from=entry.effective_from,
             current_from=entry.current_from,
+            is_replay_anchor=entry.current_from == entry.effective_from,
             kind="measured",
         )
         for entry in entries
