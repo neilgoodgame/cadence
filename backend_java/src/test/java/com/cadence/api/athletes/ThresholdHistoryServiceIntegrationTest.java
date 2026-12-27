@@ -50,6 +50,8 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 	@Autowired
 	private ThresholdHistoryCalculator calculator;
 	@Autowired
+	private ThresholdDecayRecomputeService decayRecomputeService;
+	@Autowired
 	private TssRecomputeService tssRecomputeService;
 
 	private User newAthlete(String email) {
@@ -920,6 +922,13 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 		assertThat(candidate.impliedValue()).isEqualTo(190);
 		assertThat(calculator.candidateStatuses(owner, ThresholdField.FTP, day, day))
 				.extracting(ThresholdHistoryCalculator.CandidateStatusEntry::impliedValue).containsExactly(190.0);
+		owner.setThresholdDecayEnabled(true);
+		assertThat(decayRecomputeService.simulateSuffixSteps(owner, ThresholdField.FTP, day, day))
+				.singleElement().satisfies(step -> {
+					assertThat(step.activityId()).isEqualTo(ride.getId());
+					assertThat(step.value()).isEqualTo(190);
+				});
+		owner.setThresholdDecayEnabled(false);
 		owner.setFtp(74);
 		assertThat(calculator.rejectedCandidates(owner, ThresholdField.FTP, day))
 				.extracting(ThresholdHistoryCalculator.RejectedCandidate::activityId).containsExactly(ride.getId());
