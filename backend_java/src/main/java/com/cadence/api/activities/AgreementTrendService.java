@@ -150,7 +150,7 @@ public class AgreementTrendService {
 		skipped.put("insufficient_overlap", 0);
 
 		// activities is startDate-ordered (findForAgreementTrend's own "order by a.startDate"), so
-		// each chunk's first/last give its own span cheaply - see batchedRecordsFor's own Javadoc
+		// each chunk's first/last give its own span cheaply - see batchedPrimarySeriesFor's Javadoc
 		// below for the padding rationale.
 		for (List<Activity> chunk : chunked(activities)) {
 			Map<String, ActivitySourceService.TaggedSeriesLookup> lookups = sourceService.loadTaggedSeriesLookups(chunk);
@@ -217,9 +217,7 @@ public class AgreementTrendService {
 	 * should be one of {@link #chunked}'s pieces, not a whole request's activities at once - the
 	 * ts bound is derived from the chunk's own (startDate-ordered) activities, both to keep
 	 * partition pruning tight and to bound how many activities' records are held in memory at
-	 * once (see {@link ActivityRepository#findForAgreementTrend}, {@link
-	 * com.cadence.api.athletes.ThresholdHistoryCalculator#batchedRecordsFor} for the same
-	 * convention over a different field set). */
+	 * once. */
 	private Map<String, ActivitySourceService.PrimarySeriesLookup> batchedPrimarySeriesFor(List<Activity> chunk) {
 		if (chunk.isEmpty()) {
 			return Map.of();

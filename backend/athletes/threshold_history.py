@@ -219,23 +219,17 @@ def _chunked(activities: Sequence[Activity], size: int = _RECORD_BATCH_SIZE) -> 
 
 
 def _batched_records_for(
-    chunk: Sequence[Activity], *, complete_streams: bool = False
+    chunk: Sequence[Activity],
 ) -> dict[str, list[tuple[int, int | None, float | None]]]:
-    """Fetch records for a start-date-ordered chunk in one query (#500).
+    """Read complete streams in one query per chunk (#500, #741).
 
-    The default time bounds let PostgreSQL prune monthly partitions. Replay requests
-    complete streams to match full history even after a pause or device clock jump.
-    That scans all partitions once per chunk instead of once per activity.
+    Activity dates select the window. A pause or clock jump can put individual
+    samples outside it, so every scan selects records by activity ID alone.
     """
     if not chunk:
         return {}
     activity_ids = [a.id for a in chunk]
     records = Record.objects.filter(activity_id__in=activity_ids)
-    if not complete_streams:
-        records = records.filter(
-            ts__gte=chunk[0].start_date - timedelta(days=1),
-            ts__lt=chunk[-1].start_date + timedelta(days=2),
-        )
     rows = records.order_by("activity_id", "t").values_list("activity_id", "t", "power", "distance_km")
     batched: dict[str, list[tuple[int, int | None, float | None]]] = {}
     for activity_id, t, power, distance_km in rows:
@@ -246,7 +240,7 @@ def _batched_records_for(
 def _replay_values(activities: Sequence[Activity], field: str) -> Iterator[tuple[Activity, float | None]]:
     """Preserve scan order and yield once per activity, including empty streams."""
     for chunk in _chunked(activities):
-        records = _batched_records_for(chunk, complete_streams=True)
+        records = _batched_records_for(chunk)
         for activity in chunk:
             detail = _implied_value_detail(activity, field, records.get(activity.id, []))
             yield activity, detail.value if detail is not None else None

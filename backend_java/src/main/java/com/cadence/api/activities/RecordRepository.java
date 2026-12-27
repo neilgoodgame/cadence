@@ -102,26 +102,6 @@ public interface RecordRepository extends JpaRepository<Record, RecordId> {
 			+ "where r.id.activityId = :activityId order by r.t")
 	List<PowerTimeDistance> findPowerTimeDistanceByActivityIdOrderByT(@Param("activityId") String activityId);
 
-	/** Same three columns, but for *every* activity in `activityIds` at once, scoped by
-	 * `[tsStart, tsEnd)` - one query instead of one per activity (see issue #500: a threshold-
-	 * calibration scan over a whole year of activities timed out/502'd, because each per-activity
-	 * findByActivityIdOrderByT-style call has no ts predicate to prune on, so it fans out across
-	 * every one of record's ~126 monthly partitions - cheap once, ruinous once per activity in a
-	 * ~100-200-activity request). Callers pad tsEnd past the activity window's own end (an
-	 * activity starting right at the edge can still have records running past it) - generous
-	 * padding still prunes to a handful of partitions, nowhere near all of them. Grouped by
-	 * activity id in application code; ordered by t within each activity for callers (durations/
-	 * best-effort scans) that need it in series order. */
-	interface PowerTimeDistanceRow extends PowerTimeDistance {
-		String getActivityId();
-	}
-
-	@Query("select r.id.activityId as activityId, r.t as t, r.power as power, r.distanceKm as distanceKm "
-			+ "from Record r where r.id.activityId in :activityIds and r.id.ts >= :tsStart and r.id.ts < :tsEnd "
-			+ "order by r.id.activityId, r.t")
-	List<PowerTimeDistanceRow> findPowerTimeDistanceByActivityIdInAndTsBetween(
-			@Param("activityIds") List<String> activityIds, @Param("tsStart") Instant tsStart, @Param("tsEnd") Instant tsEnd);
-
 	/** A concrete projection avoids a Spring proxy per sample during whole-history scans. */
 	record ReplaySample(String activityId, int t, Integer power, Double distanceKm) implements PowerTimeDistance {
 		@Override
@@ -140,15 +120,13 @@ public interface RecordRepository extends JpaRepository<Record, RecordId> {
 		}
 	}
 
-	/** Replay must see every sample, including those outside the padded activity window. */
+	/** All threshold scans need complete streams, even after clock jumps. */
 	@Query("select new com.cadence.api.activities.RecordRepository$ReplaySample(r.id.activityId, r.t, r.power, r.distanceKm) "
 			+ "from Record r where r.id.activityId in :activityIds order by r.id.activityId, r.t")
 	List<ReplaySample> findPowerTimeDistanceByActivityIdIn(@Param("activityIds") List<String> activityIds);
 
 	/** Just (t, power, heartrate, cadence) for every activity in `activityIds` at once, scoped by
-	 * [tsStart, tsEnd) - AgreementTrendService's batched equivalent of
-	 * findPowerTimeDistanceByActivityIdInAndTsBetween above (see its own Javadoc for why a
-	 * per-activity query doesn't scale here). Fetches all three fields regardless of which one a
+	 * [tsStart, tsEnd) for partition pruning in AgreementTrendService. Fetches all three fields regardless of which one a
 	 * given trend call actually needs - cheap scalar columns, simpler than three separate
 	 * queries. See ActivitySourceService#loadPrimarySeriesLookups. */
 	interface PrimarySeriesRow {

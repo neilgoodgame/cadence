@@ -3675,6 +3675,23 @@ class SanityCorroborationReplayTests(TestCase):
         self.assertEqual([(e.activity_id, e.value) for e in tail], [(probe.id, expected)])
         self.assertEqual(replay_from(self.athlete, "ftp", start), tail)
 
+    def test_window_counts_final_sample_after_clock_jump(self):
+        from athletes.threshold_decay_recompute import _gather_candidates
+
+        day = date(2026, 1, 1)
+        ride = self._ride("bike", day, 200, 1199)
+        Record.objects.create(activity=ride, t=1199, ts=ride.start_date + timedelta(hours=49), power=200)
+        candidate = current_window_value(self.athlete, "ftp", day)
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate.implied_value, 190)
+        statuses = threshold_history.candidate_statuses(self.athlete, "ftp", day, day)
+        self.assertEqual([s.implied_value for s in statuses], [190])
+        decay = _gather_candidates(self.athlete, "ftp", day, day)
+        self.assertEqual([c.implied_value for c in decay], [190])
+        self._set(ftp=74)
+        rejected = threshold_history.rejected_candidates(self.athlete, "ftp", day)
+        self.assertEqual([c.activity_id for c in rejected], [ride.id])
+
     def test_delete_multisport_parent_invalidates_later_winner(self):
         self._set(threshold_window_days=14)
         self._upload(1, 189)
@@ -3860,7 +3877,7 @@ class SanityCorroborationReplayTests(TestCase):
         ) as batch:
             from_entries = replay_from(self.athlete, "ftp", from_date)
 
-        batch.assert_any_call([empty, r1], complete_streams=True)
+        batch.assert_any_call([empty, r1])
 
         self.assertEqual(from_entries, [e for e in full if e.current_from >= from_date])
         self.assertEqual([e.activity_id for e in from_entries], [t.id])

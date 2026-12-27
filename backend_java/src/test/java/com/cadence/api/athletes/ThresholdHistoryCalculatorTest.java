@@ -1164,7 +1164,7 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		assertThat(progress).containsExactlyElementsOf(java.util.stream.IntStream.rangeClosed(1, 21).boxed().toList());
 
 		ArgumentCaptor<List<Activity>> chunks = ArgumentCaptor.captor();
-		verify(replay, times(4)).replayRecordsFor(chunks.capture());
+		verify(replay, times(4)).batchedRecordsFor(chunks.capture());
 		assertThat(chunks.getAllValues()).extracting(List::size).containsExactly(20, 1, 20, 1);
 		assertThat(full).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId).containsExactly(ride.getId());
 		assertThat(partial).isEqualTo(full);
@@ -1196,7 +1196,7 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 		List<ThresholdHistoryCalculator.ThresholdHistoryEntry> from =
 				replay.replayFrom(athlete, ThresholdField.FTP, fromDate);
 
-		verify(replay).replayRecordsFor(org.mockito.ArgumentMatchers.argThat(chunk ->
+		verify(replay).batchedRecordsFor(org.mockito.ArgumentMatchers.argThat(chunk ->
 				chunk.stream().map(Activity::getId).toList().equals(List.of(empty.getId(), r1.getId()))));
 		assertThat(from).isEqualTo(tailFrom(full, fromDate));
 		assertThat(from).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId).containsExactly(t.getId());
