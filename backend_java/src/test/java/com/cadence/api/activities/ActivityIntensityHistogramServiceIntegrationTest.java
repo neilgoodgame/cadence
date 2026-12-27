@@ -102,7 +102,7 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 		Activity activity = activityWithRecords(athlete, Sport.BIKE, 210, 155, 45);
 		assertThat(histogramRepository.findById(activity.getId())).isEmpty();
 
-		ActivityIntensityHistogram histogram = histogramService.ensureHistogram(activity);
+		ActivityIntensityHistogram histogram = histogramService.ensureHistogram(activity, athlete);
 
 		assertThat(histogram.getPower30s().values().stream().mapToInt(Integer::intValue).sum()).isEqualTo(45 - 30 + 1);
 		assertThat(histogram.getHeartrate()).containsExactly(java.util.Map.entry(155, 45));
@@ -136,7 +136,7 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 				}
 			}));
 			inserted.await();
-			var writerB = pool.submit(() -> histogramService.ensureHistogram(activity));
+			var writerB = pool.submit(() -> histogramService.ensureHistogram(activity, athlete));
 			Thread.sleep(500); // let B miss the uncommitted row and block on its insert
 			commit.countDown();
 			writerA.get(30, java.util.concurrent.TimeUnit.SECONDS);
@@ -154,11 +154,11 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 	void ensureHistogramReusesTheStoredRowRatherThanRebuilding() {
 		User athlete = newAthlete("histogram-reuse@example.cc");
 		Activity activity = activityWithRecords(athlete, Sport.BIKE, 190, 150, 10);
-		ActivityIntensityHistogram first = histogramService.ensureHistogram(activity);
+		ActivityIntensityHistogram first = histogramService.ensureHistogram(activity, athlete);
 		first.setPower30s(Map.of(1, 999));
 		histogramRepository.save(first);
 
-		ActivityIntensityHistogram second = histogramService.ensureHistogram(activity);
+		ActivityIntensityHistogram second = histogramService.ensureHistogram(activity, athlete);
 		assertThat(second.getPower30s()).containsExactly(java.util.Map.entry(1, 999));
 	}
 
@@ -171,7 +171,7 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 		activity.setPowerSource(RunningPowerSource.STRYD);
 		activityRepository.save(activity);
 
-		ActivityIntensityHistogram histogram = histogramService.ensureHistogram(activity);
+		ActivityIntensityHistogram histogram = histogramService.ensureHistogram(activity, athlete);
 		assertThat(histogram.getPower30s()).isNull();
 	}
 
@@ -179,7 +179,7 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 	void deletingTheActivityCascades() {
 		User athlete = newAthlete("histogram-cascade@example.cc");
 		Activity activity = activityWithRecords(athlete, Sport.BIKE, 180, 150, 5);
-		histogramService.ensureHistogram(activity);
+		histogramService.ensureHistogram(activity, athlete);
 		assertThat(histogramRepository.findById(activity.getId())).isPresent();
 
 		activityRepository.delete(activity);
@@ -233,6 +233,20 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 	private double heartRateOnlyLoad(User athlete) {
 		// No power reference, so activityLoad takes the heart-rate fallback.
 		return load(athlete, ThresholdField.CRITICAL_RUN_POWER, null, null);
+	}
+
+	@Test
+	void firstReadUsesTheAthletesCustomCapForDetachedRuns() {
+		User athlete = newAthlete("pace-load-cap@example.cc");
+		athlete.setMaxRunningPowerWatts(500);
+		userRepository.save(athlete);
+		Activity run = activityWithRecords(athlete, Sport.RUN, 501, 150, 60);
+
+		// The query that loads activities completes before the histogram transaction starts.
+		Activity detached = activityRepository.findById(run.getId()).orElseThrow();
+		ActivityIntensityHistogram histogram = histogramService.ensureHistogram(detached, athlete);
+		assertThat(histogram.getPower30s()).isNull();
+		assertThat(histogram.getHeartrate()).containsEntry(150, 60);
 	}
 
 	@Test

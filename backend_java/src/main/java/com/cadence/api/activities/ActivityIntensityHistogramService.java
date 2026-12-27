@@ -78,11 +78,11 @@ public class ActivityIntensityHistogramService {
 
 	/** The stored histogram, built on first read - fetches and gates its own records since
 	 * there's no external caller to do it in this path (unlike {@link #rebuildHistogram}'s other
-	 * two call sites, which already have a gated series at hand). */
+	 * two call sites, which already have a gated series at hand). Use the caller's loaded athlete
+	 * for the power source and cap because the activity may have a detached athlete proxy. */
 	@Transactional
-	public ActivityIntensityHistogram ensureHistogram(Activity activity) {
+	public ActivityIntensityHistogram ensureHistogram(Activity activity, User athlete) {
 		return histogramRepository.findById(activity.getId()).orElseGet(() -> {
-			User athlete = activity.getAthlete();
 			List<RecordRepository.PowerHeartrate> rows =
 					recordRepository.findPowerHeartrateByActivityIdOrderByT(activity.getId());
 			List<Integer> powerSeries = rows.stream().map(RecordRepository.PowerHeartrate::getPower).toList();
@@ -107,7 +107,7 @@ public class ActivityIntensityHistogramService {
 	 * reading a long range (DecayLoadService.loadInputs, issue #732 review), where a findById per
 	 * activity was most of the cost. */
 	@Transactional
-	public Map<String, ActivityIntensityHistogram> ensureHistograms(List<Activity> activities) {
+	public Map<String, ActivityIntensityHistogram> ensureHistograms(List<Activity> activities, User athlete) {
 		Map<String, ActivityIntensityHistogram> byId = new HashMap<>();
 		for (int offset = 0; offset < activities.size(); offset += 1000) {
 			List<String> ids = activities.subList(offset, Math.min(offset + 1000, activities.size())).stream()
@@ -115,7 +115,7 @@ public class ActivityIntensityHistogramService {
 			histogramRepository.findAllById(ids).forEach(h -> byId.put(h.getActivityId(), h));
 		}
 		for (Activity activity : activities) {
-			byId.computeIfAbsent(activity.getId(), id -> ensureHistogram(activity));
+			byId.computeIfAbsent(activity.getId(), id -> ensureHistogram(activity, athlete));
 		}
 		return byId;
 	}

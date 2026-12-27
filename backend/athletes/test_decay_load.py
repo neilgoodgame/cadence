@@ -1,6 +1,8 @@
 from datetime import UTC, date, datetime, timedelta
 
+from django.db import connection
 from django.test import SimpleTestCase, TestCase
+from django.test.utils import CaptureQueriesContext
 
 from accounts.models import User
 from activities.intensity_histogram import build_histogram, ensure_histogram, rolling_mean_power
@@ -231,6 +233,16 @@ class PaceLoadReferenceTests(TestCase):
             anchor_date=anchor_date,
         )
         return series.get(self.RUN_DAY, 0.0)
+
+    def test_first_read_reuses_the_athlete_for_the_running_power_cap(self):
+        self.athlete.max_running_power_watts = 500
+        self.athlete.save(update_fields=["max_running_power_watts"])
+        self.run.records.update(power=501)
+        with CaptureQueriesContext(connection) as queries:
+            load = self._load("critical_run_power", 250, self.RUN_DAY)
+        self.assertGreater(load, 0)  # Heart rate still contributes when all power is missing.
+        self.assertIsNone(ensure_histogram(self.run).power_30s)
+        self.assertFalse(any(f'FROM "{User._meta.db_table}"' in q["sql"] for q in queries))
 
     def test_pace_load_is_run_power_against_the_critical_run_power_anchor(self):
         self._crp_anchor(250, date(2026, 1, 1))

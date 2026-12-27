@@ -243,7 +243,11 @@ def load_inputs(athlete: User, field: str, start: date, end: date) -> list[LoadI
     excluded_ids = _excluded_activity_ids(athlete, _load_power_field(field))
     inputs = []
     for activity in activities:
-        histogram = stored.get(activity.id) or rebuild_histogram(activity)
+        histogram = stored.get(activity.id)
+        if histogram is None:
+            # Reuse the owner of this queryset for the running power cap and source preference.
+            activity.athlete = athlete
+            histogram = rebuild_histogram(activity)
         power = None if activity.id in excluded_ids else histogram.power_30s
         inputs.append(LoadInput(activity.start_date.date(), power, histogram.heartrate))
     return inputs

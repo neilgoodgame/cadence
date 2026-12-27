@@ -254,7 +254,7 @@ class ThresholdExclusionIntegrationTest extends IntegrationTest {
 	void anExcludedActivityCountsThroughItsHeartRateInTheDecayLoad() {
 		User owner = athlete("excl-616-load@example.cc");
 		Activity[] rides = goodAndBad(owner);
-		ActivityIntensityHistogram histogram = histogramService.ensureHistogram(rides[1]);
+		ActivityIntensityHistogram histogram = histogramService.ensureHistogram(rides[1], owner);
 		Map<LocalDate, Double> withPower =
 				decayLoadService.loadByDayForAthlete(owner, ThresholdField.FTP, 250.0, 160.0, BAD_DAY, BAD_DAY);
 

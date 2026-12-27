@@ -59,7 +59,7 @@ class StreamEditThresholdScopeTest {
 		ActivityIntensityHistogram histogram = new ActivityIntensityHistogram("act_scope");
 		histogram.setPower30s(power ? Map.of(250, 60) : null);
 		histogram.setHeartrate(Map.of(150, 60));
-		when(histogramService.ensureHistogram(activity)).thenReturn(histogram);
+		when(histogramService.ensureHistogram(activity, athlete)).thenReturn(histogram);
 
 		service.recomputeAfterStreamEdit("act_scope", stream);
 

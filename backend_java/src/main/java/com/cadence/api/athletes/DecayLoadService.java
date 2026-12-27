@@ -120,7 +120,7 @@ public class DecayLoadService {
 		Instant endInstant = end.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
 		List<Activity> activities =
 				activityRepository.findForThresholdWindow(athlete.getId(), sportFor(field), startInstant, endInstant);
-		Map<String, ActivityIntensityHistogram> histograms = histogramService.ensureHistograms(activities);
+		Map<String, ActivityIntensityHistogram> histograms = histogramService.ensureHistograms(activities, athlete);
 		Set<String> excludedIds = excludedActivityIds(athlete, loadPowerField(field));
 		List<LoadInput> inputs = new ArrayList<>(activities.size());
 		for (Activity activity : activities) {
@@ -181,7 +181,7 @@ public class DecayLoadService {
 		if (!athlete.isThresholdDecayEnabled() || athlete.getLthr() == null || athlete.getLthr() == 0) {
 			return false;
 		}
-		Map<Integer, Integer> power = histogramService.ensureHistogram(activity).getPower30s();
+		Map<Integer, Integer> power = histogramService.ensureHistogram(activity, athlete).getPower30s();
 		return power == null || power.isEmpty()
 				|| excludedActivityIds(athlete, loadPowerField(field)).contains(activity.getId())
 				|| !hasAnyPowerReference(athlete, field);
@@ -223,7 +223,7 @@ public class DecayLoadService {
 
 	public Double aboveZ2LoadForActivity(Activity activity, User athlete, ThresholdField field, Double reference,
 			Set<String> excludedIds) {
-		ActivityIntensityHistogram histogram = histogramService.ensureHistogram(activity);
+		ActivityIntensityHistogram histogram = histogramService.ensureHistogram(activity, athlete);
 		// Same HR fallback as loadByDayForAthlete for an activity excluded from this field's
 		// threshold detection (issue #616).
 		Map<Integer, Integer> power = excludedIds.contains(activity.getId()) ? null : histogram.getPower30s();
