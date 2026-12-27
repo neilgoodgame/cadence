@@ -16,6 +16,7 @@ from accounts.models import User
 from accounts.serializers import UserSerializer
 from activities.agreement_trend_service import agreement_trend_response, compute_agreement_trend
 from activities.models import Activity, ActivityDurability, BestEffort
+from activities.running_power import sanitize_power
 from activities.serializers import BestEffortSerializer
 from core.auth_context import get_effective_athlete_id
 from core.derived import DEFAULT_FITNESS_WINDOW_DAYS, compute_fitness_series
@@ -783,7 +784,9 @@ def _recompute_curves_stream(athlete: User) -> Iterator[str]:
     for i, activity in enumerate(activities):
         records = list(activity.records.order_by("t").values("power", "heartrate", "hr_excluded"))
         if records:
-            power_series = [r["power"] for r in records]
+            power_series = sanitize_power(
+                (r["power"] for r in records), activity.sport, athlete.max_running_power_watts
+            )
             hr_series = [r["heartrate"] for r in records]
             hr_excluded = [r["hr_excluded"] for r in records]
             _write_duration_curves(activity, power_series, hr_series, hr_excluded)

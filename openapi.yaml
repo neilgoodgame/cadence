@@ -3122,6 +3122,10 @@ paths:
                     effective_from. See effective_from/rerate_activities/preview
                     below for backdating this edit.
                 critical_run_power: { type: integer, description: Critical running power (W). Same threshold_history semantics as ftp. }
+                max_running_power_watts:
+                  type: integer
+                  description: Running power readings above this ceiling are treated as missing. Updates are clamped to 400–2000 W. Existing results require recomputation.
+                  example: 1000
                 threshold_pace: { type: string, description: "mm:ss per km. Same threshold_history semantics as ftp." }
                 effective_from:
                   type: string
@@ -6091,6 +6095,12 @@ components:
         weight_kg: { type: number, example: 72 }
         ftp: { type: integer, example: 265 }
         critical_run_power: { type: integer, example: 285 }
+        max_running_power_watts:
+          type: integer
+          minimum: 400
+          maximum: 2000
+          default: 1000
+          description: Running power ceiling in watts. Higher samples are treated as missing. Cycling power is unaffected.
         running_power_source:
           type: string
           enum: [stryd, native]

@@ -82,6 +82,17 @@ class AthleteDetailViewTests(TestCase):
         response = client.get(f"/v1/athletes/{self.athlete.id}")
         self.assertEqual(response.status_code, 200)
 
+    def test_running_power_cap_defaults_and_clamps_updates(self):
+        client = _bearer_client(self.athlete)
+        url = f"/v1/athletes/{self.athlete.id}"
+        self.assertEqual(client.get(url).json()["max_running_power_watts"], 1000)
+        for requested, expected in ((300, 400), (725, 725), (2500, 2000)):
+            response = client.patch(url, {"max_running_power_watts": requested}, format="json")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["max_running_power_watts"], expected)
+            self.athlete.refresh_from_db()
+            self.assertEqual(self.athlete.max_running_power_watts, expected)
+
     def test_self_can_update_thresholds(self):
         response = _bearer_client(self.athlete).patch(f"/v1/athletes/{self.athlete.id}", {"ftp": 280}, format="json")
         self.assertEqual(response.status_code, 200)

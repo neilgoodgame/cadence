@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+from activities.running_power import sanitize_power
+
 from .models import Activity, ActivityIntensityHistogram
 
 # Same fixed, index-based (not time-gap-aware) window uploads.processing.compute_normalized_power
@@ -79,6 +81,8 @@ def rebuild_histogram(
         rows = list(activity.records.order_by("t").values_list("power", "heartrate", "hr_excluded"))
         if power_series is None:
             power_series = [r[0] for r in rows]
+            if activity.sport == "run":
+                power_series = sanitize_power(power_series, activity.sport, activity.athlete.max_running_power_watts)
             if activity.sport == "run" and not activity.matches_running_power_preference(activity.athlete):
                 # Same gate every other compute_normalized_power caller already applies before
                 # the call - this path has no external caller to do it, so it does it itself.

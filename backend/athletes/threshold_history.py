@@ -21,6 +21,7 @@ from rest_framework.exceptions import ValidationError
 
 from accounts.models import User
 from activities.models import Activity, Record
+from activities.running_power import sanitize_power
 from races.models import Race
 
 from . import rebuild_lock
@@ -150,7 +151,6 @@ def _implied_value_detail(
     if not records:
         return None
     t_series = [r[0] for r in records]
-    power_series = [r[1] if r[1] is not None else 0 for r in records]
     distance_km_series = [r[2] for r in records]
 
     if field == "ftp":
@@ -161,6 +161,7 @@ def _implied_value_detail(
         # attached - the common case) also always matches.
         if not activity.matches_bike_power_preference(activity.athlete):
             return None
+        power_series = [r[1] or 0 for r in records]
         if activity.athlete.ftp_calculation_method == "sixty_min_direct":
             best_60min = _sliding_window_best_avg(power_series, RUNNING_THRESHOLD_WINDOW_SECONDS)
             return _positive_detail("60min", best_60min, round(best_60min)) if best_60min is not None else None
@@ -169,18 +170,12 @@ def _implied_value_detail(
             return None
         return _positive_detail("20min", best_20min, round(FTP_TEST_MULTIPLIER * best_20min))
     if field == "critical_run_power":
-        # Excluded (source doesn't match the athlete's current preference), or every sample is
-        # genuinely absent (e.g. "native" preferred but this file has no native power meter at
-        # all) - either way, not a qualifying candidate. _sliding_window_best_avg treats a
-        # missing sample as 0W, not "no data" (power_series above already substituted 0 for
-        # every None), so an all-absent series must be caught here rather than left to fall
-        # through to it. A series that is all literal 0s instead - a power channel that recorded
-        # nothing useful rather than nothing at all - is caught one step later, by
-        # _positive_detail.
-        if not activity.matches_running_power_preference(activity.athlete) or not any(
-            r[1] is not None for r in records
-        ):
+        if not activity.matches_running_power_preference(activity.athlete):
             return None
+        samples = sanitize_power((r[1] for r in records), activity.sport, activity.athlete.max_running_power_watts)
+        if not any(p is not None for p in samples):
+            return None
+        power_series = [p or 0 for p in samples]
         best_60min = _sliding_window_best_avg(power_series, RUNNING_THRESHOLD_WINDOW_SECONDS)
         return _positive_detail("60min", best_60min, round(best_60min)) if best_60min is not None else None
     if field == "threshold_pace":

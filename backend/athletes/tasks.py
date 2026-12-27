@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from activities.models import Activity, BestEffort
+from activities.running_power import sanitize_power
 
 from .models import BestEffortRecomputeJob, RunningPowerSourceRecomputeJob
 
@@ -55,7 +56,7 @@ def recompute_best_efforts(
     for i, activity in enumerate(activities):
         records = list(activity.records.order_by("t"))
         if records:
-            power_series = [r.power for r in records]
+            power_series = sanitize_power((r.power for r in records), activity.sport, athlete.max_running_power_watts)
             hr_series = [None if r.hr_excluded else r.heartrate for r in records]
             hr_excluded = [r.hr_excluded for r in records]
             t_series = [r.t for r in records]
