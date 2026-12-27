@@ -106,7 +106,8 @@ def _gather_candidates(athlete: User, field: str, from_date: date, end: date) ->
     window_start = from_date - timedelta(days=athlete.threshold_window_days)
     accepted_ids = _accepted_activity_ids(athlete, field)
     activities = list(
-        Activity.objects.filter(
+        Activity.objects.select_related("athlete")
+        .filter(
             athlete=athlete,
             sport=FIELD_SPORT[field],
             primary_activity__isnull=True,

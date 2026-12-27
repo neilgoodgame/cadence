@@ -3675,6 +3675,35 @@ class SanityCorroborationReplayTests(TestCase):
         self.assertEqual([(e.activity_id, e.value) for e in tail], [(probe.id, expected)])
         self.assertEqual(replay_from(self.athlete, "ftp", start), tail)
 
+    def test_window_scans_do_not_fetch_the_athlete_per_activity(self):
+        from athletes.threshold_decay_recompute import _gather_candidates
+
+        self._set(ftp=250, threshold_window_days=20)
+        today = date(2026, 1, 21)
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            kind="manual",
+            value_numeric=250,
+            effective_from=date(2026, 1, 1),
+            current_from=date(2026, 1, 1),
+        )
+        for day in (19, 20, 21):
+            self._ride("bike", date(2026, 1, day), 200, 1)
+
+        for scan, dates in (
+            (current_window_value, (today,)),
+            (_gather_candidates, (today, today)),
+            (threshold_history.rejected_candidates, (today,)),
+            (threshold_history.candidate_statuses, (today - timedelta(days=2), today)),
+            (threshold_history.upcoming_drop, (today,)),
+        ):
+            with self.subTest(scan=scan.__name__), CaptureQueriesContext(connection) as queries:
+                scan(self.athlete, "ftp", *dates)
+                sql = [q["sql"] for q in queries]
+                self.assertTrue(any(f'FROM "{Record._meta.db_table}"' in q for q in sql))
+                self.assertFalse(any(f'FROM "{User._meta.db_table}"' in q for q in sql))
+
     def test_window_counts_final_sample_after_clock_jump(self):
         from athletes.threshold_decay_recompute import _gather_candidates
 
