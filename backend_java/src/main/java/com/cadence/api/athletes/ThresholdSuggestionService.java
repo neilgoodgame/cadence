@@ -285,6 +285,7 @@ public class ThresholdSuggestionService {
 	 * it. */
 	@Transactional
 	public void undoAccept(User athlete, ThresholdField field, String activityId) {
+		Integer before = thresholdHistoryService.powerBeforeUndo(athlete, field);
 		acceptedRepository.findByAthleteIdAndFieldAndActivityId(athlete.getId(), field, activityId)
 				.ifPresent(override -> thresholdHistoryService.invalidateReplayAnchors(athlete.getId(), field,
 						ThresholdHistoryCalculator.dateOf(override.getActivity())));
@@ -299,7 +300,7 @@ public class ThresholdSuggestionService {
 			case THRESHOLD_PACE -> athlete.setThresholdPace(latest != null ? latest.getValuePace() : "");
 		}
 		userRepository.save(athlete);
-		thresholdHistoryService.refreshField(athlete, field);
+		thresholdHistoryService.refreshField(athlete, field, before);
 		invalidate(athlete.getId());
 	}
 

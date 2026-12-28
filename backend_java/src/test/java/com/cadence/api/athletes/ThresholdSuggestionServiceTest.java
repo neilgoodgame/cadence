@@ -16,6 +16,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /** listSuggestions/accept/dismiss/undo - the caching/formatting/dismissal-keying layer
@@ -94,16 +96,23 @@ class ThresholdSuggestionServiceTest extends IntegrationTest {
 		assertThat(suggestions).isEmpty();
 	}
 
-	@Test
-	void undoAcceptRevertsTheOverride() {
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void undoAcceptRevertsTheOverrideAndEarlierRatings(boolean decay) {
 		// A realistic prior entry, not just a bare profile value with no backing ledger row - so
 		// undo has something genuine to fall back to (an athlete with no ledger history at all
 		// has no reference to sanity-check against either way, matching currentWindowValue's own
 		// "first-ever value" convention - this test is about the *normal* case).
-		User athlete = newAthlete("threshold-sug-svc-undo@example.cc", 200);
+		User athlete = newAthlete("threshold-sug-svc-undo-" + decay + "@example.cc", 200);
+		athlete.setThresholdDecayEnabled(decay);
+		userRepository.save(athlete);
+		Activity early = newPowerActivity(athlete, Instant.now().minusSeconds(70 * 86400L), 200, 60);
+		early.setMovingTime(3600);
+		activityRepository.save(early);
 		ThresholdHistory prior = new ThresholdHistory();
 		prior.setAthlete(athlete);
 		prior.setField(ThresholdField.FTP);
+		prior.setKind(ThresholdHistoryKind.MANUAL);
 		prior.setValueNumeric(200);
 		prior.setEffectiveFrom(LocalDate.now().minusDays(60));
 		prior.setCurrentFrom(LocalDate.now().minusDays(60));
@@ -112,7 +121,15 @@ class ThresholdSuggestionServiceTest extends IntegrationTest {
 		String suggestionId = "ftp:rejected:" + activity.getId();
 		service.accept(athlete, suggestionId);
 
+		Activity rated = activityRepository.findById(early.getId()).orElseThrow();
+		assertThat(rated.getTss()).isEqualTo(18);
+		assertThat(rated.getIntensity()).isEqualTo(0.421);
+
 		service.undoAccept(athlete, ThresholdField.FTP, activity.getId());
+
+		Activity restored = activityRepository.findById(early.getId()).orElseThrow();
+		assertThat(restored.getTss()).isZero();
+		assertThat(restored.getIntensity()).isNull();
 
 		assertThat(acceptedRepository.findByAthleteIdAndFieldAndActivityId(athlete.getId(), ThresholdField.FTP, activity.getId()))
 				.isEmpty();

@@ -1154,7 +1154,7 @@ def finish_power_change(athlete: User, field: str, before: dict[str, int | None]
 
 
 @transaction.atomic  # as recompute_for_activity
-def refresh_field(athlete: User, field: str) -> bool:
+def refresh_field(athlete: User, field: str, *, before: dict[str, int | None] | None = None) -> bool:
     """Manual on-demand recompute (the dashboard's "this value is stale - refresh now" action) -
     the same cheap current-window computation as the ingest hook, just athlete-triggered rather
     than tied to a specific new activity. Returns whether the value actually changed. Like the
@@ -1165,7 +1165,9 @@ def refresh_field(athlete: User, field: str) -> bool:
     Decay-enabled: append-only re-simulation from today (design doc 4.2's "refresh button" row) -
     see threshold_decay_recompute.resimulate_suffix."""
     rebuild_lock.acquire(athlete.id)
-    before = power_before_change(athlete, field)
+    # Undo supplies the measurement from before it deleted the accepted row.
+    if before is None:
+        before = power_before_change(athlete, field)
     if athlete.threshold_decay_enabled:
         from .threshold_decay_recompute import resimulate_suffix
 

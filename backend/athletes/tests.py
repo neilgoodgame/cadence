@@ -3483,6 +3483,17 @@ class ThresholdSuggestionApiTests(TestCase):
         self.assertEqual(response.json()["data"], [])
 
     def test_undo_accept_reverts_the_override(self):
+        self._check_undo_accept()
+
+    def test_undo_accept_with_decay_restores_earlier_ratings(self):
+        self.athlete.threshold_decay_enabled = True
+        self.athlete.save(update_fields=["threshold_decay_enabled"])
+        self._check_undo_accept()
+
+    def _check_undo_accept(self):
+        early = self._make_power_activity("bike", timezone.now() - timedelta(days=70), 200, 60)
+        early.moving_time = 3600
+        early.save(update_fields=["moving_time"])
         # A realistic prior entry, not just a bare profile value with no backing ledger row - so
         # undo has something genuine to fall back to (an athlete with no ledger history at all
         # has no reference to sanity-check against either way, matching current_window_value's
@@ -3490,6 +3501,7 @@ class ThresholdSuggestionApiTests(TestCase):
         ThresholdHistory.objects.create(
             athlete=self.athlete,
             field="ftp",
+            kind="manual",
             value_numeric=200,
             effective_from=date.today() - timedelta(days=60),
             current_from=date.today() - timedelta(days=60),
@@ -3499,7 +3511,12 @@ class ThresholdSuggestionApiTests(TestCase):
         client = _bearer_client(self.athlete)
         client.post(f"/v1/athletes/{self.athlete.id}/threshold-suggestions/{suggestion_id}/accept")
 
+        early.refresh_from_db()
+        self.assertEqual((early.tss, early.intensity), (18, 0.421))
+
         response = client.delete(f"/v1/athletes/{self.athlete.id}/threshold-suggestions/{suggestion_id}/accept")
+        early.refresh_from_db()
+        self.assertEqual((early.tss, early.intensity), (0, None))
 
         self.assertEqual(response.status_code, 204)
         self.assertFalse(

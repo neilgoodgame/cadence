@@ -209,6 +209,10 @@ def undo_accept(athlete: User, field: str, activity_id: str) -> None:
     the very candidate being undone; recomputing without restoring it first would compare the
     rejected candidate against itself (0% deviation, trivially "within band"), silently
     re-accepting it."""
+    from . import rebuild_lock
+
+    rebuild_lock.acquire(athlete.id)
+    before = power_before_change(athlete, field)
     override = AcceptedThresholdCandidate.objects.filter(athlete=athlete, field=field, activity_id=activity_id)
     start = override.values_list("activity__start_date", flat=True).first()
     if start:
@@ -221,7 +225,7 @@ def undo_accept(athlete: User, field: str, activity_id: str) -> None:
     else:
         setattr(athlete, field, latest.value_pace if field == "threshold_pace" else latest.value_numeric)
     athlete.save(update_fields=[field])
-    refresh_field(athlete, field)
+    refresh_field(athlete, field, before=before)
     invalidate(athlete.id)
 
 

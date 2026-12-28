@@ -244,7 +244,16 @@ public class ThresholdHistoryService {
 	@Transactional
 	public boolean refreshField(User athlete, ThresholdField field) {
 		rebuildLock.acquire(athlete.getId());
-		Integer before = firstPower(athlete, field);
+		return refreshField(athlete, field, firstPower(athlete, field));
+	}
+
+	Integer powerBeforeUndo(User athlete, ThresholdField field) {
+		rebuildLock.acquire(athlete.getId());
+		return firstPower(athlete, field);
+	}
+
+	// Undo already holds the rebuild lock and needs the measurement from before deletion.
+	boolean refreshField(User athlete, ThresholdField field, Integer before) {
 		boolean changed = athlete.isThresholdDecayEnabled()
 				? decayRecomputeService.resimulateSuffix(athlete, field, LocalDate.now()).changed()
 				: recomputeAndRecord(athlete, field, null);
