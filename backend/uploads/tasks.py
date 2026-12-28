@@ -157,6 +157,11 @@ def _maybe_finalize_batch(batch_id: str) -> None:
         if not claimed:
             return  # no such batch, already completed, or a concurrent call won the claim
         batch = UploadBatch.objects.select_related("athlete").get(pk=batch_id)
+        from uploads.processing import rerate_first_measurements
+
+        rerate_first_measurements(
+            batch.athlete, set(batch.uploads.exclude(activity_id=None).values_list("activity_id", flat=True))
+        )
         # Issue #498: runs once for the whole batch, rather than once per marked file (see
         # processing.ingest_upload's own call site, skipped for a batch child precisely so this
         # is the one place it happens).

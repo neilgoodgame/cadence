@@ -293,6 +293,10 @@ effort so volume alone can't disguise an intensity drop. An activity with no tru
 rate, at 85% of LTHR. The result is smoothed with a 42-day EWMA (the same recurrence as the
 fitness/CTL series elsewhere in the app).
 
+**Pace load.** Use the running power anchor in effect on the pace anchor date. If there
+is none, use the first measured running power. A later manual entry cannot supply this
+reference. Without a measurement or an applicable anchor, use heart rate.
+
 **Pace direction.** Decay math runs in effort units (`1 / pace`, a speed) and converts back to
 whole seconds/km for storage, so decay always makes pace **slower** - consistent with how pace
 zones already treat percentages as effort (section 4).
@@ -371,6 +375,14 @@ as roughly a 60-minute effort, which matches this app's 60-minute window.
 
 Filtering on `current_from` rather than `effective_from` keeps a past activity's
 zones tied to the threshold that was actually in effect on that day.
+
+**Activity ratings.** For TSS and intensity, use the threshold in effect on the activity
+date. Before the first ledger entry, use the earliest positive measured threshold for
+that sport ordered by `current_from`. Manual entries apply only from their own date.
+If no power reference is available, intensity is empty and TSS uses heart rate, or zero
+when heart rate is unavailable. When an upload supplies the first measurement, earlier
+activities with power samples are rated again. Batch uploads and imports do this once
+after processing all the activities.
 
 The bands themselves are not versioned: editing a zone set changes the bands
 used for every activity.

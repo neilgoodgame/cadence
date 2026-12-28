@@ -114,14 +114,9 @@ public class TssRecomputeService {
 	 * NOT touch avgPower/normPower/other derived stats - those stay exactly where they are
 	 * today. */
 	public boolean rate(Activity activity, User athlete) {
-		// Reads the ThresholdHistory entry effective as of the activity's own date, not the
-		// athlete's current profile - so this stays historically accurate whether called at
-		// ingest or from an explicit recompute action (single-activity, bulk-per-athlete, or the
-		// post-threshold-edit re-rate hook). Falls back to the athlete's live profile value when
-		// no ledger entry is effective yet (e.g. before any qualifying effort exists).
 		Double thresholdPowerDouble = switch (activity.getSport()) {
-			case BIKE -> referenceForOrLive(athlete, ZoneType.BIKE_POWER, activity);
-			case RUN -> referenceForOrLive(athlete, ZoneType.RUN_POWER, activity);
+			case BIKE -> zoneService.ratingPower(athlete, ZoneType.BIKE_POWER, activity);
+			case RUN -> zoneService.ratingPower(athlete, ZoneType.RUN_POWER, activity);
 			default -> null;
 		};
 		Integer thresholdPower = thresholdPowerDouble != null ? (int) Math.round(thresholdPowerDouble) : null;
@@ -171,8 +166,4 @@ public class TssRecomputeService {
 		return changed;
 	}
 
-	private Double referenceForOrLive(User athlete, ZoneType type, Activity activity) {
-		Double value = zoneService.referenceFor(athlete, type, activity);
-		return value != null ? value : zoneService.referenceFor(athlete, type);
-	}
 }

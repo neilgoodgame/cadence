@@ -258,12 +258,15 @@ class PaceLoadReferenceTests(TestCase):
         self.assertGreater(self._load("threshold_pace", 300.0, date(2026, 1, 5)), 0)
         self.assertEqual(self._load("threshold_pace", 300.0, date(2026, 2, 1)), 0.0)
 
-    def test_falls_back_to_the_profile_and_then_to_heart_rate(self):
+    def test_uses_first_measurement_or_heart_rate_before_power_history(self):
         hr_only = self._hr_only_load()
         self.assertGreater(hr_only, 0)
         self.assertAlmostEqual(self._load("threshold_pace", 300.0, date(2026, 1, 5)), hr_only)
         self.athlete.critical_run_power = 250
         self.athlete.save(update_fields=["critical_run_power"])
+        self.assertAlmostEqual(self._load("threshold_pace", 300.0, date(2026, 1, 5)), hr_only)
+        self._crp_anchor(250, date(2026, 1, 7))
+        self._crp_anchor(300, date(2026, 1, 8))
         self.assertEqual(
             self._load("threshold_pace", 300.0, date(2026, 1, 5)),
             self._load("critical_run_power", 250.0, date(2026, 1, 5)),

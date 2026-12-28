@@ -1,5 +1,6 @@
 package com.cadence.api.uploads.batch;
 
+import com.cadence.api.athletes.ThresholdHistoryService;
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
 import com.cadence.api.activities.OverlapAction;
@@ -42,9 +43,12 @@ public class UploadBatchFinalizer {
 	private final ThresholdRebuildJobService rebuildJobService;
 	private final ActivityRepository activityRepository;
 
+	private final ThresholdHistoryService thresholdHistoryService;
+
 	public UploadBatchFinalizer(UploadRepository uploadRepository, UploadBatchRepository uploadBatchRepository,
 			ApplicationEventPublisher eventPublisher, ThresholdRebuildJobService rebuildJobService,
-			ActivityRepository activityRepository) {
+			ActivityRepository activityRepository, ThresholdHistoryService thresholdHistoryService) {
+		this.thresholdHistoryService = thresholdHistoryService;
 		this.uploadRepository = uploadRepository;
 		this.uploadBatchRepository = uploadBatchRepository;
 		this.eventPublisher = eventPublisher;
@@ -72,6 +76,10 @@ public class UploadBatchFinalizer {
 		if (batch == null) {
 			return; // unreachable bar a concurrent delete; the claim had matched the row
 		}
+		List<Upload> uploads = uploadRepository.findByBatchIdWithActivity(batchId);
+		thresholdHistoryService.rerateFirstMeasurements(batch.getAthlete(),
+				uploads.stream().map(Upload::getActivity)
+						.filter(java.util.Objects::nonNull).map(Activity::getId).collect(java.util.stream.Collectors.toSet()));
 		// Issue #498: runs once for the whole batch, rather than once per marked file (see
 		// ParseFileTasklet's own call site, skipped for a batch child precisely so this is the
 		// one place it happens).
@@ -90,7 +98,7 @@ public class UploadBatchFinalizer {
 			// one job's afterJob here; and the savepoint alternative (PROPAGATION_NESTED) shares
 			// the Hibernate session, which savepoint rollback does not unwind.
 			try {
-				queueRebuild(batch);
+				queueRebuild(batch, uploads);
 			}
 			catch (RuntimeException e) {
 				log.error("Post-batch duplicate recompute failed for batch {} (its uploads are unaffected)", batchId, e);
@@ -103,8 +111,8 @@ public class UploadBatchFinalizer {
 	 * change can only alter the ledger from that date onward. If every marked upload's activity has
 	 * since been deleted (shouldn't normally happen) there's no date to start from, so the whole
 	 * history is rebuilt, from the athlete's first activity. */
-	private void queueRebuild(UploadBatch batch) {
-		Optional<Activity> earliest = uploadRepository.findByBatchIdWithActivity(batch.getId()).stream()
+	private void queueRebuild(UploadBatch batch, List<Upload> uploads) {
+		Optional<Activity> earliest = uploads.stream()
 				.filter(u -> u.getOverlapAction() == OverlapAction.MARKED && u.getActivity() != null)
 				.map(Upload::getActivity)
 				.min(Comparator.comparing(Activity::getStartDate));

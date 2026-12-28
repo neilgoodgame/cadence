@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
+import com.cadence.api.activities.Record;
+import com.cadence.api.activities.RecordId;
+import com.cadence.api.activities.RecordRepository;
 import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ThresholdHistory;
 import com.cadence.api.athletes.ThresholdHistoryRepository;
@@ -48,6 +51,8 @@ class ThresholdHistoryIngestionTest extends IntegrationTest {
 	private ThresholdHistoryRepository thresholdHistoryRepository;
 	@Autowired
 	private ZoneService zoneService;
+	@Autowired
+	private RecordRepository recordRepository;
 
 	@Test
 	void runIngestionEstablishesLedgerEntriesTheActivityIsItselfRatedAgainst() throws Exception {
@@ -59,6 +64,24 @@ class ThresholdHistoryIngestionTest extends IntegrationTest {
 		athlete.setName("Threshold History Athlete");
 		athlete.setPassword("irrelevant-for-this-test");
 		athlete = userRepository.save(athlete);
+
+		Activity early = new Activity();
+		early.setAthlete(athlete);
+		early.setName("Short run before the first measurement");
+		early.setSport(Sport.RUN);
+		early.setStartDate(java.time.Instant.parse("2010-01-01T08:00:00Z"));
+		early.setMovingTime(300);
+		early = activityRepository.save(early);
+		List<Record> samples = new java.util.ArrayList<>();
+		for (int t = 0; t < 60; t++) {
+			Record sample = new Record();
+			sample.setActivity(early);
+			sample.setId(new RecordId(early.getId(), early.getStartDate().plusSeconds(t)));
+			sample.setT(t);
+			sample.setPower(200);
+			samples.add(sample);
+		}
+		recordRepository.saveAll(samples);
 
 		byte[] fitBytes;
 		try (InputStream in = getClass().getClassLoader()
@@ -84,6 +107,9 @@ class ThresholdHistoryIngestionTest extends IntegrationTest {
 		// `athlete` reference predates the ingest pipeline's own save.
 		User reloaded = userRepository.findById(athlete.getId()).orElseThrow();
 		assertThat(reloaded.getThresholdPace()).isNotEmpty();
+		Activity rated = activityRepository.findById(early.getId()).orElseThrow();
+		assertThat(rated.getIntensity()).isEqualTo(Math.round(200000.0 / reloaded.getCriticalRunPower()) / 1000.0);
+		assertThat(rated.getTss()).isPositive();
 	}
 
 	private Activity awaitReadyActivity(String uploadId) throws InterruptedException {

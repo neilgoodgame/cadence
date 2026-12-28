@@ -1,6 +1,8 @@
 package com.cadence.api.uploads.batch;
 
+import com.cadence.api.athletes.ThresholdHistoryService;
 import com.cadence.api.activities.Activity;
+import com.cadence.api.uploads.UploadRepository;
 import com.cadence.api.activities.ActivityPostProcessingService;
 import com.cadence.api.activities.ActivityRepository;
 import com.cadence.api.activities.calc.TrainingEffectLabel;
@@ -47,9 +49,14 @@ public class PostProcessNewActivityTasklet implements Tasklet {
 	private final ActivityPostProcessingService postProcessingService;
 	private final com.cadence.api.common.AthleteRebuildLock rebuildLock;
 
+	private final ThresholdHistoryService thresholdHistoryService;
+	private final UploadRepository uploadRepository;
+
 	public PostProcessNewActivityTasklet(UploadJobContextRegistry contextRegistry,
 			ActivityRepository activityRepository, ActivityPostProcessingService postProcessingService,
-			com.cadence.api.common.AthleteRebuildLock rebuildLock) {
+			com.cadence.api.common.AthleteRebuildLock rebuildLock, ThresholdHistoryService thresholdHistoryService, UploadRepository uploadRepository) {
+		this.thresholdHistoryService = thresholdHistoryService;
+		this.uploadRepository = uploadRepository;
 		this.contextRegistry = contextRegistry;
 		this.activityRepository = activityRepository;
 		this.postProcessingService = postProcessingService;
@@ -94,6 +101,10 @@ public class PostProcessNewActivityTasklet implements Tasklet {
 			parent.setTss(childTssSum);
 			activityRepository.save(parent);
 		}
+		uploadRepository.findById(uploadId).filter(upload -> upload.getBatch() == null)
+				.ifPresent(upload -> thresholdHistoryService.rerateFirstMeasurements(upload.getAthlete(),
+						context.getSegments().stream().map(UploadJobContext.Segment::activityId)
+								.collect(java.util.stream.Collectors.toSet())));
 		return RepeatStatus.FINISHED;
 	}
 

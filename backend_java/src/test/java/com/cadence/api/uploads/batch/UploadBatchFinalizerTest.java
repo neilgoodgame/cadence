@@ -40,7 +40,7 @@ class UploadBatchFinalizerTest {
 	private final ThresholdRebuildJobService rebuildJobService = mock(ThresholdRebuildJobService.class);
 	private final ActivityRepository activityRepository = mock(ActivityRepository.class);
 	private final UploadBatchFinalizer finalizer = new UploadBatchFinalizer(uploadRepository, uploadBatchRepository,
-			eventPublisher, rebuildJobService, activityRepository);
+			eventPublisher, rebuildJobService, activityRepository, mock(com.cadence.api.athletes.ThresholdHistoryService.class));
 
 	private final User athlete = mock(User.class);
 	private final UploadBatch batch = mock(UploadBatch.class);

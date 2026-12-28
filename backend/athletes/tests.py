@@ -613,6 +613,55 @@ class RecomputeAthleteTssViewTests(TestCase):
     def setUp(self):
         self.athlete = User.objects.create_user(email="bulk-tss@example.cc", password="x", name="Athlete", ftp=300)
 
+    def test_before_history_only_measurements_can_supply_power(self):
+        from uploads.processing import recompute_tss_for_athlete, rerate_first_measurements
+
+        for sport, field in [("bike", "ftp"), ("run", "critical_run_power")]:
+            for decay in (False, True):
+                with self.subTest(sport=sport, decay=decay):
+                    athlete = User.objects.create_user(
+                        email=f"history-{sport}-{decay}@example.cc",
+                        password="x",
+                        name="Athlete",
+                        threshold_decay_enabled=decay,
+                        **{field: 300},
+                    )
+                    start = timezone.now() - timedelta(days=5)
+                    early = Activity.objects.create(
+                        athlete=athlete, sport=sport, name="Early", start_date=start, moving_time=3600
+                    )
+                    for t in range(60):
+                        early.records.create(t=t, ts=start + timedelta(seconds=t), power=200)
+                    recompute_tss_for_athlete(athlete)
+                    early.refresh_from_db()
+                    self.assertEqual((early.tss, early.intensity), (0, None))
+                    for offset, kind, watts, expected in [
+                        (1, "manual", 250, (0, None)),
+                        (2, "measured", 300, (44, 0.667)),
+                        (3, "measured", 350, (44, 0.667)),
+                    ]:
+                        day = start.date() + timedelta(days=offset)
+                        source = Activity.objects.create(
+                            athlete=athlete, sport=sport, name="Upload", start_date=start + timedelta(days=offset)
+                        )
+                        ThresholdHistory.objects.create(
+                            source_activity=source if kind == "measured" else None,
+                            athlete=athlete,
+                            field=field,
+                            kind=kind,
+                            value_numeric=watts,
+                            effective_from=day,
+                            current_from=day,
+                        )
+                        setattr(athlete, field, watts)
+                        athlete.save(update_fields=[field])
+                        if watts == 300:
+                            rerate_first_measurements(athlete, {source.id})
+                        else:
+                            recompute_tss_for_athlete(athlete)
+                        early.refresh_from_db()
+                        self.assertEqual((early.tss, early.intensity), expected)
+
     def test_recompute_uses_each_activitys_own_historical_value_not_the_current_profile(self):
         from activities.models import Record
 

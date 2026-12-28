@@ -874,7 +874,7 @@ def first_pace_anchor(athlete: User) -> date | None:
 
 def refresh_dependent_pace(athlete: User, field: str, end: date) -> None:
     """Power exclusions change pace load even when the power ledger itself stays identical.
-    Earlier pace anchors can use today's profile power as their fallback, so start at the
+    Earlier pace anchors can use the first measured power as their fallback, so start at the
     first pace anchor. Power already handles the run TSS re-rate.
     """
     if field != "critical_run_power" or not athlete.threshold_decay_enabled:

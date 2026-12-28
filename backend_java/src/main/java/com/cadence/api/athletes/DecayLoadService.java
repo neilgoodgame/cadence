@@ -56,7 +56,7 @@ public class DecayLoadService {
 	/** The watts {@code field}'s decay load is measured against for an anchor of {@code
 	 * anchorValue} set on {@code anchorDate}. For the power fields that's the anchor itself. For
 	 * THRESHOLD_PACE it's the critical-run-power anchor in effect on that date (the latest
-	 * measured or manual row on or before it), else the profile's critical run power, else null -
+	 * measured or manual row on or before it), else the first measured running power, else null -
 	 * in which case activityLoad takes the HR fallback for every run. Issue #732 review: the pace
 	 * anchor (seconds per km) used to be passed in as if it were watts. Mirrors Django's
 	 * decay_load.load_power_reference. */
@@ -71,7 +71,7 @@ public class DecayLoadService {
 				.map(ThresholdHistory::getValueNumeric)
 				.orElse(null);
 		if (value == null || value == 0) {
-			value = athlete.getCriticalRunPower();
+			value = thresholdHistoryRepository.firstMeasuredPower(athlete.getId(), ThresholdField.CRITICAL_RUN_POWER).orElse(null);
 		}
 		return value != null && value != 0 ? value.doubleValue() : null;
 	}
@@ -80,10 +80,10 @@ public class DecayLoadService {
 		if (field != ThresholdField.THRESHOLD_PACE) {
 			return true;
 		}
-		Integer profile = athlete.getCriticalRunPower();
-		return (profile != null && profile != 0) || thresholdHistoryRepository
-				.existsByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotAndValueNumericGreaterThan(athlete.getId(),
-						ThresholdField.CRITICAL_RUN_POWER, ThresholdHistoryKind.DECAYED, 0);
+		var first = thresholdHistoryRepository.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromAsc(
+				athlete.getId(), ThresholdField.THRESHOLD_PACE, ThresholdHistoryKind.DECAYED);
+		return first.isPresent() ? loadPowerReference(athlete, field, null, first.get().getEffectiveFrom()) != null
+				: thresholdHistoryRepository.firstMeasuredPower(athlete.getId(), ThresholdField.CRITICAL_RUN_POWER).isPresent();
 	}
 
 	private static Sport sportFor(ThresholdField field) {

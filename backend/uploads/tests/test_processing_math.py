@@ -199,6 +199,13 @@ class ComputeTssTests(TestCase):
             power_source="native",
             start_date=datetime(2026, 1, 1, 7, 0, tzinfo=UTC),
         )
+        ThresholdHistory.objects.create(
+            athlete=athlete,
+            field="critical_run_power",
+            value_numeric=999,
+            effective_from=activity.start_date.date(),
+            current_from=activity.start_date.date(),
+        )
         hr_series = [160] * 3600
         # 300/999 would give a very different (power-based) TSS if the gate didn't fire -
         # comparing against the explicit norm_power=None call (same hr_series) proves the

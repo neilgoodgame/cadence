@@ -63,6 +63,22 @@ def _mmss_to_seconds(value: str | None) -> int | None:
     return minutes * 60 + seconds
 
 
+def first_power_measurement(athlete: User, field: str) -> ThresholdHistory | None:
+    """Only a measurement can supply a power reference before the ledger starts (#765)."""
+    return (
+        ThresholdHistory.objects.filter(
+            athlete=athlete, field=field, kind="measured", is_correction_only=False, value_numeric__gt=0
+        )
+        .order_by("current_from", "id")
+        .first()
+    )
+
+
+def first_measured_power(athlete: User, field: str) -> int | None:
+    row = first_power_measurement(athlete, field)
+    return row.value_numeric if row else None
+
+
 def reference_for(athlete: User, zone_type: str, activity: "Activity | None" = None) -> int | None:
     """The threshold value a zone type's percentages are relative to.
 

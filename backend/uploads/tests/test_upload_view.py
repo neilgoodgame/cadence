@@ -96,6 +96,10 @@ class TcxPowerIngestionTests(TestCase):
     def test_tcx_ride_computes_np_tss_and_best_effort(self):
         athlete = User.objects.create_user(email="power@example.cc", password="x", name="Power Athlete", ftp=200)
         start = datetime(2026, 6, 14, 7, 0, tzinfo=UTC)
+        later = start.replace(day=15).date()
+        ThresholdHistory.objects.create(
+            athlete=athlete, field="ftp", kind="measured", value_numeric=200, effective_from=later, current_from=later
+        )
         content = build_tcx(start, sport="Biking", duration_s=300, power=200, hr=140, distance_m=1500)
         client = _bearer_client(athlete)
 
@@ -108,9 +112,8 @@ class TcxPowerIngestionTests(TestCase):
         self.assertEqual(activity.norm_power, 200)
         self.assertEqual(activity.intensity, 1.0)
         self.assertEqual(activity.tss, 8)  # round(300*200*1 / (200*3600) * 100)
-        # 300s is well short of the 20-minute FTP-test window - too short to qualify for a
-        # threshold-history entry, so this activity's own effective threshold resolves to
-        # nothing (no evidence exists yet for this fresh athlete).
+        # The later measurement supplies the rating, but there is still no zone reference
+        # on the day of this short ride.
         self.assertIsNone(reference_for(athlete, "bike_power", activity))
 
         curve = DurationCurve.objects.get(activity=activity, metric="power")
@@ -291,6 +294,12 @@ class ThresholdHistoryIngestionTests(TestCase):
     def test_a_qualifying_ride_creates_a_threshold_history_entry_sourced_from_it(self):
         athlete = User.objects.create_user(email="threshold-ingest@example.cc", password="x", name="Athlete", ftp=200)
         start = datetime(2026, 6, 20, 7, 0, tzinfo=UTC)
+        client = _bearer_client(athlete)
+        short = build_tcx(start.replace(day=18), sport="Biking", duration_s=300, power=200, hr=140, distance_m=1500)
+        response = client.post("/v1/activities", {"file": SimpleUploadedFile("short.tcx", short)}, format="multipart")
+        poll = client.get(f"/v1/uploads/{response.json()['id']}").json()
+        early = Activity.objects.get(pk=poll["activity_id"])
+        self.assertIsNone(early.intensity)
         # Exactly the 20-minute FTP-test window at 220W implies FTP = round(0.95*220) = 209 - a
         # plausible ~4.5% bump from the athlete's existing 200, well within the default 30%
         # sanity band.
@@ -309,6 +318,8 @@ class ThresholdHistoryIngestionTests(TestCase):
 
         athlete.refresh_from_db()
         self.assertEqual(athlete.ftp, 209)
+        early.refresh_from_db()
+        self.assertEqual((early.tss, early.intensity), (8, 0.957))
 
     def test_a_qualifying_first_ever_run_bootstraps_critical_run_power_and_gets_its_own_best_effort(self):
         # Issue #525: critical_run_power starts unset (no fixture default, unlike

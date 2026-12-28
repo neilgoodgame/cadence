@@ -149,6 +149,29 @@ public class ThresholdHistoryService {
 		}
 	}
 
+	/** Called once per single upload, completed batch or import, after all measurements are in place. */
+	@Transactional
+	public void rerateFirstMeasurements(User athlete, java.util.Set<String> activityIds) {
+		if (activityIds.isEmpty()) {
+			return;
+		}
+		rebuildLock.acquire(athlete.getId());
+		for (ThresholdField field : List.of(ThresholdField.FTP, ThresholdField.CRITICAL_RUN_POWER)) {
+			if (thresholdHistoryRepository.firstPowerMeasurement(athlete.getId(), field)
+					.map(ThresholdHistory::getSourceActivity).map(Activity::getId).filter(activityIds::contains).isEmpty()) {
+				continue;
+			}
+			refreshDependentPace(athlete, field);
+			Instant cutoff = thresholdHistoryRepository.firstCurrentFrom(athlete.getId(), field).orElseThrow()
+					.atStartOfDay(ZoneOffset.UTC).toInstant();
+			for (Activity earlier : activityRepository.findBeforePowerHistory(athlete.getId(), sportFor(field), cutoff)) {
+				if (tssRecomputeService.rate(earlier, athlete)) {
+					activityRepository.save(earlier);
+				}
+			}
+		}
+	}
+
 	/** Called inside the transaction that changes the replay inputs, including each imported activity. */
 	public void invalidateActivityAnchors(Activity activity) {
 		for (ThresholdField field : ThresholdField.forSport(activity.getSport())) {
@@ -175,7 +198,7 @@ public class ThresholdHistoryService {
 	}
 
 	/** Exclusions affect pace load even when the power ledger stays identical. Earlier pace
-	 * anchors can use today's profile power, so start at the first pace anchor. Power already
+	 * anchors can use the first measured power, so start at the first pace anchor. Power already
 	 * handles the run TSS re-rate. */
 	public void refreshDependentPace(User athlete, ThresholdField field) {
 		if (field != ThresholdField.CRITICAL_RUN_POWER || !athlete.isThresholdDecayEnabled()) {

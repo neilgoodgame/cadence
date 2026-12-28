@@ -984,5 +984,9 @@ def read_import(
     # include_profile=True, so this is a no-op for every export taken before this feature.
     _import_profile(athlete_id, stored_path)
     _import_zones(athlete_id, stored_path)
+    if new_activity_ids:
+        from uploads.processing import rerate_first_measurements
+
+        rerate_first_measurements(User.objects.get(pk=athlete_id), set(new_activity_ids))
 
     return counts

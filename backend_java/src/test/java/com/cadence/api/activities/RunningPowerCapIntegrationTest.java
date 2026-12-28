@@ -3,7 +3,9 @@ package com.cadence.api.activities;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.cadence.api.athletes.ThresholdField;
+import com.cadence.api.athletes.ThresholdHistory;
 import com.cadence.api.athletes.ThresholdHistoryCalculator;
+import com.cadence.api.athletes.ThresholdHistoryRepository;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.users.User;
@@ -17,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 class RunningPowerCapIntegrationTest extends IntegrationTest {
 	@Autowired private UserRepository users;
+	@Autowired private ThresholdHistoryRepository history;
 	@Autowired private ActivityRepository activities;
 	@Autowired private RecordRepository records;
 	@Autowired private ActivityPostProcessingService processing;
@@ -72,6 +75,13 @@ class RunningPowerCapIntegrationTest extends IntegrationTest {
 		LocalDate day = LocalDate.of(2026, 1, 1);
 		Activity run = spikyActivity(Sport.RUN, day, 3600);
 		User athlete = users.findById(run.getAthlete().getId()).orElseThrow();
+		ThresholdHistory power = new ThresholdHistory();
+		power.setAthlete(athlete);
+		power.setField(ThresholdField.CRITICAL_RUN_POWER);
+		power.setValueNumeric(300);
+		power.setEffectiveFrom(day);
+		power.setCurrentFrom(day);
+		history.save(power);
 		// Read before recomputation populates the histogram from the derived stats path.
 		var histogram = histograms.ensureHistogram(run, athlete);
 		processing.recomputeDurationCurveAndBestEfforts(run.getId());

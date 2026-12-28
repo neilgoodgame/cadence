@@ -367,6 +367,7 @@ public class ImportReader {
 
 		resolveDeferredLinks(deferredLinks, activityIdMap);
 		addImportedBikeGearTotals(newActivityIds);
+		thresholdHistoryService.rerateFirstMeasurements(athlete, java.util.Set.copyOf(newActivityIds));
 
 		return new ImportCounts(counts.activities, counts.courses, counts.races, counts.raceComments, counts.workouts,
 				counts.scheduledWorkouts, counts.thresholdHistory, counts.bestEfforts, counts.bikes, counts.shoes,

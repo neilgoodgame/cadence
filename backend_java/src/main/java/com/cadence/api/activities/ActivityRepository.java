@@ -55,6 +55,12 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	@Query("select min(a.startDate) from Activity a where a.athlete.id = :athleteId")
 	Optional<Instant> findEarliestStartDate(@Param("athleteId") String athleteId);
 
+	@Query("select a from Activity a where a.athlete.id = :athleteId and a.sport = :sport and a.startDate < :cutoff "
+			+ "and a.parentActivity is null and a.primaryActivity is null "
+			+ "and exists (select 1 from Record r where r.id.activityId = a.id and r.power is not null)")
+	List<Activity> findBeforePowerHistory(@Param("athleteId") String athleteId, @Param("sport") com.cadence.api.common.domain.Sport sport,
+			@Param("cutoff") Instant cutoff);
+
 	// ThresholdHistoryService.recordManualValue's backdating lower bound (issue #493) - a manual
 	// edit can't be dated before the athlete's first activity of the field's own sport.
 	@Query("select min(a.startDate) from Activity a where a.athlete.id = :athleteId and a.sport = :sport")
@@ -117,7 +123,7 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	@Query("select a from Activity a where a.athlete.id = :athleteId and a.parentActivity is null and a.primaryActivity is null")
 	List<Activity> findRecomputeCandidates(@Param("athleteId") String athleteId);
 
-	// The dated rebuild range plus earlier runs that used a changed profile power (#759).
+	// The dated rebuild range plus earlier runs that used the first measured power (#759).
 	// A null fallbackBefore selects only the dated range. Recheck eligibility on each batch
 	// so a newly hidden duplicate is skipped. Never overwrite multisport totals or legs.
 	String REBUILD_CANDIDATES = " from Activity a where a.athlete.id = :athleteId "

@@ -85,6 +85,13 @@ class RecomputeActivityStatsViewTests(TestCase):
         )
         self.athlete.ftp = 255
         self.athlete.save(update_fields=["ftp"])
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            value_numeric=255,
+            effective_from=activity.start_date.date(),
+            current_from=activity.start_date.date(),
+        )
         for t in range(11916):
             Record.objects.create(activity=activity, t=t, ts=activity.start_date + timedelta(seconds=t), power=185)
 

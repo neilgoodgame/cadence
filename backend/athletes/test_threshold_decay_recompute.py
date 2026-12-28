@@ -124,7 +124,16 @@ class ResimulateSuffixIntegrationTests(TestCase):
             ActivityIntensityHistogram.objects.create(activity=activity, power_30s={watts: 3600})
             return activity
 
-        run_with_load(0, 300)
+        anchor = run_with_load(0, 300)
+        ThresholdHistory.objects.create(
+            athlete=athlete,
+            field="critical_run_power",
+            kind="measured",
+            source_activity=anchor,
+            value_numeric=250,
+            effective_from=day,
+            current_from=day,
+        )
         run = run_with_load(9, 200)
         # Exercise expired days both without and with a successor (#735 changes which uses load).
         successor = run_with_load(13, 0)
@@ -144,10 +153,10 @@ class ResimulateSuffixIntegrationTests(TestCase):
         threshold_exclusions.include(athlete, "critical_run_power", run.id)
         athlete.refresh_from_db()
         self.assertEqual(athlete.threshold_pace, original)
-        # A later manual power value also changes the fallback for earlier pace anchors.
+        # A later manual power value cannot change earlier pace anchors.
         record_manual_value(athlete, "critical_run_power", 300)
         athlete.refresh_from_db()
-        self.assertEqual(athlete.threshold_pace, excluded)
+        self.assertEqual(athlete.threshold_pace, original)
         self.assertEqual(athlete.threshold_pace, rebuild())
 
     def test_decayed_rows_accumulate_over_a_multi_day_resimulation(self):
