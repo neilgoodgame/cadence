@@ -160,6 +160,9 @@ def _apply_threshold_patch(
         # like any other ledger entry - see threshold_history.py::record_manual_value. The
         # Preferences form resubmits every field on every save regardless of whether it was
         # edited, so record_manual_value's own no-op-if-unchanged check is load-bearing here.
+        # Compare a resubmitted pace against the original ledger before power can rebuild it.
+        if "critical_run_power" in threshold_values and "threshold_pace" in threshold_values:
+            threshold_values["critical_run_power"] = threshold_values.pop("critical_run_power")
         for field, value in threshold_values.items():
             threshold_results[field] = record_manual_value(
                 athlete,
@@ -847,7 +850,13 @@ def _decay_object(athlete: User, field: str) -> dict | None:
     today = date.today()
     decaying_since = anchor.effective_from + timedelta(days=athlete.threshold_window_days + 1)
     load_by_day = load_by_day_for_athlete(
-        athlete, field, anchor_value, athlete.lthr, anchor.effective_from - timedelta(days=settings.window_days), today
+        athlete,
+        field,
+        anchor_value,
+        athlete.lthr,
+        anchor.effective_from - timedelta(days=settings.window_days),
+        today,
+        anchor_date=anchor.effective_from,
     )
     ratio = decay_load_ratio(load_by_day, anchor.effective_from, today)
     successor = current_window_value(athlete, field, as_of=today)
@@ -866,7 +875,7 @@ def threshold_summary_for_field(athlete: User, field: str) -> dict:
     current = (
         ThresholdHistory.objects.filter(athlete=athlete, field=field)
         .exclude(is_correction_only=True)
-        .order_by("-effective_from")
+        .order_by("-effective_from", "-id")
         .first()
     )
     if current is None:
@@ -887,7 +896,7 @@ def threshold_summary_for_field(athlete: User, field: str) -> dict:
         ThresholdHistory.objects.filter(athlete=athlete, field=field, effective_from__lt=current.effective_from)
         .exclude(is_correction_only=True)
         .exclude(kind="decayed")
-        .order_by("-effective_from")
+        .order_by("-effective_from", "-id")
         .first()
     )
 
@@ -934,7 +943,7 @@ class ThresholdHistoryListView(APIView):
         athlete = get_object_or_404(User, pk=id)
         field = _validate_threshold_field(request.query_params.get("field"))
 
-        entries = ThresholdHistory.objects.filter(athlete=athlete, field=field).order_by("-effective_from")
+        entries = ThresholdHistory.objects.filter(athlete=athlete, field=field).order_by("-effective_from", "-id")
         data = [
             {
                 "value": entry.value_pace if field == "threshold_pace" else entry.value_numeric,

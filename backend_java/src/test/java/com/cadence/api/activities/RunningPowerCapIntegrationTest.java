@@ -59,7 +59,7 @@ class RunningPowerCapIntegrationTest extends IntegrationTest {
 	@Test
 	void cyclingRetainsHighPowerInHistogramAndDurability() {
 		Activity ride = spikyActivity(Sport.BIKE, LocalDate.of(2026, 1, 1), 300);
-		assertThat(histograms.ensureHistogram(ride).getPower30s().keySet()).contains(2000);
+		assertThat(histograms.ensureHistogram(ride, ride.getAthlete()).getPower30s().keySet()).contains(2000);
 		processing.recomputePowerHrAndDecoupling(ride.getId(), null);
 		assertThat(durability.findByActivityIdOrderByThresholdAscWindowSAsc(ride.getId()))
 				.filteredOn(row -> row.getThreshold() == 0 && row.getWindowS() == 300)
@@ -73,7 +73,7 @@ class RunningPowerCapIntegrationTest extends IntegrationTest {
 		Activity run = spikyActivity(Sport.RUN, day, 3600);
 		User athlete = users.findById(run.getAthlete().getId()).orElseThrow();
 		// Read before recomputation populates the histogram from the derived stats path.
-		var histogram = histograms.ensureHistogram(run);
+		var histogram = histograms.ensureHistogram(run, athlete);
 		processing.recomputeDurationCurveAndBestEfforts(run.getId());
 		processing.recomputePowerHrAndDecoupling(run.getId(), null);
 		run = activities.findById(run.getId()).orElseThrow();

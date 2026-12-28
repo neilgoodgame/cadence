@@ -22,7 +22,7 @@ from rest_framework.exceptions import ValidationError
 
 from core.exceptions import ConflictError, UnprocessableEntityError
 
-from .activity_post_processing import recompute_activity_level_only, recompute_after_merge
+from .activity_post_processing import recompute_activity_level_only, recompute_after_stream_edit
 from .activity_source_service import validate_field
 from .merge_apply import FieldRewriteCounts, compute_stream_field
 from .models import Activity, ActivityStream, Record, StreamPatch
@@ -231,7 +231,7 @@ def patch_stream(
             recompute_activity_level_only(activity_id)
             transaction.set_rollback(True)
         else:
-            recompute_after_merge(activity_id)
+            recompute_after_stream_edit(activity_id, field)
             patch = StreamPatch.objects.create(
                 activity_id=activity_id,
                 field=field,
@@ -318,5 +318,5 @@ def unpatch_stream(activity_id: str, patch_id: str | None = None) -> StreamPatch
                 by_t.update(hr_excluded=False)
         patch.undone_at = timezone.now()
         patch.save(update_fields=["undone_at"])
-        recompute_after_merge(activity_id)
+        recompute_after_stream_edit(activity_id, patch.field)
     return patch

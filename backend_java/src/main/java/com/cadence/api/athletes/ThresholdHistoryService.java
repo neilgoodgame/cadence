@@ -167,6 +167,22 @@ public class ThresholdHistoryService {
 		};
 	}
 
+	/** Exclusions affect pace load even when the power ledger stays identical. Earlier pace
+	 * anchors can use today's profile power, so start at the first pace anchor. Power already
+	 * handles the run TSS re-rate. */
+	void refreshDependentPace(User athlete, ThresholdField field) {
+		if (field != ThresholdField.CRITICAL_RUN_POWER || !athlete.isThresholdDecayEnabled()) {
+			return;
+		}
+		LocalDate today = LocalDate.now();
+		thresholdHistoryRepository.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromAsc(
+				athlete.getId(), ThresholdField.THRESHOLD_PACE, ThresholdHistoryKind.DECAYED)
+				.map(ThresholdHistory::getEffectiveFrom)
+				.filter(first -> !first.isAfter(today))
+				.ifPresent(first -> decayRecomputeService.resimulateSuffix(athlete, ThresholdField.THRESHOLD_PACE,
+						first, today, null, null, false, false, false));
+	}
+
 	/** Manual on-demand recompute (the dashboard's "this value is stale - refresh now" action) -
 	 * the same cheap current-window computation as the ingest hook, just athlete-triggered rather
 	 * than tied to a specific new activity. Returns whether the value actually changed. Like the
@@ -181,7 +197,9 @@ public class ThresholdHistoryService {
 	public boolean refreshField(User athlete, ThresholdField field) {
 		rebuildLock.acquire(athlete.getId());
 		if (athlete.isThresholdDecayEnabled()) {
-			return decayRecomputeService.resimulateSuffix(athlete, field, LocalDate.now()).changed();
+			boolean changed = decayRecomputeService.resimulateSuffix(athlete, field, LocalDate.now()).changed();
+			refreshDependentPace(athlete, field);
+			return changed;
 		}
 		return recomputeAndRecord(athlete, field, null);
 	}
@@ -288,6 +306,9 @@ public class ThresholdHistoryService {
 			ThresholdDecay.ManualEntry newEntry = new ThresholdDecay.ManualEntry(givenDate, implied, null, false);
 			ThresholdDecayRecomputeService.ResimulateResult result = decayRecomputeService.resimulateSuffix(
 					athlete, field, givenDate, today, newEntry, setBy, rerateActivities, preview, preview);
+			if (!preview) {
+				refreshDependentPace(athlete, field);
+			}
 			return new ManualEditResult(true, true, false, result.reratedCount(), result.wouldRerate(), result.wouldRequalify());
 		}
 
@@ -334,6 +355,9 @@ public class ThresholdHistoryService {
 						field, baselineSteps, decayRecomputeService.simulateSuffixSteps(athlete, field, givenDate, today));
 			}
 			decayRecomputeService.resimulateSuffix(athlete, field, givenDate, today, null, null, false, false, false);
+			if (!preview) {
+				refreshDependentPace(athlete, field);
+			}
 		}
 		else if (preview) {
 			// Reading this now rather than before the insert above is fine (and cheaper, since
@@ -586,6 +610,7 @@ public class ThresholdHistoryService {
 							: (firstActivityDate.isBefore(earliestManualDate) ? firstActivityDate : earliestManualDate));
 			if (fromDate != null) {
 				decayRecomputeService.resimulateSuffix(athlete, field, fromDate);
+				refreshDependentPace(athlete, field);
 			}
 			onProgress.accept(1, 1);
 			return 0;

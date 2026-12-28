@@ -12,8 +12,9 @@ from datetime import UTC, date, datetime, timedelta
 from django.test import TestCase
 
 from accounts.models import User
-from activities.models import Activity, Record
+from activities.models import Activity, ActivityIntensityHistogram, Record
 
+from . import threshold_exclusions
 from .models import ThresholdHistory
 from .tasks import apply_threshold_decay
 from .threshold_decay import ManualEntry as DecayManualEntry
@@ -80,6 +81,74 @@ class ResimulateSuffixIntegrationTests(TestCase):
     """Exercises resimulate_suffix directly over a multi-day range against real DB state - what
     the (not-yet-built) daily job will eventually do, and what distinguishes this from the pure
     simulate() unit tests, which never touch the database."""
+
+    def test_resume_after_correction_keeps_pre_anchor_corroboration(self):
+        athlete = _decay_athlete()
+        start = datetime(2026, 1, 2, tzinfo=UTC)
+        for offset, power in ((-1, 300), (0, 316), (2, 300)):
+            _make_power_activity(athlete, start + timedelta(days=offset), power)
+        correction = start.date() + timedelta(days=1)
+        ThresholdHistory.objects.create(
+            athlete=athlete,
+            field="ftp",
+            kind="manual",
+            value_numeric=100,
+            is_correction_only=True,
+            effective_from=correction,
+            current_from=correction,
+        )
+        # The 285 W successor needs both preceding rides to pass the corrected sanity check.
+        expiry = start.date() + timedelta(days=11)
+        resimulate_suffix(athlete, "ftp", start.date() - timedelta(days=1), end=expiry)
+        rebuilt = athlete.ftp
+        resimulate_suffix(athlete, "ftp", expiry, end=expiry)
+        self.assertEqual(athlete.ftp, rebuilt)
+
+    def test_power_changes_refresh_pace_decay(self):
+        athlete = _decay_athlete(critical_run_power=250)
+        day = date.today() - timedelta(days=16)
+        ThresholdHistory.objects.create(
+            athlete=athlete,
+            field="threshold_pace",
+            kind="manual",
+            value_pace="5:00",
+            effective_from=day,
+            current_from=day,
+        )
+
+        def run_with_load(offset, watts):
+            start = datetime.combine(day + timedelta(days=offset), datetime.min.time(), tzinfo=UTC)
+            activity = Activity.objects.create(
+                athlete=athlete, sport="run", name="Run", start_date=start, moving_time=3600
+            )
+            ActivityIntensityHistogram.objects.create(activity=activity, power_30s={watts: 3600})
+            return activity
+
+        run_with_load(0, 300)
+        run = run_with_load(9, 200)
+        # Exercise expired days both without and with a successor (#735 changes which uses load).
+        successor = run_with_load(13, 0)
+        for t in (0, 3600):
+            successor.records.create(t=t, ts=successor.start_date + timedelta(seconds=t), distance_km=t / 360)
+
+        def rebuild():
+            resimulate_suffix(athlete, "threshold_pace", day)
+            return athlete.threshold_pace
+
+        original = rebuild()
+        threshold_exclusions.exclude(athlete, "critical_run_power", run.id)
+        athlete.refresh_from_db()
+        excluded = athlete.threshold_pace
+        self.assertEqual(excluded, rebuild())
+        self.assertNotEqual(original, excluded)
+        threshold_exclusions.include(athlete, "critical_run_power", run.id)
+        athlete.refresh_from_db()
+        self.assertEqual(athlete.threshold_pace, original)
+        # A later manual power value also changes the fallback for earlier pace anchors.
+        record_manual_value(athlete, "critical_run_power", 300)
+        athlete.refresh_from_db()
+        self.assertEqual(athlete.threshold_pace, excluded)
+        self.assertEqual(athlete.threshold_pace, rebuild())
 
     def test_decayed_rows_accumulate_over_a_multi_day_resimulation(self):
         athlete = _decay_athlete()
@@ -653,3 +722,30 @@ class GatherPreviewStepsTests(TestCase):
 
         self.assertTrue(settings.enabled)
         self.assertTrue(any(step.kind == "decayed" for step in steps))
+
+
+class IncrementalMatchesRebuildTests(TestCase):
+    """Issue #732: the daily job's ledger and a cold rebuild of it must agree."""
+
+    def test_daily_resimulation_equals_a_rebuild_from_the_first_activity(self):
+        athlete = _decay_athlete(email="decay-732@example.cc")
+        day0 = date(2026, 1, 1)
+        rides = [(0, 260), *[(n, 235) for n in range(2, 30, 3)]]
+        by_day = dict(rides)
+        end = 35
+        for n in range(end + 1):
+            today = day0 + timedelta(days=n)
+            if n in by_day:
+                start = datetime(today.year, today.month, today.day, 7, tzinfo=UTC)
+                _make_power_activity(athlete, start, power=by_day[n])
+            resimulate_suffix(athlete, "ftp", today, end=today)
+
+        def ledger():
+            rows = ThresholdHistory.objects.filter(athlete=athlete, field="ftp").order_by("current_from", "id")
+            return [(r.kind, r.value_numeric, r.current_from, r.source_activity_id) for r in rows]
+
+        incremental = ledger()
+        self.assertIn("decayed", {row[0] for row in incremental})
+        for _ in range(2):  # and rebuilding again changes nothing
+            resimulate_suffix(athlete, "ftp", day0, end=day0 + timedelta(days=end))
+            self.assertEqual(ledger(), incremental)

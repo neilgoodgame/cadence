@@ -31,7 +31,10 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	// compares against. Tiebroken by id - see the comment above.
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(String athleteId, ThresholdField field);
 
-	// As above, but excluding correction-only rows (issue #493 - a backdated manual edit that
+	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromAsc(
+			String athleteId, ThresholdField field, ThresholdHistoryKind kind);
+
+	// The current entry excluding correction-only rows (issue #493 - a backdated manual edit that
 	// never actually took over, because a later row already existed or it was already outside
 	// the window the moment it was saved). This is THE "what's current" lookup - every one of
 	// recordManualValue's own dedup check, isStale, summaryFor, and
@@ -174,6 +177,11 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	List<ThresholdHistory> findByAthleteIdAndFieldAndKindAndCurrentFromGreaterThanEqualOrderByEffectiveFromAsc(
 			String athleteId, ThresholdField field, ThresholdHistoryKind kind, LocalDate currentFrom);
 
+	// DecayLoadService.heartrateFeedsLoad (issue #732 review): whether threshold_pace's load has
+	// any critical-run-power anchor to measure run power against.
+	boolean existsByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotAndValueNumericGreaterThan(
+			String athleteId, ThresholdField field, ThresholdHistoryKind kind, Integer value);
+
 	// isStale/upcomingDrop's "the current one, if non-decayed" lookup (issue #485).
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromDescIdDesc(
 			String athleteId, ThresholdField field, ThresholdHistoryKind kind);
@@ -200,7 +208,7 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	@Modifying
 	@Query("delete from ThresholdHistory t where t.athlete.id = :athleteId and t.field = :field "
 			+ "and t.currentFrom >= :from and t.kind in :kinds")
-	void deleteByAthleteIdAndFieldAndCurrentFromGreaterThanEqualAndKindIn(
+	int deleteByAthleteIdAndFieldAndCurrentFromGreaterThanEqualAndKindIn(
 			@Param("athleteId") String athleteId, @Param("field") ThresholdField field, @Param("from") LocalDate from,
 			@Param("kinds") Collection<ThresholdHistoryKind> kinds);
 }

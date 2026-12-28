@@ -70,12 +70,22 @@ public final class DecayLoad {
 	 * TssCalculator}'s own Javadoc for the same call). Walks every day from the earliest to the
 	 * latest key in {@code dailyLoads}, treating a missing day as zero load. */
 	public static Map<LocalDate, Double> decayLoadSeries(Map<LocalDate, Double> dailyLoads) {
+		return decayLoadSeries(dailyLoads, null);
+	}
+
+	/** As above, but walks on to {@code through} if that is later than the last activity. Without
+	 * it, a rest day after the last activity would read as no load at all rather than a slightly
+	 * lower one (issue #732). */
+	public static Map<LocalDate, Double> decayLoadSeries(Map<LocalDate, Double> dailyLoads, LocalDate through) {
 		Map<LocalDate, Double> result = new TreeMap<>();
 		if (dailyLoads.isEmpty()) {
 			return result;
 		}
 		LocalDate start = dailyLoads.keySet().stream().min(LocalDate::compareTo).orElseThrow();
 		LocalDate end = dailyLoads.keySet().stream().max(LocalDate::compareTo).orElseThrow();
+		if (through != null && through.isAfter(end)) {
+			end = through;
+		}
 		double load = 0.0;
 		for (LocalDate d = start; !d.isAfter(end); d = d.plusDays(1)) {
 			load += (dailyLoads.getOrDefault(d, 0.0) - load) / LOAD_EWMA_DAYS;
