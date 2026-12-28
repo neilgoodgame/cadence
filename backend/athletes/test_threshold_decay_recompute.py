@@ -199,7 +199,9 @@ class ResimulateSuffixIntegrationTests(TestCase):
         # itself (it simply has no measured row yet, before or after the correction decides it).
         athlete = _decay_athlete(threshold_window_days=10, threshold_sanity_pct=20)
         _make_power_activity(athlete, datetime(2026, 1, 1, 7, 0, tzinfo=UTC), power=400)  # implies 380
-        recompute_for_activity(Activity.objects.get(athlete=athlete))
+        # Seed only through the test horizon. Later decay rows would be deleted by the
+        # baseline replay and trigger a real re-rate of the newly added probe.
+        resimulate_suffix(athlete, "ftp", date(2026, 1, 1), end=date(2026, 1, 10))
         probe = _make_power_activity(athlete, datetime(2026, 1, 8, 7, 0, tzinfo=UTC), power=632)  # implies 600
 
         # Without the correction, 600 is 57.9% off the 380 anchor - well outside the 20% band.
@@ -492,6 +494,27 @@ class BackdatedEditDuringDecayTests(TestCase):
 
 
 class RebuildWiringTests(TestCase):
+    def test_deletion_only_rebuild_restores_then_clears_ftp(self):
+        from uploads.processing import rebuild_ledgers
+
+        athlete = _decay_athlete(threshold_window_days=90)
+        start = datetime.combine(date.today() - timedelta(days=10), datetime.min.time(), tzinfo=UTC)
+        first = _make_power_activity(athlete, start, 250)
+        best = _make_power_activity(athlete, start + timedelta(days=10), 300)
+        rebuild_ledgers(athlete, ["ftp"])
+        self.assertEqual(athlete.ftp, 285)
+
+        for ride, expected in [(best, 238), (first, None)]:
+            ride.primary_activity = _make_power_activity(athlete, ride.start_date, 100, duration_seconds=30)
+            ride.save(update_fields=["primary_activity"])
+            rebuild_ledgers(athlete, ["ftp"], ride.start_date.date())
+            athlete.refresh_from_db()
+            values = ThresholdHistory.objects.filter(athlete=athlete, field="ftp").values_list(
+                "value_numeric", flat=True
+            )
+            self.assertEqual(list(values), [expected] if expected is not None else [])
+            self.assertEqual(athlete.ftp, expected)
+
     def test_demoting_power_only_duplicate_refreshes_pace_decay(self):
         self._check_duplicate_rebuild(-1, queued=False)
 

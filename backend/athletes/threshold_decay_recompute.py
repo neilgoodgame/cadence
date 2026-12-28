@@ -362,9 +362,8 @@ def resimulate_suffix(
             )
         ThresholdHistory.objects.bulk_create(rows)
 
-        # Removing the last qualifying run may leave no replacement steps. The cached
-        # power must then follow the surviving ledger before pace reads its fallback.
-        changed = bool(steps) or (deleted > 0 and field in ("critical_run_power", "threshold_pace"))
+        # A deletion alone can restore a previous threshold or clear the last one.
+        changed = bool(steps) or deleted > 0
         rerated_count, would_rerate = 0, []
         if changed:
             current = _latest_entry(athlete, field)
