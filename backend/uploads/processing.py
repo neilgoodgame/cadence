@@ -18,6 +18,7 @@ from athletes.threshold_history import (
     FIELD_SPORT,
     rebuild_history_stream,
     rebuild_history_stream_from,
+    refresh_dependent_pace,
 )
 from athletes.zones import get_or_create_zone_set, reference_for
 from gear.mileage import apply_shoe_change
@@ -1051,6 +1052,11 @@ def rebuild_ledgers(
         for current, total in stream:
             if progress is not None:
                 progress(field, current, total)
+
+    # A demoted run may define only power, which still sets the load reference for pace decay.
+    # Full power rebuilds already refresh pace, and a selected pace ledger runs after power.
+    if from_date is not None and "critical_run_power" in selected and "threshold_pace" not in selected:
+        refresh_dependent_pace(athlete, "critical_run_power", date.today())
 
 
 def tss_candidate_ids_from(athlete: User, start: date) -> list[str]:

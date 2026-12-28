@@ -6,6 +6,7 @@ import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityIntensityHistogram;
 import com.cadence.api.activities.ActivityIntensityHistogramRepository;
 import com.cadence.api.activities.ActivityRepository;
+import com.cadence.api.activities.ActivityService;
 import com.cadence.api.activities.Record;
 import com.cadence.api.activities.RecordId;
 import com.cadence.api.activities.RecordRepository;
@@ -33,6 +34,8 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 
 	@Autowired
 	private ThresholdHistoryService thresholdHistoryService;
+	@Autowired
+	private ActivityService activityService;
 	@Autowired
 	private ThresholdDecayRecomputeService decayRecomputeService;
 	@Autowired
@@ -78,6 +81,55 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 		histogram.setPower30s(Map.of(watts, 3600));
 		histograms.save(histogram);
 		return run;
+	}
+
+	@Test
+	void demotingPowerOnlyDuplicateRefreshesPaceDecay() {
+		User athlete = newDecayAthlete("duplicate-pace-754@example.cc");
+		athlete.setCriticalRunPower(300);
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.now().minusDays(16);
+		Activity duplicate = runWithLoad(athlete, day.minusDays(1), 0);
+		runWithLoad(athlete, day, 300);
+		// 200 W counts towards pace load at 250 W, but not at 300 W.
+		runWithLoad(athlete, day.plusDays(9), 200);
+		for (int offset : List.of(-2, -1, 0)) {
+			ThresholdHistory row = new ThresholdHistory();
+			row.setAthlete(athlete);
+			row.setEffectiveFrom(day.plusDays(offset));
+			row.setCurrentFrom(day.plusDays(offset));
+			row.setKind(offset == -1 ? ThresholdHistoryKind.MEASURED : ThresholdHistoryKind.MANUAL);
+			if (offset == 0) {
+				row.setField(ThresholdField.THRESHOLD_PACE);
+				row.setValuePace("5:00");
+			}
+			else {
+				row.setField(ThresholdField.CRITICAL_RUN_POWER);
+				row.setValueNumeric(offset == -1 ? 300 : 250);
+				row.setSourceActivity(offset == -1 ? duplicate : null);
+			}
+			thresholdHistoryRepository.save(row);
+		}
+		var progress = ActivityService.RebuildProgress.NONE;
+		activityService.rebuildLedgers(athlete, Set.of(ThresholdField.THRESHOLD_PACE), null, progress);
+		var original = paceLedger(athlete);
+		duplicate.setPrimaryActivity(runWithLoad(athlete, day.minusDays(1), 0));
+		activityRepository.save(duplicate);
+		activityService.rebuildLedgers(athlete, Set.of(ThresholdField.CRITICAL_RUN_POWER), day.minusDays(1), progress);
+		var repaired = paceLedger(athlete);
+
+		activityService.rebuildLedgers(athlete, Set.of(ThresholdField.CRITICAL_RUN_POWER, ThresholdField.THRESHOLD_PACE),
+				null, progress);
+		assertThat(paceLedger(athlete)).isNotEqualTo(original).isEqualTo(repaired);
+	}
+
+	private record PaceRow(LocalDate date, ThresholdHistoryKind kind, String pace) {}
+
+	private List<PaceRow> paceLedger(User athlete) {
+		return thresholdHistoryRepository.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(
+				athlete.getId(), ThresholdField.THRESHOLD_PACE).stream()
+				.map(row -> new PaceRow(row.getEffectiveFrom(), row.getKind(), row.getValuePace()))
+				.toList();
 	}
 
 	@Test

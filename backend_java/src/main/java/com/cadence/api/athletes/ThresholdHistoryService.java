@@ -170,7 +170,7 @@ public class ThresholdHistoryService {
 	/** Exclusions affect pace load even when the power ledger stays identical. Earlier pace
 	 * anchors can use today's profile power, so start at the first pace anchor. Power already
 	 * handles the run TSS re-rate. */
-	void refreshDependentPace(User athlete, ThresholdField field) {
+	public void refreshDependentPace(User athlete, ThresholdField field) {
 		if (field != ThresholdField.CRITICAL_RUN_POWER || !athlete.isThresholdDecayEnabled()) {
 			return;
 		}
