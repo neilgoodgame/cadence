@@ -914,6 +914,9 @@ def read_import(
     course_id_map: dict[str, str] = {}
     race_id_map: dict[str, str] = {}
     deferred_links: list[tuple[str, str, bool]] = []
+    from athletes.zones import first_measurements
+
+    before = first_measurements(User.objects.get(pk=athlete_id))
     new_activity_ids: list[str] = []
     file_counts = _read_counts(stored_path) if on_total else None
 
@@ -984,9 +987,9 @@ def read_import(
     # include_profile=True, so this is a no-op for every export taken before this feature.
     _import_profile(athlete_id, stored_path)
     _import_zones(athlete_id, stored_path)
-    if new_activity_ids:
+    if counts["threshold_history_imported"]:
         from uploads.processing import rerate_first_measurements
 
-        rerate_first_measurements(User.objects.get(pk=athlete_id), set(new_activity_ids))
+        rerate_first_measurements(User.objects.get(pk=athlete_id), before)
 
     return counts

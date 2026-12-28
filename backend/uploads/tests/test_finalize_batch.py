@@ -56,6 +56,58 @@ class FinalizeBatchClaimTests(TestCase):
     def _jobs(self):
         return ThresholdRebuildJob.objects.filter(athlete=self.athlete)
 
+    def test_batch_measurement_can_come_from_a_multisport_leg(self):
+        from datetime import timedelta
+
+        from activities.models import Activity
+        from athletes.models import ThresholdHistory
+
+        batch = self._settled_marked_batch("multi")
+        upload = batch.uploads.get()
+        upload.overlap_action = ""
+        upload.save()
+        parent = upload.activity
+        parent.sport = "multisport"
+        parent.save()
+        leg = Activity.objects.create(
+            athlete=self.athlete, sport="bike", name="Leg", start_date=parent.start_date, parent_activity=parent
+        )
+        day = parent.start_date.date()
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            kind="measured",
+            value_numeric=228,
+            current_from=day,
+            effective_from=day,
+            source_activity=leg,
+        )
+        start = parent.start_date - timedelta(days=1)
+        early = Activity.objects.create(
+            athlete=self.athlete, sport="bike", name="Early", start_date=start, moving_time=60
+        )
+        for t in range(60):
+            early.records.create(t=t, ts=start + timedelta(seconds=t), power=200)
+        with self.captureOnCommitCallbacks(execute=True):
+            _maybe_finalize_batch(batch.id)
+        early.refresh_from_db()
+        self.assertEqual(early.intensity, 0.877)
+
+    def test_rating_failure_does_not_undo_claim_or_skip_duplicate_rebuild(self):
+        batch = self._settled_marked_batch("rating-failure")
+        with (
+            patch("uploads.processing.rerate_first_measurements", side_effect=RuntimeError("failed")) as rate,
+            patch("athletes.tasks.run_threshold_rebuild") as worker,
+            self.assertLogs("uploads.tasks", level="ERROR"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            _maybe_finalize_batch(batch.id)
+        rate.assert_called_once()
+        worker.delay.assert_called_once()
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, "completed")
+        self.assertEqual(self._jobs().count(), 1)
+
     def test_finalizing_twice_queues_and_fires_exactly_once(self):
         batch = self._settled_marked_batch("twice")
         with patch("uploads.tasks.fire_event") as fire_event:

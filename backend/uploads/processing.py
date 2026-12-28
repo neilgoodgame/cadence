@@ -881,29 +881,28 @@ def rate_activity(
 
 
 @transaction.atomic
-def rerate_first_measurements(athlete: User, activity_ids: set[str]) -> None:
-    """Run once per upload, completed batch or import, after all measurements are in place."""
+def rerate_first_measurements(athlete: User, before: dict[str, int | None], *, refresh_pace: bool = True) -> None:
+    """Compare watts, not the source. An upload can promote an older effort or a multisport leg."""
     from athletes import rebuild_lock
     from athletes.threshold_history import refresh_dependent_pace
-    from athletes.zones import first_power_measurement
 
-    if not activity_ids:
-        return
     rebuild_lock.acquire(athlete.id)
-    for field in ("ftp", "critical_run_power"):
-        row = first_power_measurement(athlete, field)
-        if not row or row.source_activity_id not in activity_ids:
+    for field, previous in before.items():
+        if first_measured_power(athlete, field) == previous:
             continue
-        refresh_dependent_pace(athlete, field, date.today())
+        if refresh_pace:
+            refresh_dependent_pace(athlete, field, date.today())
         cutoff = ThresholdHistory.objects.filter(athlete=athlete, field=field).order_by("current_from").first()
-        for activity in Activity.objects.filter(
+        candidates = Activity.objects.filter(
             Exists(Record.objects.filter(activity_id=OuterRef("pk"), power__isnull=False)),
             athlete=athlete,
             sport=FIELD_SPORT[field],
-            start_date__date__lt=cutoff.current_from,
             parent_activity__isnull=True,
             primary_activity__isnull=True,
-        ):
+        )
+        if cutoff:
+            candidates = candidates.filter(start_date__date__lt=cutoff.current_from)
+        for activity in candidates:
             rerate_activity(activity, athlete)
 
 
@@ -1671,6 +1670,9 @@ def ingest_upload(upload: Upload) -> Activity:
     # the athlete's overlap_handling default when it didn't.
     overlap_mode = upload.batch.on_overlap if upload.batch_id else (upload.on_overlap or athlete.overlap_handling)
 
+    from athletes.zones import first_measurements
+
+    before = None if upload.batch_id else first_measurements(athlete)
     primary = _ingest_activity(
         upload, parsed_activities[0], athlete, parent=None, multisport=multisport, overlap_mode=overlap_mode
     )
@@ -1683,6 +1685,8 @@ def ingest_upload(upload: Upload) -> Activity:
         # mixed-sport stream directly would need a single threshold that doesn't exist.
         primary.tss = sum(child.tss or 0 for child in children)
         primary.save(update_fields=["tss"])
+    if before is not None:
+        rerate_first_measurements(athlete, before)
     return primary
 
 
@@ -1841,8 +1845,6 @@ def _ingest_activity(
     # multisport parent's own avg/max power, avg/max HR, histogram, etc - which it does need,
     # same as any other activity - come from this same call, same as everything else.
     process_new_activity(activity.id, avg_left_balance_pct)
-    if not upload.batch_id and activity.sport in ("bike", "run"):
-        rerate_first_measurements(athlete, {activity.id})
     activity.refresh_from_db()
 
     # Issue #498: only ever meaningful for a single-activity upload in practice - a multisport

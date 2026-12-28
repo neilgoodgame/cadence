@@ -166,12 +166,17 @@ def create_batch_from_files(
     # createBatchUpload for the identical guard in backend_java.
     if on_duplicate != "skip":
         raise ValidationError({"on_duplicate": "Only 'skip' is supported."})
-    if on_overlap is None:
-        from accounts.models import User
+    from accounts.models import User
+    from athletes.zones import first_measurements
 
-        on_overlap = User.objects.values_list("overlap_handling", flat=True).get(pk=athlete_id)
+    athlete = User.objects.get(pk=athlete_id)
+    if on_overlap is None:
+        on_overlap = athlete.overlap_handling
+    before = first_measurements(athlete)
     session = session or {}
     batch = UploadBatch.objects.create(
+        initial_ftp=before["ftp"],
+        initial_run_power=before["critical_run_power"],
         athlete_id=athlete_id,
         filename=filename,
         on_duplicate=on_duplicate,

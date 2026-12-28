@@ -656,7 +656,7 @@ class RecomputeAthleteTssViewTests(TestCase):
                         setattr(athlete, field, watts)
                         athlete.save(update_fields=[field])
                         if watts == 300:
-                            rerate_first_measurements(athlete, {source.id})
+                            rerate_first_measurements(athlete, {field: None})
                         else:
                             recompute_tss_for_athlete(athlete)
                         early.refresh_from_db()
@@ -2875,7 +2875,25 @@ class RefreshFieldTests(TestCase):
         self.assertEqual(entries.count(), 1)
         self.assertEqual(entries.get().value_numeric, 255)
 
+    def test_upload_promotes_an_older_effort_after_manual_expiry(self):
+        from athletes.threshold_history import recompute_for_activity
+        from athletes.zones import first_measurements
+        from uploads.processing import rerate_first_measurements
+
+        now = timezone.now()
+        early = self._make_power_activity(now - timedelta(days=130), 200, 60)
+        record_manual_value(self.athlete, "ftp", 255, as_of=date.today() - timedelta(days=120))
+        winner = self._make_power_activity(now - timedelta(days=10), 240)
+        trigger = self._make_power_activity(now, 150, 60)
+        before = first_measurements(self.athlete)
+        recompute_for_activity(trigger)
+        rerate_first_measurements(self.athlete, before)
+        self.assertTrue(ThresholdHistory.objects.filter(source_activity=winner).exists())
+        early.refresh_from_db()
+        self.assertEqual(early.intensity, 0.877)
+
     def test_a_later_better_activity_still_replaces_a_manual_value(self):
+        early = self._make_power_activity(timezone.now() - timedelta(days=30), 200, 60)
         today = date.today()
         record_manual_value(self.athlete, "ftp", 255, as_of=today - timedelta(days=20))
         later = self._make_power_activity(
@@ -2889,6 +2907,8 @@ class RefreshFieldTests(TestCase):
         self.assertEqual(entries.count(), 2)
         current = entries.order_by("-effective_from").first()
         self.assertEqual(current.source_activity_id, later.id)
+        early.refresh_from_db()
+        self.assertEqual(early.intensity, 0.702)
         self.assertEqual(current.kind, "measured")
         self.assertEqual(current.value_numeric, round(0.95 * 300))
 
@@ -3434,6 +3454,7 @@ class ThresholdSuggestionApiTests(TestCase):
         self.assertEqual(upcoming["proposed"], 240)  # no successor, no load: 250 * (1 - 0.04)
 
     def test_accept_records_a_real_ledger_entry_and_updates_the_profile(self):
+        early = self._make_power_activity("bike", timezone.now() - timedelta(days=10), 200, 60)
         activity = self._make_power_activity("bike", timezone.now() - timedelta(days=5), power=500)
         suggestion_id = f"ftp:rejected:{activity.id}"
 
@@ -3443,6 +3464,8 @@ class ThresholdSuggestionApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["value"], round(0.95 * 500))
+        early.refresh_from_db()
+        self.assertEqual(early.intensity, 0.421)
         self.athlete.refresh_from_db()
         self.assertEqual(self.athlete.ftp, round(0.95 * 500))
         self.assertTrue(

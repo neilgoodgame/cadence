@@ -76,10 +76,13 @@ public class UploadBatchFinalizer {
 		if (batch == null) {
 			return; // unreachable bar a concurrent delete; the claim had matched the row
 		}
-		List<Upload> uploads = uploadRepository.findByBatchIdWithActivity(batchId);
-		thresholdHistoryService.rerateFirstMeasurements(batch.getAthlete(),
-				uploads.stream().map(Upload::getActivity)
-						.filter(java.util.Objects::nonNull).map(Activity::getId).collect(java.util.stream.Collectors.toSet()));
+		try {
+			thresholdHistoryService.rerateBatch(batch.getAthlete(),
+					new ThresholdHistoryService.FirstMeasurements(batch.getInitialFtp(), batch.getInitialRunPower()));
+		}
+		catch (RuntimeException e) {
+			log.error("Post-batch rating failed for batch {}", batchId, e);
+		}
 		// Issue #498: runs once for the whole batch, rather than once per marked file (see
 		// ParseFileTasklet's own call site, skipped for a batch child precisely so this is the
 		// one place it happens).
@@ -98,7 +101,7 @@ public class UploadBatchFinalizer {
 			// one job's afterJob here; and the savepoint alternative (PROPAGATION_NESTED) shares
 			// the Hibernate session, which savepoint rollback does not unwind.
 			try {
-				queueRebuild(batch, uploads);
+				queueRebuild(batch, uploadRepository.findByBatchIdWithActivity(batchId));
 			}
 			catch (RuntimeException e) {
 				log.error("Post-batch duplicate recompute failed for batch {} (its uploads are unaffected)", batchId, e);

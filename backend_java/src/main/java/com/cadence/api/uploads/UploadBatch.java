@@ -20,6 +20,25 @@ public class UploadBatch extends PrefixedIdEntity {
 	@JoinColumn(name = "athlete_id", nullable = false)
 	private User athlete;
 
+	@Column(name = "initial_ftp")
+	private Integer initialFtp;
+
+	@Column(name = "initial_run_power")
+	private Integer initialRunPower;
+
+	public void setInitialPower(Integer ftp, Integer runPower) {
+		initialFtp = ftp;
+		initialRunPower = runPower;
+	}
+
+	public Integer getInitialFtp() {
+		return initialFtp;
+	}
+
+	public Integer getInitialRunPower() {
+		return initialRunPower;
+	}
+
 	@Column(nullable = false)
 	private String filename;
 

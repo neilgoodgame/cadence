@@ -1139,6 +1139,20 @@ def _rerate_activities_from(
     return rerated_count, diffs
 
 
+def power_before_change(athlete: User, field: str) -> dict[str, int | None]:
+    from .zones import first_measured_power
+
+    return {field: first_measured_power(athlete, field)} if field in ("ftp", "critical_run_power") else {}
+
+
+def finish_power_change(athlete: User, field: str, before: dict[str, int | None]) -> None:
+    from uploads.processing import rerate_first_measurements
+
+    refresh_dependent_pace(athlete, field, date.today())
+    if before:
+        rerate_first_measurements(athlete, before, refresh_pace=False)
+
+
 @transaction.atomic  # as recompute_for_activity
 def refresh_field(athlete: User, field: str) -> bool:
     """Manual on-demand recompute (the dashboard's "this value is stale - refresh now" action) -
@@ -1151,13 +1165,15 @@ def refresh_field(athlete: User, field: str) -> bool:
     Decay-enabled: append-only re-simulation from today (design doc 4.2's "refresh button" row) -
     see threshold_decay_recompute.resimulate_suffix."""
     rebuild_lock.acquire(athlete.id)
+    before = power_before_change(athlete, field)
     if athlete.threshold_decay_enabled:
         from .threshold_decay_recompute import resimulate_suffix
 
         changed = resimulate_suffix(athlete, field, date.today()).changed
-        refresh_dependent_pace(athlete, field, date.today())
-        return changed
-    return _recompute_and_record(athlete, field)
+    else:
+        changed = _recompute_and_record(athlete, field)
+    finish_power_change(athlete, field, before)
+    return changed
 
 
 def is_stale(athlete: User, field: str, as_of: date | None = None) -> bool:

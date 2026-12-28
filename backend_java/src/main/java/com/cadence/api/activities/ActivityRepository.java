@@ -55,7 +55,7 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	@Query("select min(a.startDate) from Activity a where a.athlete.id = :athleteId")
 	Optional<Instant> findEarliestStartDate(@Param("athleteId") String athleteId);
 
-	@Query("select a from Activity a where a.athlete.id = :athleteId and a.sport = :sport and a.startDate < :cutoff "
+	@Query("select a from Activity a where a.athlete.id = :athleteId and a.sport = :sport and (cast(:cutoff as instant) is null or a.startDate < :cutoff) "
 			+ "and a.parentActivity is null and a.primaryActivity is null "
 			+ "and exists (select 1 from Record r where r.id.activityId = a.id and r.power is not null)")
 	List<Activity> findBeforePowerHistory(@Param("athleteId") String athleteId, @Param("sport") com.cadence.api.common.domain.Sport sport,

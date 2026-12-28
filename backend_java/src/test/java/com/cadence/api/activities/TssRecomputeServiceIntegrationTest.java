@@ -132,7 +132,7 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 			athlete.setCriticalRunPower(watts);
 			userRepository.save(athlete);
 			if (watts == 300) {
-				historyService.rerateFirstMeasurements(athlete, java.util.Set.of(source.getId()));
+				historyService.rerateFirstMeasurements(athlete, new com.cadence.api.athletes.ThresholdHistoryService.FirstMeasurements(null, null));
 			}
 			else {
 				tssRecomputeService.recomputeForAthlete(athlete);

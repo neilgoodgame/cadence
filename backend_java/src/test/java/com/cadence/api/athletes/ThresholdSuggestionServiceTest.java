@@ -67,12 +67,14 @@ class ThresholdSuggestionServiceTest extends IntegrationTest {
 	@Test
 	void acceptRecordsARealLedgerEntryAndUpdatesTheProfile() {
 		User athlete = newAthlete("threshold-sug-svc-accept@example.cc", 200);
+		Activity early = newPowerActivity(athlete, Instant.now().minusSeconds(10 * 86400L), 200, 60);
 		Activity activity = newPowerActivity(athlete, Instant.now().minusSeconds(5 * 86400L), 500, 1200);
 		String suggestionId = "ftp:rejected:" + activity.getId();
 
 		ThresholdHistory entry = service.accept(athlete, suggestionId);
 
 		assertThat(entry).isNotNull();
+		assertThat(activityRepository.findById(early.getId()).orElseThrow().getIntensity()).isEqualTo(0.421);
 		assertThat(entry.getValueNumeric()).isEqualTo(Math.round(0.95 * 500));
 		athlete = userRepository.findById(athlete.getId()).orElseThrow();
 		assertThat(athlete.getFtp()).isEqualTo(Math.round(0.95 * 500));

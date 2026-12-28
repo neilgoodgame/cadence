@@ -149,25 +149,45 @@ public class ThresholdHistoryService {
 		}
 	}
 
-	/** Called once per single upload, completed batch or import, after all measurements are in place. */
+	/** Snapshot values, not source IDs. A new upload can promote an older effort or a multisport leg. */
+	public record FirstMeasurements(Integer ftp, Integer runPower) { }
+
+	public FirstMeasurements firstMeasurements(User athlete) {
+		return new FirstMeasurements(firstPower(athlete, ThresholdField.FTP),
+				firstPower(athlete, ThresholdField.CRITICAL_RUN_POWER));
+	}
+
+	Integer firstPower(User athlete, ThresholdField field) {
+		return field == ThresholdField.THRESHOLD_PACE ? null
+				: thresholdHistoryRepository.firstMeasuredPower(athlete.getId(), field).orElse(null);
+	}
+
+	// Release the athlete lock before the finalizer queues a duplicate rebuild. Failure must
+	// roll back only the re-rate, leaving the batch claim committable.
+	@Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+	public void rerateBatch(User athlete, FirstMeasurements before) {
+		rerateFirstMeasurements(athlete, before);
+	}
+
 	@Transactional
-	public void rerateFirstMeasurements(User athlete, java.util.Set<String> activityIds) {
-		if (activityIds.isEmpty()) {
+	public void rerateFirstMeasurements(User athlete, FirstMeasurements before) {
+		rebuildLock.acquire(athlete.getId());
+		rerateChangedPower(athlete, ThresholdField.FTP, before.ftp(), true);
+		rerateChangedPower(athlete, ThresholdField.CRITICAL_RUN_POWER, before.runPower(), true);
+	}
+
+	void rerateChangedPower(User athlete, ThresholdField field, Integer before, boolean refreshPace) {
+		if (Objects.equals(before, firstPower(athlete, field))) {
 			return;
 		}
-		rebuildLock.acquire(athlete.getId());
-		for (ThresholdField field : List.of(ThresholdField.FTP, ThresholdField.CRITICAL_RUN_POWER)) {
-			if (thresholdHistoryRepository.firstPowerMeasurement(athlete.getId(), field)
-					.map(ThresholdHistory::getSourceActivity).map(Activity::getId).filter(activityIds::contains).isEmpty()) {
-				continue;
-			}
+		if (refreshPace) {
 			refreshDependentPace(athlete, field);
-			Instant cutoff = thresholdHistoryRepository.firstCurrentFrom(athlete.getId(), field).orElseThrow()
-					.atStartOfDay(ZoneOffset.UTC).toInstant();
-			for (Activity earlier : activityRepository.findBeforePowerHistory(athlete.getId(), sportFor(field), cutoff)) {
-				if (tssRecomputeService.rate(earlier, athlete)) {
-					activityRepository.save(earlier);
-				}
+		}
+		Instant cutoff = thresholdHistoryRepository.firstCurrentFrom(athlete.getId(), field)
+				.map(day -> day.atStartOfDay(ZoneOffset.UTC).toInstant()).orElse(null);
+		for (Activity earlier : activityRepository.findBeforePowerHistory(athlete.getId(), sportFor(field), cutoff)) {
+			if (tssRecomputeService.rate(earlier, athlete)) {
+				activityRepository.save(earlier);
 			}
 		}
 	}
@@ -224,12 +244,13 @@ public class ThresholdHistoryService {
 	@Transactional
 	public boolean refreshField(User athlete, ThresholdField field) {
 		rebuildLock.acquire(athlete.getId());
-		if (athlete.isThresholdDecayEnabled()) {
-			boolean changed = decayRecomputeService.resimulateSuffix(athlete, field, LocalDate.now()).changed();
-			refreshDependentPace(athlete, field);
-			return changed;
-		}
-		return recomputeAndRecord(athlete, field, null);
+		Integer before = firstPower(athlete, field);
+		boolean changed = athlete.isThresholdDecayEnabled()
+				? decayRecomputeService.resimulateSuffix(athlete, field, LocalDate.now()).changed()
+				: recomputeAndRecord(athlete, field, null);
+		refreshDependentPace(athlete, field);
+		rerateChangedPower(athlete, field, before, false);
+		return changed;
 	}
 
 	/** Self-edit shorthand (setBy = athlete), today, re-rating on - see the full overload for

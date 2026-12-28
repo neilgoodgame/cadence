@@ -76,6 +76,8 @@ public class PostProcessNewActivityTasklet implements Tasklet {
 				.flatMap(segment -> activityRepository.findById(segment.activityId()))
 				.ifPresent(first -> rebuildLock.acquire(first.getAthlete().getId()));
 
+		var single = uploadRepository.findById(uploadId).filter(upload -> upload.getBatch() == null);
+		var before = single.map(upload -> thresholdHistoryService.firstMeasurements(upload.getAthlete()));
 		Activity parent = null;
 		int childTssSum = 0;
 		for (UploadJobContext.Segment segment : context.getSegments()) {
@@ -101,10 +103,7 @@ public class PostProcessNewActivityTasklet implements Tasklet {
 			parent.setTss(childTssSum);
 			activityRepository.save(parent);
 		}
-		uploadRepository.findById(uploadId).filter(upload -> upload.getBatch() == null)
-				.ifPresent(upload -> thresholdHistoryService.rerateFirstMeasurements(upload.getAthlete(),
-						context.getSegments().stream().map(UploadJobContext.Segment::activityId)
-								.collect(java.util.stream.Collectors.toSet())));
+		single.ifPresent(upload -> thresholdHistoryService.rerateFirstMeasurements(upload.getAthlete(), before.orElseThrow()));
 		return RepeatStatus.FINISHED;
 	}
 

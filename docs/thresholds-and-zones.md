@@ -380,9 +380,14 @@ zones tied to the threshold that was actually in effect on that day.
 date. Before the first ledger entry, use the earliest positive measured threshold for
 that sport ordered by `current_from`. Manual entries apply only from their own date.
 If no power reference is available, intensity is empty and TSS uses heart rate, or zero
-when heart rate is unavailable. When an upload supplies the first measurement, earlier
-activities with power samples are rated again. Batch uploads and imports do this once
-after processing all the activities.
+when heart rate is unavailable.
+
+Uploads, stale threshold refreshes and accepted suggestions compare the first measured
+watts before and after the change. When the value changes, earlier activities with
+power samples are rated again, even if an older activity supplied the measurement.
+Imports and batch uploads compare once at completion. A batch stores both starting
+values so a measurement from a multisport leg counts too. A failed batch re-rate is
+logged and leaves the completed uploads intact.
 
 The bands themselves are not versioned: editing a zone set changes the bands
 used for every activity.
