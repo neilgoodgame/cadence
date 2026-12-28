@@ -389,6 +389,34 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void expiredSuccessorCannotRaiseTheDisplayedPowerTarget() {
+		User athlete = newAthlete("decay-expired-power@example.cc");
+		newEntry(athlete, ThresholdField.FTP, 330, LocalDate.now().minusDays(330), ThresholdHistoryKind.MEASURED);
+		newEntry(athlete, ThresholdField.FTP, 269, LocalDate.now(), ThresholdHistoryKind.DECAYED);
+
+		assertThat(thresholdHistoryService.summaryFor(athlete, ThresholdField.FTP).decay().target()).isEqualTo(269);
+	}
+
+	@Test
+	void expiredSuccessorCannotSpeedUpTheDisplayedPaceTarget() {
+		User athlete = newAthlete("decay-expired-pace@example.cc");
+		for (String pace : List.of("4:00", "5:00")) {
+			boolean anchor = pace.equals("4:00");
+			ThresholdHistory entry = new ThresholdHistory();
+			entry.setAthlete(athlete);
+			entry.setField(ThresholdField.THRESHOLD_PACE);
+			entry.setValuePace(pace);
+			entry.setEffectiveFrom(anchor ? LocalDate.now().minusDays(330) : LocalDate.now());
+			entry.setCurrentFrom(entry.getEffectiveFrom());
+			entry.setKind(anchor ? ThresholdHistoryKind.MEASURED : ThresholdHistoryKind.DECAYED);
+			thresholdHistoryRepository.save(entry);
+		}
+
+		assertThat(thresholdHistoryService.summaryFor(athlete, ThresholdField.THRESHOLD_PACE).decay().target())
+				.isEqualTo("5:00");
+	}
+
+	@Test
 	void summaryForHasNoDecayObjectWhenCurrentIsMeasured() {
 		User athlete = newAthlete("decay-object-summary-measured@example.cc");
 		userRepository.save(athlete);

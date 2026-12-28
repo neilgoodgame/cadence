@@ -2686,7 +2686,7 @@ class DecayObjectSummaryTests(TestCase):
     decay math itself (already covered by threshold_decay.py's own golden-fixture parity tests).
     With zero activities anywhere, decay_load_ratio deterministically returns 1.0 (load_at_anchor
     < 1) and current_window_value deterministically returns None (no candidates), so decay_target
-    takes its "no successor" branch: anchor * (1 - max_pct/100) - fully hand-computable without
+    takes its "no successor" branch: anchor * (1 - min_pct/100) in effort units, capped at current effort, without
     any activity fixtures."""
 
     def setUp(self):
@@ -2729,6 +2729,28 @@ class DecayObjectSummaryTests(TestCase):
         self.assertEqual(summary["decay"]["decaying_since"], anchor_date + timedelta(days=31))
         # No successor and no load data (ratio 1), so min_pct: 250 * (1 - 0.04) (issue #732).
         self.assertEqual(summary["decay"]["target"], 240)
+
+    def test_expired_successor_cannot_raise_the_displayed_power_target(self):
+        self._row("measured", date.today() - timedelta(days=100), 330)
+        self._row("decayed", date.today(), 269)
+
+        summary = threshold_summary_for_field(self.athlete, "ftp")
+        self.assertEqual(summary["decay"]["target"], 269)
+
+    def test_expired_successor_cannot_speed_up_the_displayed_pace_target(self):
+        for kind, days, pace in [("measured", 100, "4:00"), ("decayed", 0, "5:00")]:
+            day = date.today() - timedelta(days=days)
+            ThresholdHistory.objects.create(
+                athlete=self.athlete,
+                field="threshold_pace",
+                value_pace=pace,
+                effective_from=day,
+                current_from=day,
+                kind=kind,
+            )
+
+        summary = threshold_summary_for_field(self.athlete, "threshold_pace")
+        self.assertEqual(summary["decay"]["target"], "5:00")
 
     def test_no_decay_object_when_current_is_measured(self):
         self._row("measured", date.today() - timedelta(days=10), 250)

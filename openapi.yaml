@@ -7270,7 +7270,10 @@ components:
                 threshold_window_days + 1.
             target:
               oneOf: [{ type: number }, { type: string }]
-              description: The value this field is currently easing towards.
+              description: >-
+                The value this field is easing towards, capped at the current effort.
+                If the calculated target implies higher power or faster pace, this
+                equals the current value.
               example: 245
 
     ThresholdExclusion:
