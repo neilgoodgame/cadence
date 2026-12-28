@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
@@ -167,6 +168,12 @@ public class ThresholdHistoryService {
 		};
 	}
 
+	public Optional<LocalDate> firstPaceAnchor(User athlete) {
+		return thresholdHistoryRepository.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromAsc(
+				athlete.getId(), ThresholdField.THRESHOLD_PACE, ThresholdHistoryKind.DECAYED)
+				.map(ThresholdHistory::getEffectiveFrom);
+	}
+
 	/** Exclusions affect pace load even when the power ledger stays identical. Earlier pace
 	 * anchors can use today's profile power, so start at the first pace anchor. Power already
 	 * handles the run TSS re-rate. */
@@ -175,9 +182,7 @@ public class ThresholdHistoryService {
 			return;
 		}
 		LocalDate today = LocalDate.now();
-		thresholdHistoryRepository.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromAsc(
-				athlete.getId(), ThresholdField.THRESHOLD_PACE, ThresholdHistoryKind.DECAYED)
-				.map(ThresholdHistory::getEffectiveFrom)
+		firstPaceAnchor(athlete)
 				.filter(first -> !first.isAfter(today))
 				.ifPresent(first -> decayRecomputeService.resimulateSuffix(athlete, ThresholdField.THRESHOLD_PACE,
 						first, today, null, null, false, false, false));

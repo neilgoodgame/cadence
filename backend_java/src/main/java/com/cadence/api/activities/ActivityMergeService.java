@@ -361,7 +361,7 @@ public class ActivityMergeService {
 		thresholdFields.addAll(ThresholdField.forSport(source.getSport()));
 		Integer rebuildActivityCount = rebuildActivityCount(target, thresholdFields);
 		Integer rebuildActivityCountHidingSource = hideSource ? rebuildActivityCount
-				: rebuildActivityCountHidingSource(target, source, rebuildActivityCount);
+				: rebuildActivityCountHidingSource(target, source, thresholdFields);
 		if (preview) {
 			// A preview only needs the target's own re-derived stats for its before/after
 			// summary. Running the athlete-wide threshold ledger/TSS rebuild inside it (then
@@ -422,20 +422,25 @@ public class ActivityMergeService {
 			return null;
 		}
 		return Math.toIntExact(activityRepository.countRecomputeCandidatesAfter(target.getAthlete().getId(),
-				rebuildFrom(target)));
+				rebuildFrom(target), powerFallbackBefore(target, thresholdFields)));
 	}
 
-	/** {@code count} as it would be with the source hidden too - so the merge dialog can switch its
+	/** The count as it would be with the source hidden too - so the merge dialog can switch its
 	 * "N activities affected" with the hide checkbox without re-running the preview (issue #648).
 	 * The same query with the source left out, so it can't drift from the count itself. Null when
 	 * there is no count, or the source can't be hidden. Mirrors Django's
 	 * _rebuild_activity_count_hiding_source. */
-	private Integer rebuildActivityCountHidingSource(Activity target, Activity source, Integer count) {
-		if (count == null || hideRefusal(target, source) != null) {
+	private Integer rebuildActivityCountHidingSource(Activity target, Activity source, Set<ThresholdField> fields) {
+		if (fields.isEmpty() || hideRefusal(target, source) != null) {
 			return null;
 		}
 		return Math.toIntExact(activityRepository.countRecomputeCandidatesAfterExcluding(
-				target.getAthlete().getId(), rebuildFrom(target), source.getId()));
+				target.getAthlete().getId(), rebuildFrom(target), powerFallbackBefore(target, fields), source.getId()));
+	}
+
+	private Instant powerFallbackBefore(Activity target, Set<ThresholdField> fields) {
+		return activityService.powerFallbackBefore(target.getAthlete(), fields,
+				target.getStartDate().atZone(ZoneOffset.UTC).toLocalDate());
 	}
 
 	private static Instant rebuildFrom(Activity target) {
@@ -565,7 +570,8 @@ public class ActivityMergeService {
 		Integer countIfHidden = fieldsIfHidden.isEmpty() || (!applyHide && hideRefusal(target, source) != null)
 				? null
 				: Math.toIntExact(activityRepository.countRecomputeCandidatesAfterExcluding(
-						target.getAthlete().getId(), rebuildFrom(reloadedTarget), source.getId()));
+						target.getAthlete().getId(), rebuildFrom(reloadedTarget),
+						powerFallbackBefore(reloadedTarget, fieldsIfHidden), source.getId()));
 		Integer rebuildActivityCount = hideSource ? countIfHidden : rebuildActivityCount(reloadedTarget, swapFields);
 		Integer rebuildActivityCountHidingSource = countIfHidden;
 

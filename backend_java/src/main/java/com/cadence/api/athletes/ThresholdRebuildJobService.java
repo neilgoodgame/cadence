@@ -342,12 +342,12 @@ public class ThresholdRebuildJobService {
 			log.info("Threshold rebuild job {} started: athlete {}, fields {}, from {}", jobId, athleteId,
 					claimed.fields(), claimed.fromDate());
 			ProgressWriter progress = new ProgressWriter(jobId, hold);
-			newTransaction.executeWithoutResult(status -> {
+			Instant fallbackBefore = newTransaction.execute(status -> {
 				User athlete = userRepository.findById(athleteId)
 						.orElseThrow(() -> new NotFoundException("No such athlete."));
-				activityService.rebuildLedgers(athlete, claimed.fields(), claimed.fromDate(), progress);
+				return activityService.rebuildLedgers(athlete, claimed.fields(), claimed.fromDate(), progress);
 			});
-			rerateTssInBatches(athleteId, claimed.fromDate(), progress);
+			rerateTssInBatches(athleteId, claimed.fromDate(), fallbackBefore, progress);
 			newTransaction.executeWithoutResult(status -> jobRepository.markFinished(jobId,
 					ThresholdRebuildJobStatus.READY, "", Instant.now()));
 			log.info("Threshold rebuild job {} finished in {} ms", jobId, elapsedMillis(startedNanos));
@@ -365,10 +365,10 @@ public class ThresholdRebuildJobService {
 	 * The rebuild lock is held by the caller throughout. {@code fromDate} is never null: the
 	 * job's from_date column is NOT NULL, as Django's. Each batch applies the candidate criteria
 	 * again, so an activity hidden as a duplicate since the ids were read is left alone. */
-	private void rerateTssInBatches(String athleteId, LocalDate fromDate, ProgressWriter progress) {
+	private void rerateTssInBatches(String athleteId, LocalDate fromDate, Instant fallbackBefore, ProgressWriter progress) {
 		Instant start = fromDate.atStartOfDay(ZoneOffset.UTC).toInstant();
 		List<String> ids = newTransaction.execute(
-				status -> activityRepository.findRecomputeCandidateIdsAfter(athleteId, start));
+				status -> activityRepository.findRecomputeCandidateIdsAfter(athleteId, start, fallbackBefore));
 		int total = ids.size();
 		progress.report("tss", 0, total);
 		for (int from = 0; from < total; from += TSS_BATCH_SIZE) {
@@ -376,7 +376,7 @@ public class ThresholdRebuildJobService {
 			newTransaction.executeWithoutResult(status -> {
 				User athlete = userRepository.findById(athleteId)
 						.orElseThrow(() -> new NotFoundException("No such athlete."));
-				for (Activity activity : activityRepository.findRecomputeCandidatesAfterIn(athleteId, start, batch)) {
+				for (Activity activity : activityRepository.findRecomputeCandidatesAfterIn(athleteId, start, fallbackBefore, batch)) {
 					if (tssRecomputeService.rate(activity, athlete)) {
 						activityRepository.save(activity);
 					}
