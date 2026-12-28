@@ -615,6 +615,12 @@ public class ActivityService {
 				}
 			}
 		}
+		// A demoted run may define only power, which still sets the load reference for pace decay.
+		// Full power rebuilds already refresh pace, and a selected pace ledger runs after power.
+		if (fromDate != null && fields.contains(ThresholdField.CRITICAL_RUN_POWER)
+				&& !fields.contains(ThresholdField.THRESHOLD_PACE)) {
+			thresholdHistoryService.refreshDependentPace(athlete, ThresholdField.CRITICAL_RUN_POWER);
+		}
 	}
 
 	private static LocalDate dateOf(Activity activity) {

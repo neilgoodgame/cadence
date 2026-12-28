@@ -492,6 +492,64 @@ class BackdatedEditDuringDecayTests(TestCase):
 
 
 class RebuildWiringTests(TestCase):
+    def test_demoting_power_only_duplicate_refreshes_pace_decay(self):
+        from uploads.processing import rebuild_ledgers, threshold_fields_affected_by_demoted_duplicate
+
+        athlete = _decay_athlete(critical_run_power=300)
+        day = date.today() - timedelta(days=16)
+        start = datetime.combine(day, datetime.min.time(), tzinfo=UTC)
+
+        def run(offset, watts):
+            activity = Activity.objects.create(
+                athlete=athlete, sport="run", name="Run", start_date=start + timedelta(days=offset), moving_time=3600
+            )
+            ActivityIntensityHistogram.objects.create(activity=activity, power_30s={watts: 3600})
+            return activity
+
+        duplicate = run(-1, 0)
+        run(0, 300)
+        # 200 W counts towards pace load at 250 W, but not at 300 W.
+        run(9, 200)
+        for offset, watts, source in [(-2, 250, None), (-1, 300, duplicate)]:
+            when = day + timedelta(days=offset)
+            ThresholdHistory.objects.create(
+                athlete=athlete,
+                field="critical_run_power",
+                value_numeric=watts,
+                source_activity=source,
+                kind="measured" if source else "manual",
+                effective_from=when,
+                current_from=when,
+            )
+        ThresholdHistory.objects.create(
+            athlete=athlete,
+            field="threshold_pace",
+            kind="manual",
+            value_pace="5:00",
+            effective_from=day,
+            current_from=day,
+        )
+
+        def pace_ledger():
+            return list(
+                ThresholdHistory.objects.filter(athlete=athlete, field="threshold_pace")
+                .order_by("effective_from")
+                .values_list("effective_from", "kind", "value_pace")
+            )
+
+        rebuild_ledgers(athlete, ["threshold_pace"])
+        original = pace_ledger()
+        duplicate.primary_activity = run(-1, 0)
+        duplicate.save(update_fields=["primary_activity"])
+        fields = threshold_fields_affected_by_demoted_duplicate(duplicate.id, "run")
+        self.assertEqual(fields, ["critical_run_power"])
+        rebuild_ledgers(athlete, fields, duplicate.start_date.date())
+        repaired = pace_ledger()
+
+        rebuild_ledgers(athlete, ["critical_run_power", "threshold_pace"])
+        self.assertNotEqual(original, pace_ledger())
+        self.assertEqual(repaired, pace_ledger())
+
     def test_rebuild_keeps_manual_rows_and_regenerates_measured_and_decayed(self):
         athlete = _decay_athlete()
         manual_date = date(2026, 1, 1)
