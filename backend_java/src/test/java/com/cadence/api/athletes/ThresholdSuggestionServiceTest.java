@@ -193,7 +193,7 @@ class ThresholdSuggestionServiceTest extends IntegrationTest {
 	void upcomingDropSuggestionIsDecayAware() {
 		User athlete = newAthlete("threshold-sug-svc-decay-aware@example.cc", 250);
 		athlete.setThresholdDecayEnabled(true);
-		athlete.setThresholdDecayMinPct(3);
+		athlete.setThresholdDecayMinPct(4);
 		athlete.setThresholdDecayMaxPct(12);
 		userRepository.save(athlete);
 		int lead = ThresholdHistoryCalculator.warningLeadDays(athlete);
@@ -210,6 +210,6 @@ class ThresholdSuggestionServiceTest extends IntegrationTest {
 				.filter(s -> "upcoming_drop".equals(s.kind())).findFirst().orElseThrow();
 
 		assertThat(upcoming.decays()).isTrue();
-		assertThat(upcoming.proposed()).isEqualTo(220);
+		assertThat(upcoming.proposed()).isEqualTo(240); // no successor, no load: 250 * (1 - 0.04)
 	}
 }

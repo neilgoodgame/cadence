@@ -363,12 +363,12 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 		// decayed row (245, current). Both "previous" and the decay object's anchor must skip
 		// the intermediate decayed row to reach the real anchor underneath. Zero activities, so
 		// the math is fully deterministic: decayLoadRatio -> 1.0 (loadAtAnchor < 1),
-		// currentWindowValue -> null -> decayTarget's "no successor" branch:
-		// anchor * (1 - maxPct/100) = 250 * 0.88 = 220.
+		// currentWindowValue -> null -> decayTarget's "no successor" branch, where the ratio sets
+		// the amplitude (issue #732): anchor * (1 - minPct/100) = 250 * 0.96 = 240.
 		User athlete = newAthlete("decay-object-summary@example.cc");
 		athlete.setThresholdWindowDays(30);
 		athlete.setThresholdDecayEnabled(true);
-		athlete.setThresholdDecayMinPct(3);
+		athlete.setThresholdDecayMinPct(4);
 		athlete.setThresholdDecayMaxPct(12);
 		userRepository.save(athlete);
 		LocalDate anchorDate = LocalDate.now().minusDays(40);
@@ -385,7 +385,35 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 		assertThat(summary.decay().anchorValue()).isEqualTo(250);
 		assertThat(summary.decay().anchorEffectiveFrom()).isEqualTo(anchorDate);
 		assertThat(summary.decay().decayingSince()).isEqualTo(anchorDate.plusDays(31));
-		assertThat(summary.decay().target()).isEqualTo(220);
+		assertThat(summary.decay().target()).isEqualTo(240);
+	}
+
+	@Test
+	void expiredSuccessorCannotRaiseTheDisplayedPowerTarget() {
+		User athlete = newAthlete("decay-expired-power@example.cc");
+		newEntry(athlete, ThresholdField.FTP, 330, LocalDate.now().minusDays(330), ThresholdHistoryKind.MEASURED);
+		newEntry(athlete, ThresholdField.FTP, 269, LocalDate.now(), ThresholdHistoryKind.DECAYED);
+
+		assertThat(thresholdHistoryService.summaryFor(athlete, ThresholdField.FTP).decay().target()).isEqualTo(269);
+	}
+
+	@Test
+	void expiredSuccessorCannotSpeedUpTheDisplayedPaceTarget() {
+		User athlete = newAthlete("decay-expired-pace@example.cc");
+		for (String pace : List.of("4:00", "5:00")) {
+			boolean anchor = pace.equals("4:00");
+			ThresholdHistory entry = new ThresholdHistory();
+			entry.setAthlete(athlete);
+			entry.setField(ThresholdField.THRESHOLD_PACE);
+			entry.setValuePace(pace);
+			entry.setEffectiveFrom(anchor ? LocalDate.now().minusDays(330) : LocalDate.now());
+			entry.setCurrentFrom(entry.getEffectiveFrom());
+			entry.setKind(anchor ? ThresholdHistoryKind.MEASURED : ThresholdHistoryKind.DECAYED);
+			thresholdHistoryRepository.save(entry);
+		}
+
+		assertThat(thresholdHistoryService.summaryFor(athlete, ThresholdField.THRESHOLD_PACE).decay().target())
+				.isEqualTo("5:00");
 	}
 
 	@Test

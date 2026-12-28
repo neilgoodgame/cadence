@@ -448,7 +448,7 @@ public class ThresholdDecayRecomputeService {
 	 * ThresholdHistoryService.summaryFor), not the athlete's live thresholdDecayEnabled flag, so
 	 * a now-disabled athlete with a leftover decayed row from when decay was on still gets a
 	 * correctly-computed object. Mirrors Django's views._decay_object. */
-	public ThresholdSummaryEntry.Decay decayObjectFor(User athlete, ThresholdField field) {
+	public ThresholdSummaryEntry.Decay decayObjectFor(User athlete, ThresholdField field, ThresholdHistory current) {
 		ThresholdHistory anchor = thresholdHistoryRepository
 				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromDescIdDesc(
 						athlete.getId(), field, ThresholdHistoryKind.DECAYED)
@@ -470,6 +470,9 @@ public class ThresholdDecayRecomputeService {
 		ThresholdHistoryCalculator.Candidate successor = calculator.currentWindowValue(athlete, field, today);
 		Double successorValue = successor != null ? successor.impliedValue() : null;
 		double target = ThresholdDecay.decayTarget(field, anchorValue, successorValue, ratio, settings);
+		// An expired successor can leave the fallback above current effort. Slower pace takes more seconds.
+		double currentValue = rowValue(field, current);
+		target = field == ThresholdField.THRESHOLD_PACE ? Math.max(target, currentValue) : Math.min(target, currentValue);
 		Object anchorDisplay = field == ThresholdField.THRESHOLD_PACE ? secondsToMmss(anchorValue) : (int) Math.round(anchorValue);
 		Object targetDisplay = field == ThresholdField.THRESHOLD_PACE ? secondsToMmss(target) : (int) Math.round(target);
 		return new ThresholdSummaryEntry.Decay(anchorDisplay, anchor.getEffectiveFrom(), decayingSince, targetDisplay);

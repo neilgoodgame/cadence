@@ -251,10 +251,9 @@ that runs on every dashboard read; it doesn't recalculate anything.
 
 ### 3.5 Gradual decay
 
-When `threshold_decay_enabled`, a value doesn't drop in one step the instant its anchor's
-evidence ages out of the window - it eases down smoothly, only as far as current training load
-fails to support it. With decay off, section 3.1's cliff behaviour is unchanged: the window's
-next-best successor takes over immediately.
+With `threshold_decay_enabled`, an expired threshold eases towards the best qualifying effort
+still in the window. Training load determines the target only when the window contains no
+qualifying effort. With decay off, the next-best effort takes over immediately (section 3.1).
 
 **Anchor.** The most recent `measured` or `manual` row - its value `A` and date `a`. A
 qualifying activity whose implied value is at least the current value becomes a new anchor
@@ -263,25 +262,26 @@ the anchor's expiry (`a + threshold_window_days + 1` - the same rule staleness a
 warnings use), the value stays pinned at `A`: weaker evidence already in the window never
 replaces it early.
 
-**After expiry**, each day:
+**After expiry**, the simulator works in effort units. It converts percentage settings to
+fractions and applies the following calculation each day.
 
 ```
 ratio     = clamp(load(today) / load(anchor date), 0, 1)   # 1.0 with no baseline load
 amplitude = min_pct + (max_pct − min_pct) × (1 − ratio)
-floor     = A × (1 − amplitude)
-target    = max(successor, floor)     if a qualifying successor exists in the window
-          = A × (1 − max_pct)         otherwise
+target    = successor             if a qualifying successor exists in the window
+          = A × (1 − amplitude)   otherwise
 value     = min(value, target + (value − target) × e^(−1/tau_days))
 ```
 
-The `min(value, ...)` clamp means decay only ever eases **down**: if load recovers mid-glide and
-`floor` rises back above the current value, the value doesn't follow it - only a genuine upward
-reset moves it up. `min_pct` guarantees some decay even with load fully maintained (`ratio = 1`),
-since a value that's gone untested for a whole window cycle is a weaker claim regardless of
-training volume. Each new anchor restarts the clock, so without a fresh qualifying effort a
-value ratchets down by roughly `min_pct` to `max_pct` every `threshold_window_days`-long cycle -
-the "test due" pressure this feature is named for. A `decayed` row is written only when the
-rounded value actually changes from the last one emitted (3.4).
+Decay can only reduce effort. If the last qualifying effort expires or training load recovers,
+the calculated target can rise above the current effort. In that case the threshold holds
+steady and the summary shows the current value as its target. For example, a threshold that
+has eased from 330 W to 269 W stays at 269 W even if the fallback target becomes 320 W.
+A `decayed` row is written only when the rounded value changes (section 3.4).
+
+A long block of easy qualifying efforts can pull the threshold below the athlete's actual
+fitness. When hard efforts resume, the sanity check may reject the first ones as outliers
+until enough evidence supports a reset.
 
 **Load term** (the `load(...)` ratio above): intensity-filtered training load for the field's
 sport, measured against the **anchor's** value - never the decaying value itself, which would
@@ -297,15 +297,17 @@ fitness/CTL series elsewhere in the app).
 whole seconds/km for storage, so decay always makes pace **slower** - consistent with how pace
 zones already treat percentages as effort (section 4).
 
-**Worked example.** 260 W anchor expires on day 0; a 232 W successor is in the window;
-`tau_days` = 25, `min_pct` = 3%, `max_pct` = 12% (all current defaults - section 6):
+**Worked example.** Start at 260 W just before the first day of decay. The table shows
+rounded watts after each elapsed interval, assuming a constant target, a 25-day time constant
+and the default 3% minimum and 12% maximum. A qualifying 232 W effort sets the same target
+at every load level while it remains in the window.
 
-| Load vs the anchor date | Amplitude | Target | Day 0 | Day 14 | Day 28 | Day 56 |
+| Best qualifying effort | Load vs anchor date | Target | Start | Day 14 | Day 28 | Day 56 |
 |---|---|---|---|---|---|---|
-| Maintained (ratio 1) | 3% | 252.2 W | 260 | 257 | 255 | 253 |
-| Halved (ratio 0.5) | 7.5% | 240.5 W | 260 | 252 | 247 | 243 |
-| None (ratio 0; floor 228.8 W is below the successor) | 12% | 232 W | 260 | 248 | 241 | 235 |
-| No qualifying activity in the window at all | 12% | 228.8 W | 260 | 247 | 239 | 232 |
+| 232 W | Any | 232 W | 260 | 248 | 241 | 235 |
+| None | Maintained | 252.2 W | 260 | 257 | 255 | 253 |
+| None | Halved | 240.5 W | 260 | 252 | 247 | 243 |
+| None | Zero | 228.8 W | 260 | 247 | 239 | 232 |
 
 ## 4. Zones
 
@@ -433,8 +435,8 @@ the expiry date.
 | `threshold_sanity_pct` | 30 | Width of the outlier filter |
 | `threshold_decay_enabled` | false | Turns on gradual decay (3.5) instead of the default hard cliff when a value's anchor ages out |
 | `threshold_decay_tau_days` | 25 | Exponential time constant for how fast decay approaches its target (range 7-90) |
-| `threshold_decay_min_pct` | 3 | Minimum decay amplitude even with training fully maintained (range 0-10, must be ≤ max) |
-| `threshold_decay_max_pct` | 12 | Maximum decay amplitude with no maintaining load at all (range 0-30) |
+| `threshold_decay_min_pct` | 3 | Decay percentage with no qualifying effort and fully maintained load (range 0-10, must be ≤ max) |
+| `threshold_decay_max_pct` | 12 | Decay percentage with no qualifying effort and zero load relative to a positive baseline (range 0-30) |
 | `threshold_warning_days` | 21 | Warning lead for upcoming drops (0 turns warnings off) |
 | `ftp_calculation_method` | `twenty_min_test` | 20-minute × 0.95, or 60-minute direct |
 | `running_power_source` | `stryd` | Which running-power source counts (`stryd` / `native`) |

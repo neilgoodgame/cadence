@@ -827,7 +827,7 @@ def _validate_threshold_field(field: str | None) -> str:
     return field
 
 
-def _decay_object(athlete: User, field: str) -> dict | None:
+def _decay_object(athlete: User, field: str, current: ThresholdHistory) -> dict | None:
     """issue #485: anchor_value/anchor_effective_from/decaying_since/target for a currently-
     decaying field - None otherwise. Keyed off the CURRENT row's own kind (checked by the
     caller, threshold_summary_for_field), not the athlete's live threshold_decay_enabled flag,
@@ -861,6 +861,9 @@ def _decay_object(athlete: User, field: str) -> dict | None:
     ratio = decay_load_ratio(load_by_day, anchor.effective_from, today)
     successor = current_window_value(athlete, field, as_of=today)
     target = decay_target(field, anchor_value, successor.implied_value if successor else None, ratio, settings)
+    # An expired successor can leave the fallback above current effort. Slower pace takes more seconds.
+    current_value = _row_value(field, current)
+    target = max(target, current_value) if field == "threshold_pace" else min(target, current_value)
     return {
         "anchor_value": _seconds_to_mmss(anchor_value) if field == "threshold_pace" else round(anchor_value),
         "anchor_effective_from": anchor.effective_from,
@@ -911,7 +914,7 @@ def threshold_summary_for_field(athlete: User, field: str) -> dict:
         "effective_from": current.effective_from,
         "stale": is_stale(athlete, field),
         "kind": current.kind,
-        "decay": _decay_object(athlete, field) if current.kind == "decayed" else None,
+        "decay": _decay_object(athlete, field, current) if current.kind == "decayed" else None,
     }
 
 

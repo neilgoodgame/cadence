@@ -30,9 +30,8 @@ class ThresholdDecayTest {
 		return load;
 	}
 
-	/** A successor that never ages out of the trailing window, so `target` stays pinned to
-	 * `floor` (the ratio/amplitude math) rather than falling through to the no-successor
-	 * {@code A*(1-maxPct)} branch. */
+	/** A successor that never ages out of the trailing window, so it stays in charge of the
+	 * target rather than leaving it to the no-successor, load-based branch. */
 	private static List<ThresholdDecay.DecayCandidate> persistentLowSuccessor(LocalDate anchor, double value, LocalDate through) {
 		List<ThresholdDecay.DecayCandidate> out = new ArrayList<>();
 		LocalDate d = anchor.plusDays(10);
@@ -63,9 +62,9 @@ class ThresholdDecayTest {
 		LocalDate expiry = ANCHOR.plusDays(SETTINGS.windowDays() + 1L);
 		LocalDate end = expiry.plusDays(60);
 		Map<LocalDate, Double> load = flatLoad(ANCHOR, 1.0, end);
-		List<ThresholdDecay.DecayCandidate> candidates = persistentLowSuccessor(ANCHOR, 200.0, end);
+		// No successor, so the load sets the target (issue #732: a successor would win outright).
 		List<ThresholdDecay.Step> steps = ThresholdDecay.simulate(
-				ThresholdField.FTP, SETTINGS, 260.0, ANCHOR, ThresholdDecay.MEASURED, candidates, List.of(), load, ANCHOR, end);
+				ThresholdField.FTP, SETTINGS, 260.0, ANCHOR, ThresholdDecay.MEASURED, List.of(), List.of(), load, ANCHOR, end);
 
 		double target = 260.0 * (1 - SETTINGS.minPct() / 100.0);
 		double decayFactor = Math.exp(-1.0 / SETTINGS.tauDays());
@@ -158,7 +157,27 @@ class ThresholdDecayTest {
 	}
 
 	@Test
-	void noSuccessorTargetIsAnchorTimesOneMinusMaxPct() {
+	void aLowSuccessorTakesOverAfterExpiryWhateverTheLoad() {
+		// Issue #732: once the anchor expires, the best effort still in the window governs, with
+		// no floor under it - 200 W replaces a 260 W anchor even with training fully maintained.
+		// Before expiry the anchor holds.
+		LocalDate expiry = ANCHOR.plusDays(SETTINGS.windowDays() + 1L);
+		LocalDate end = expiry.plusDays(400);
+		List<ThresholdDecay.DecayCandidate> candidates = new ArrayList<>();
+		for (int i = 1; i < 52; i++) {
+			candidates.add(new ThresholdDecay.DecayCandidate(ANCHOR.plusDays(10L * i), 200.0, "succ_" + i, false));
+		}
+		for (double ratio : new double[] { 1.0, 0.0 }) {
+			List<ThresholdDecay.Step> steps = ThresholdDecay.simulate(ThresholdField.FTP, SETTINGS, 260.0, ANCHOR,
+					ThresholdDecay.MEASURED, candidates, List.of(), flatLoad(ANCHOR, ratio, end), ANCHOR, end);
+			assertThat(steps).filteredOn(step -> step.currentFrom().isBefore(expiry))
+					.allSatisfy(step -> assertThat(step.value()).isEqualTo(260.0));
+			assertThat(steps.get(steps.size() - 1).value()).as("ratio=" + ratio).isEqualTo(200.0);
+		}
+	}
+
+	@Test
+	void noSuccessorAndNoLoadTargetIsAnchorTimesOneMinusMaxPct() {
 		LocalDate expiry = ANCHOR.plusDays(SETTINGS.windowDays() + 1L);
 		LocalDate end = expiry.plusDays(400);
 		Map<LocalDate, Double> load = flatLoad(ANCHOR, 0.0, end);
@@ -171,7 +190,9 @@ class ThresholdDecayTest {
 	void loadRatioClampAndAmplitude() {
 		LocalDate expiry = ANCHOR.plusDays(SETTINGS.windowDays() + 1L);
 		LocalDate end = expiry.plusDays(400);
-		List<ThresholdDecay.DecayCandidate> candidates = persistentLowSuccessor(ANCHOR, 200.0, end);
+		// No successor in any case below, so the target is the ratio/amplitude-driven one (issue
+		// #732: a successor would win outright, whatever the load).
+		List<ThresholdDecay.DecayCandidate> candidates = List.of();
 
 		Map<LocalDate, Double> loadOver = flatLoad(ANCHOR, 2.0, end);
 		List<ThresholdDecay.Step> steps = ThresholdDecay.simulate(
@@ -201,9 +222,8 @@ class ThresholdDecayTest {
 		LocalDate expiry = ANCHOR.plusDays(SETTINGS.windowDays() + 1L);
 		LocalDate end = expiry.plusDays(60);
 		Map<LocalDate, Double> load = flatLoad(ANCHOR, 1.0, end);
-		List<ThresholdDecay.DecayCandidate> candidates = persistentLowSuccessor(ANCHOR, 200.0, end);
 		List<ThresholdDecay.Step> steps = ThresholdDecay.simulate(
-				ThresholdField.FTP, SETTINGS, 260.0, ANCHOR, ThresholdDecay.MEASURED, candidates, List.of(), load, ANCHOR, end);
+				ThresholdField.FTP, SETTINGS, 260.0, ANCHOR, ThresholdDecay.MEASURED, List.of(), List.of(), load, ANCHOR, end);
 
 		LocalDate base = expiry.minusDays(1);
 		assertThat(valueOn(steps, base.plusDays(14), 260.0)).isEqualTo(257.0);
@@ -341,81 +361,68 @@ class ThresholdDecayTest {
 	}
 
 	@Test
-	void decayTargetSuccessorAboveFloorWins() {
-		// ratio 1 -> amplitude exactly minPct (3) -> floor 260 * 0.97 = 252.2; the successor
-		// (255) is above it, so it survives.
+	void decayTargetSuccessorWins() {
 		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 255.0, 1.0, SETTINGS)).isEqualTo(255.0);
 	}
 
 	@Test
-	void decayTargetSuccessorBelowFloorIsClampedToTheFloor() {
-		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 200.0, 1.0, SETTINGS))
-				.isEqualTo(260.0 * (1 - SETTINGS.minPct() / 100.0));
+	void decayTargetSuccessorWinsOutrightWhateverTheLoad() {
+		// Issue #732: no floor under a successor - even one far below the anchor.
+		for (double ratio : new double[] { 1.0, 0.5, 0.0 }) {
+			assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 200.0, ratio, SETTINGS)).isEqualTo(200.0);
+			assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 100.0, ratio, SETTINGS)).isEqualTo(100.0);
+		}
 	}
 
 	@Test
-	void decayTargetFloorTracksTheRatioAmplitude() {
-		// A far-below successor keeps the floor in charge, exposing the ratio -> amplitude map:
-		// minPct + (maxPct - minPct) * (1 - ratio).
-		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 100.0, 1.0, SETTINGS))
-				.isEqualTo(260.0 * (1 - 3.0 / 100.0));
-		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 100.0, 0.5, SETTINGS))
-				.isEqualTo(260.0 * (1 - 7.5 / 100.0));
-		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 100.0, 0.0, SETTINGS))
-				.isEqualTo(260.0 * (1 - 12.0 / 100.0));
-	}
-
-	@Test
-	void decayTargetNoSuccessorIsTheMaxPctFloorRegardlessOfRatio() {
-		// The day loop's own no-successor fallback: full maxPct amplitude, ratio ignored.
+	void decayTargetNoSuccessorTracksTheRatioAmplitude() {
+		// With no successor the load decides: minPct + (maxPct - minPct) * (1 - ratio).
 		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, null, 1.0, SETTINGS))
-				.isEqualTo(260.0 * (1 - SETTINGS.maxPct() / 100.0));
+				.isEqualTo(260.0 * (1 - 3.0 / 100.0));
 		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, null, 0.5, SETTINGS))
-				.isEqualTo(260.0 * (1 - SETTINGS.maxPct() / 100.0));
+				.isEqualTo(260.0 * (1 - 7.5 / 100.0));
+		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, null, 0.0, SETTINGS))
+				.isEqualTo(260.0 * (1 - 12.0 / 100.0));
 	}
 
 	@Test
 	void decayTargetClampsAnOutOfRangeRatio() {
 		// The day loop's ratio is always in [0, 1]; decayTarget clamps too, so an out-of-range
-		// caller can't push the floor above the anchor (which would ease a threshold upwards -
-		// or, for pace, faster). A far-below successor keeps the floor in charge so the clamp
-		// shows through.
-		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 100.0, 1.5, SETTINGS))
-				.isEqualTo(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 100.0, 1.0, SETTINGS));
-		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 100.0, -0.5, SETTINGS))
-				.isEqualTo(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 100.0, 0.0, SETTINGS));
-		// Unclamped, ratio=1.5 would floor pace at 240/1.015 - FASTER than the anchor; clamped
-		// it stays at the minPct floor, slower.
-		assertThat(ThresholdDecay.decayTarget(ThresholdField.THRESHOLD_PACE, 240.0, 300.0, 1.5, SETTINGS))
+		// caller can't push the target above the anchor (which would ease a threshold upwards -
+		// or, for pace, faster).
+		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, null, 1.5, SETTINGS))
+				.isEqualTo(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, null, 1.0, SETTINGS));
+		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, null, -0.5, SETTINGS))
+				.isEqualTo(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, null, 0.0, SETTINGS));
+		// Unclamped, ratio=1.5 would put pace at 240/1.015 - FASTER than the anchor; clamped it
+		// stays at the minPct amplitude, slower.
+		assertThat(ThresholdDecay.decayTarget(ThresholdField.THRESHOLD_PACE, 240.0, null, 1.5, SETTINGS))
 				.isCloseTo(240.0 / (1 - 3.0 / 100.0), org.assertj.core.data.Offset.offset(1e-6));
 	}
 
 	@Test
 	void decayTargetZeroSuccessorCountsAsNoSuccessor() {
 		// No real candidate can imply 0, and a missing map entry defaulting to 0.0 is the
-		// natural "not found" idiom - so 0.0 takes the no-successor fallback on every field
-		// instead of dividing by zero in toEffort for THRESHOLD_PACE.
+		// natural "not found" idiom - so 0.0 takes the no-successor path on every field instead
+		// of dividing by zero in toEffort for THRESHOLD_PACE.
 		assertThat(ThresholdDecay.decayTarget(ThresholdField.FTP, 260.0, 0.0, 1.0, SETTINGS))
-				.isEqualTo(260.0 * (1 - SETTINGS.maxPct() / 100.0));
+				.isEqualTo(260.0 * (1 - SETTINGS.minPct() / 100.0));
 		assertThat(ThresholdDecay.decayTarget(ThresholdField.THRESHOLD_PACE, 240.0, 0.0, 1.0, SETTINGS))
-				.isCloseTo(240.0 / (1 - 12.0 / 100.0), org.assertj.core.data.Offset.offset(1e-6));
+				.isCloseTo(240.0 / (1 - 3.0 / 100.0), org.assertj.core.data.Offset.offset(1e-6));
 	}
 
 	@Test
 	void decayTargetPaceComesOutSlowerNeverFaster() {
-		// The effort-space conversion (1/value) means the floor is anchor / (1 - amplitude/100)
-		// seconds/km - SLOWER than the anchor. A native-space `anchor * (1 - amplitude/100)`
-		// would have eased the pace faster, which is wrong. A far-slower successor keeps the
-		// floor in charge so the ratio -> amplitude map shows through.
-		assertThat(ThresholdDecay.decayTarget(ThresholdField.THRESHOLD_PACE, 240.0, 300.0, 1.0, SETTINGS))
-				.isCloseTo(240.0 / (1 - 3.0 / 100.0), org.assertj.core.data.Offset.offset(1e-6));
-		assertThat(ThresholdDecay.decayTarget(ThresholdField.THRESHOLD_PACE, 240.0, 300.0, 0.0, SETTINGS))
-				.isCloseTo(240.0 / (1 - 12.0 / 100.0), org.assertj.core.data.Offset.offset(1e-6));
-		// No successor at all: the day loop's own fallback (maxPct, ratio ignored) - still
-		// slower than the anchor.
+		// The effort-space conversion (1/value) means the no-successor target is
+		// anchor / (1 - amplitude/100) seconds/km - SLOWER than the anchor. A native-space
+		// `anchor * (1 - amplitude/100)` would have eased the pace faster, which is wrong.
 		assertThat(ThresholdDecay.decayTarget(ThresholdField.THRESHOLD_PACE, 240.0, null, 1.0, SETTINGS))
+				.isCloseTo(240.0 / (1 - 3.0 / 100.0), org.assertj.core.data.Offset.offset(1e-6));
+		assertThat(ThresholdDecay.decayTarget(ThresholdField.THRESHOLD_PACE, 240.0, null, 0.0, SETTINGS))
 				.isCloseTo(240.0 / (1 - 12.0 / 100.0), org.assertj.core.data.Offset.offset(1e-6));
-		// A better successor (faster pace) wins outright.
+		// A successor wins outright, slower or faster.
+		assertThat(ThresholdDecay.decayTarget(ThresholdField.THRESHOLD_PACE, 240.0, 300.0, 1.0, SETTINGS))
+				.isCloseTo(300.0, org.assertj.core.data.Offset.offset(1e-6));
 		assertThat(ThresholdDecay.decayTarget(ThresholdField.THRESHOLD_PACE, 240.0, 230.0, 1.0, SETTINGS))
 				.isCloseTo(230.0, org.assertj.core.data.Offset.offset(1e-6));
 	}
@@ -423,10 +430,10 @@ class ThresholdDecayTest {
 	@Test
 	void decayTargetMatchesTheDayLoopsOwnTarget() {
 		// The primitives must agree with what simulateEnabled's inline math actually drives v
-		// towards: flat load at ratio r, and after enough days v sits on round(target). Every
-		// branch of the target formula is covered - no successor (the fallback in charge), a
-		// far-below successor (the floor in charge), and an above-floor successor (the
-		// successor in charge) - so a tuning change to either copy's formula desyncs here.
+		// towards: flat load at ratio r, and after enough days v sits on round(target). Both
+		// branches of the target formula are covered - no successor (the load-based amplitude in
+		// charge) and a successor (in charge whatever the load), far below the anchor or close
+		// to it - so a tuning change to either copy's formula desyncs here.
 		LocalDate expiry = ANCHOR.plusDays(SETTINGS.windowDays() + 1L);
 		LocalDate end = expiry.plusDays(400);
 		for (double ratio : new double[] { 0.0, 0.25, 1.0 }) {
@@ -448,9 +455,8 @@ class ThresholdDecayTest {
 	void decayTargetMatchesTheDayLoopsOwnTargetForPace() {
 		// Same cross-check as decayTargetMatchesTheDayLoopsOwnTarget, but for threshold_pace -
 		// the one field with a non-trivial effort conversion (1/value), exactly where a Java/
-		// Python desync in the native<->effort boundary would hide. 300 (slower than the 240
-		// anchor) keeps the floor in charge; 245 (also slower than the anchor, so no upward
-		// reset) still beats the floor, so the successor takes over instead.
+		// Python desync in the native<->effort boundary would hide. 300 and 245 are both slower
+		// than the 240 anchor (so no upward reset), and either takes over once it has expired.
 		LocalDate expiry = ANCHOR.plusDays(SETTINGS.windowDays() + 1L);
 		LocalDate end = expiry.plusDays(400);
 		for (double ratio : new double[] { 0.0, 1.0 }) {

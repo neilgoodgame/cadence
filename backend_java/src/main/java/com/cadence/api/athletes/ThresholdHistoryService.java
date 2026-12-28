@@ -744,7 +744,7 @@ public class ThresholdHistoryService {
 				.orElse(null);
 		boolean stale = isStale(athlete, field, LocalDate.now());
 		ThresholdSummaryEntry.Decay decay = current.getKind() == ThresholdHistoryKind.DECAYED
-				? decayRecomputeService.decayObjectFor(athlete, field)
+				? decayRecomputeService.decayObjectFor(athlete, field, current)
 				: null;
 		return new ThresholdSummaryEntry(valueOf(field, current), previous != null ? valueOf(field, previous) : null,
 				sourceActivityIdOf(current), current.getEffectiveFrom(), stale, setByUserIdOf(current), current.getKind(), decay);
