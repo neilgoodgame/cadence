@@ -7,9 +7,11 @@ import com.cadence.api.activities.ActivityIntensityHistogram;
 import com.cadence.api.activities.ActivityIntensityHistogramRepository;
 import com.cadence.api.activities.ActivityRepository;
 import com.cadence.api.activities.ActivityService;
+import com.cadence.api.activities.PowerFallback;
 import com.cadence.api.activities.Record;
 import com.cadence.api.activities.RecordId;
 import com.cadence.api.activities.RecordRepository;
+import com.cadence.api.activities.TssRecomputeService;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.users.User;
@@ -22,6 +24,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /** Integration tests for the decay-enabled wiring (issue #485, slice 3) - ingest, manual edit,
@@ -36,6 +40,8 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 	private ThresholdHistoryService thresholdHistoryService;
 	@Autowired
 	private ActivityService activityService;
+	@Autowired
+	private TssRecomputeService tss;
 	@Autowired
 	private ThresholdRebuildJobService jobs;
 	@Autowired
@@ -85,6 +91,120 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 		histogram.setPower30s(Map.of(watts, 3600));
 		histograms.save(histogram);
 		return run;
+	}
+
+	@Test
+	void combinedPreviewAndBatchUseEachSportsOwnCutoff() {
+		User athlete = newDecayAthlete("mixed-761@example.cc");
+		athlete.setThresholdDecayEnabled(false);
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.now();
+		LocalDate early = day.minusDays(2);
+		var fields = Set.of(ThresholdField.FTP, ThresholdField.CRITICAL_RUN_POWER);
+		for (ThresholdField field : fields) {
+			ThresholdHistory row = new ThresholdHistory();
+			row.setAthlete(athlete);
+			row.setField(field);
+			row.setKind(ThresholdHistoryKind.MANUAL);
+			row.setValueNumeric(250);
+			row.setEffectiveFrom(field == ThresholdField.FTP ? early : day.minusDays(1));
+			row.setCurrentFrom(row.getEffectiveFrom());
+			thresholdHistoryRepository.save(row);
+		}
+		// The ride already has an FTP reference on this date. Only the run uses the first measurement.
+		Activity ride = newPowerActivity(athlete, early.atStartOfDay(ZoneOffset.UTC).toInstant(), 200, 1);
+		Activity run = ratingActivity(athlete, Sport.RUN, early);
+		Record sample = new Record();
+		sample.setActivity(run);
+		sample.setId(new RecordId(run.getId(), run.getStartDate()));
+		sample.setPower(200);
+		recordRepository.save(sample);
+		var cutoff = PowerFallback.before(thresholdHistoryRepository, athlete.getId(), fields, day);
+		Instant start = day.atStartOfDay(ZoneOffset.UTC).toInstant();
+		assertThat(activityRepository.findRecomputeCandidateIdsAfter(athlete.getId(), start, cutoff)).containsExactly(run.getId());
+		assertThat(activityRepository.countRecomputeCandidatesAfter(athlete.getId(), start, cutoff)).isOne();
+		assertThat(activityRepository.countRecomputeCandidatesAfterExcluding(athlete.getId(), start, cutoff, run.getId())).isZero();
+		assertThat(activityRepository.countRecomputeCandidatesAfterExcluding(athlete.getId(), start, cutoff, ride.getId())).isOne();
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+			"BIKE,false,false", "BIKE,true,false", "RUN,false,false", "RUN,true,false",
+			"BIKE,false,true", "BIKE,true,true", "RUN,false,true", "RUN,true,true"
+	})
+	void earlierRatingsFollowFirstMeasurement(Sport sport, boolean decay, boolean exclude) {
+		User athlete = newDecayAthlete("power-761-" + sport + "-" + decay + "-" + exclude + "@example.cc");
+		athlete.setThresholdDecayEnabled(decay);
+		ThresholdField field = sport == Sport.BIKE ? ThresholdField.FTP : ThresholdField.CRITICAL_RUN_POWER;
+		if (sport == Sport.BIKE) {
+			athlete.setFtp(300);
+		}
+		else {
+			athlete.setCriticalRunPower(300);
+		}
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.now();
+		Activity early = ratingActivity(athlete, sport, day.minusDays(2));
+		for (int t = 0; t < 60; t++) {
+			Record sample = new Record();
+			sample.setActivity(early);
+			sample.setId(new RecordId(early.getId(), early.getStartDate().plusSeconds(t)));
+			sample.setT(t);
+			sample.setPower(200);
+			recordRepository.save(sample);
+		}
+		Activity best = ratingActivity(athlete, sport, day);
+		for (int watts : List.of(230, 300)) {
+			ThresholdHistory row = new ThresholdHistory();
+			row.setAthlete(athlete);
+			row.setField(field);
+			row.setEffectiveFrom(watts == 230 ? day.minusDays(1) : day);
+			row.setCurrentFrom(row.getEffectiveFrom());
+			row.setKind(watts == 230 ? ThresholdHistoryKind.MANUAL : ThresholdHistoryKind.MEASURED);
+			row.setSourceActivity(watts == 230 ? null : best);
+			row.setValueNumeric(watts);
+			thresholdHistoryRepository.save(row);
+		}
+		tss.recomputeForAthlete(athlete);
+		assertThat(activityRepository.findById(early.getId()).orElseThrow().getTss()).isEqualTo(44);
+		if (exclude) {
+			exclusions.exclude(athlete, field, best.getId(), athlete, false);
+		}
+		else {
+			// The replacement measures 250 W. The later manual 230 W never applies to early.
+			Activity replacement = ratingActivity(athlete, sport, day);
+			var samples = new java.util.ArrayList<Record>();
+			for (int t = 0; t < (sport == Sport.BIKE ? 1200 : 3600); t++) {
+				Record sample = new Record();
+				sample.setActivity(replacement);
+				sample.setId(new RecordId(replacement.getId(), replacement.getStartDate().plusSeconds(t)));
+				sample.setT(t);
+				sample.setPower(sport == Sport.BIKE ? 263 : 250);
+				samples.add(sample);
+			}
+			recordRepository.saveAll(samples);
+			best.setPrimaryActivity(replacement);
+			activityRepository.save(best);
+			activityService.recomputeAfterDuplicateChange(athlete, Set.of(field), day);
+		}
+		Activity repaired = activityRepository.findById(early.getId()).orElseThrow();
+		tss.recomputeForAthlete(userRepository.findById(athlete.getId()).orElseThrow());
+		Activity full = activityRepository.findById(early.getId()).orElseThrow();
+		// Exclusion removes the only measurement. Without HR there is no rating.
+		assertThat(full.getTss()).isEqualTo(exclude ? 0 : 64);
+		assertThat(full.getIntensity()).isEqualTo(exclude ? null : 0.8);
+		assertThat(repaired.getTss()).isEqualTo(full.getTss());
+		assertThat(repaired.getIntensity()).isEqualTo(full.getIntensity());
+	}
+
+	private Activity ratingActivity(User owner, Sport sport, LocalDate day) {
+		Activity activity = new Activity();
+		activity.setAthlete(owner);
+		activity.setSport(sport);
+		activity.setStartDate(day.atStartOfDay(ZoneOffset.UTC).toInstant());
+		activity.setName("Activity");
+		activity.setMovingTime(3600);
+		return activityRepository.save(activity);
 	}
 
 	@Test

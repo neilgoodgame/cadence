@@ -3,6 +3,7 @@ package com.cadence.api.athletes;
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
 import com.cadence.api.activities.ActivityService;
+import com.cadence.api.activities.PowerFallback;
 import com.cadence.api.activities.TssRecomputeService;
 import com.cadence.api.athletes.dto.ThresholdRebuildJobResponse;
 import com.cadence.api.common.AthleteRebuildLock;
@@ -342,7 +343,7 @@ public class ThresholdRebuildJobService {
 			log.info("Threshold rebuild job {} started: athlete {}, fields {}, from {}", jobId, athleteId,
 					claimed.fields(), claimed.fromDate());
 			ProgressWriter progress = new ProgressWriter(jobId, hold);
-			Instant fallbackBefore = newTransaction.execute(status -> {
+			PowerFallback fallbackBefore = newTransaction.execute(status -> {
 				User athlete = userRepository.findById(athleteId)
 						.orElseThrow(() -> new NotFoundException("No such athlete."));
 				return activityService.rebuildLedgers(athlete, claimed.fields(), claimed.fromDate(), progress);
@@ -365,7 +366,7 @@ public class ThresholdRebuildJobService {
 	 * The rebuild lock is held by the caller throughout. {@code fromDate} is never null: the
 	 * job's from_date column is NOT NULL, as Django's. Each batch applies the candidate criteria
 	 * again, so an activity hidden as a duplicate since the ids were read is left alone. */
-	private void rerateTssInBatches(String athleteId, LocalDate fromDate, Instant fallbackBefore, ProgressWriter progress) {
+	private void rerateTssInBatches(String athleteId, LocalDate fromDate, PowerFallback fallbackBefore, ProgressWriter progress) {
 		Instant start = fromDate.atStartOfDay(ZoneOffset.UTC).toInstant();
 		List<String> ids = newTransaction.execute(
 				status -> activityRepository.findRecomputeCandidateIdsAfter(athleteId, start, fallbackBefore));

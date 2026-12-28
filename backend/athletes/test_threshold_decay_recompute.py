@@ -502,6 +502,106 @@ class BackdatedEditDuringDecayTests(TestCase):
         self.assertFalse(result.became_current)
 
 
+class FirstMeasuredPowerRatingTests(TestCase):
+    def test_combined_preview_and_batch_use_each_sports_own_cutoff(self):
+        from uploads.processing import count_tss_candidates_from, power_fallback_before, tss_candidate_ids_from
+
+        athlete = _decay_athlete(threshold_decay_enabled=False)
+        day = date.today()
+        start = datetime.combine(day - timedelta(days=2), datetime.min.time(), tzinfo=UTC)
+        # On this date the ride has an FTP reference, but the run uses the first measurement.
+        for field, age in [("ftp", 2), ("critical_run_power", 1)]:
+            when = day - timedelta(days=age)
+            ThresholdHistory.objects.create(
+                athlete=athlete,
+                field=field,
+                kind="manual",
+                value_numeric=250,
+                effective_from=when,
+                current_from=when,
+            )
+        ride = _make_power_activity(athlete, start, 200, duration_seconds=1)
+        run = Activity.objects.create(athlete=athlete, sport="run", name="Run", start_date=start, moving_time=60)
+        run.records.create(t=0, ts=start, power=200)
+        fields = ["ftp", "critical_run_power"]
+        cutoffs = power_fallback_before(athlete, fields, day)
+        self.assertEqual(tss_candidate_ids_from(athlete, day, cutoffs), [run.id])
+        self.assertEqual(count_tss_candidates_from(athlete, day, fields=fields), 1)
+        self.assertEqual(count_tss_candidates_from(athlete, day, excluding_id=run.id, fields=fields), 0)
+        self.assertEqual(count_tss_candidates_from(athlete, day, excluding_id=ride.id, fields=fields), 1)
+
+    def test_earlier_ratings_follow_first_measurement_after_duplicates_and_exclusions(self):
+        for sport, field in [("bike", "ftp"), ("run", "critical_run_power")]:
+            for decay in (False, True):
+                for exclude in (False, True):
+                    with self.subTest(sport=sport, decay=decay, exclude=exclude):
+                        self._check_rating(sport, field, decay, exclude)
+
+    def _check_rating(self, sport, field, decay, exclude):
+        from uploads.processing import (
+            count_tss_candidates_from,
+            recompute_after_duplicate_change,
+            recompute_tss_for_athlete,
+        )
+
+        athlete = _decay_athlete(
+            email=f"{sport}-{decay}-{exclude}@example.cc",
+            threshold_decay_enabled=decay,
+            **{field: 300},
+        )
+        day = date.today()
+        start = datetime.combine(day, datetime.min.time(), tzinfo=UTC)
+
+        def activity(days_ago):
+            return Activity.objects.create(
+                athlete=athlete,
+                sport=sport,
+                name="Activity",
+                start_date=start - timedelta(days=days_ago),
+                moving_time=3600,
+            )
+
+        early = activity(2)
+        Record.objects.bulk_create(
+            [Record(activity=early, t=t, ts=early.start_date + timedelta(seconds=t), power=200) for t in range(60)]
+        )
+        best = activity(0)
+        for source, watts, when in [(None, 230, day - timedelta(days=1)), (best, 300, day)]:
+            ThresholdHistory.objects.create(
+                athlete=athlete,
+                field=field,
+                value_numeric=watts,
+                current_from=when,
+                effective_from=when,
+                kind="measured" if source else "manual",
+                source_activity=source,
+            )
+        recompute_tss_for_athlete(athlete)
+        early.refresh_from_db()
+        self.assertEqual((early.tss, early.intensity), (44, 0.667))
+        if exclude:
+            threshold_exclusions.exclude(athlete, field, best.id)
+        else:
+            # The replacement measures 250 W. The later manual 230 W never applies to early.
+            replacement = activity(0)
+            seconds, power = (1200, 263) if sport == "bike" else (3600, 250)
+            Record.objects.bulk_create(
+                Record(activity=replacement, t=t, ts=start + timedelta(seconds=t), power=power) for t in range(seconds)
+            )
+            best.primary_activity = replacement
+            best.save(update_fields=["primary_activity"])
+            self.assertEqual(count_tss_candidates_from(athlete, day, fields=[field]), 2)
+            recompute_after_duplicate_change(athlete, [field], day)
+        early.refresh_from_db()
+        repaired = early.tss, early.intensity
+        athlete.refresh_from_db()
+        recompute_tss_for_athlete(athlete)
+        early.refresh_from_db()
+        # Exclusion removes the only measurement. Without HR there is no rating.
+        self.assertEqual((early.tss, early.intensity), (0, None) if exclude else (64, 0.8))
+        self.assertEqual(repaired, (early.tss, early.intensity))
+
+
 class RebuildWiringTests(TestCase):
     def test_deletion_only_rebuild_restores_then_clears_ftp(self):
         from uploads.processing import rebuild_ledgers
