@@ -88,6 +88,32 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void deletionOnlyRebuildRestoresThenClearsFtp() {
+		User athlete = newDecayAthlete("removed-ftp-762@example.cc");
+		athlete.setThresholdWindowDays(90);
+		userRepository.save(athlete);
+		LocalDate today = LocalDate.now();
+		Activity first = newPowerActivity(athlete, today.minusDays(10).atStartOfDay(ZoneOffset.UTC).toInstant(), 250, 1200);
+		Activity best = newPowerActivity(athlete, today.atStartOfDay(ZoneOffset.UTC).toInstant(), 300, 1200);
+		var fields = Set.of(ThresholdField.FTP);
+		var progress = ActivityService.RebuildProgress.NONE;
+		activityService.rebuildLedgers(athlete, fields, null, progress);
+		assertThat(athlete.getFtp()).isEqualTo(285);
+
+		for (Activity ride : List.of(best, first)) {
+			ride.setPrimaryActivity(newPowerActivity(athlete, ride.getStartDate(), 100, 30));
+			activityRepository.save(ride);
+			activityService.rebuildLedgers(athlete, fields, ride.getStartDate().atZone(ZoneOffset.UTC).toLocalDate(), progress);
+			athlete = userRepository.findById(athlete.getId()).orElseThrow();
+			var rows = thresholdHistoryRepository.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(
+					athlete.getId(), ThresholdField.FTP);
+			assertThat(rows).extracting(ThresholdHistory::getValueNumeric)
+					.containsExactlyElementsOf(ride == best ? List.of(238) : List.of());
+			assertThat(athlete.getFtp()).isEqualTo(ride == best ? 238 : null);
+		}
+	}
+
+	@Test
 	void demotingPowerOnlyDuplicateRefreshesPaceDecay() {
 		checkDuplicateRebuild("duplicate-pace-754@example.cc", -1, false);
 	}
@@ -332,8 +358,10 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 		User athlete = newDecayAthlete("decay-494-qualify@example.cc");
 		athlete.setThresholdSanityPct(20);
 		userRepository.save(athlete);
-		Activity anchor = newPowerActivity(athlete, LocalDate.of(2026, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant(), 400, 1200); // implies 380
-		thresholdHistoryService.recomputeForActivity(anchor);
+		newPowerActivity(athlete, LocalDate.of(2026, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant(), 400, 1200); // implies 380
+		// Seed only through the test horizon. Deleting later decay rows would trigger a real re-rate of the probe.
+		decayRecomputeService.resimulateSuffix(athlete, ThresholdField.FTP,
+				LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 10), null, null, true, false, false);
 		Activity probe = newPowerActivity(athlete, LocalDate.of(2026, 1, 8).atStartOfDay(ZoneOffset.UTC).toInstant(), 632, 1200); // implies 600
 
 		// Without the correction, 600 is 57.9% off the 380 anchor - well outside the 20% band.

@@ -325,9 +325,8 @@ public class ThresholdDecayRecomputeService {
 			thresholdHistoryRepository.save(row);
 		}
 
-		// Removing the last qualifying run can leave no replacement steps. Update the
-		// cached power from the surviving ledger before pace reads its fallback.
-		boolean changed = !steps.isEmpty() || (deleted > 0 && field != ThresholdField.FTP);
+		// A deletion alone can restore a previous threshold or clear the last one.
+		boolean changed = !steps.isEmpty() || deleted > 0;
 		int reratedCount = 0;
 		List<ThresholdHistoryService.RerateDiff> wouldRerate = List.of();
 		if (changed) {
