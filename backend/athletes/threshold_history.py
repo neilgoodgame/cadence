@@ -662,7 +662,7 @@ def _latest_entry(athlete: User, field: str, include_decayed: bool = True) -> Th
     qs = (
         ThresholdHistory.objects.filter(athlete=athlete, field=field)
         .exclude(is_correction_only=True)
-        .order_by("-effective_from")
+        .order_by("-effective_from", "-id")
     )
     if not include_decayed:
         qs = qs.exclude(kind="decayed")
@@ -678,7 +678,7 @@ def _value_in_effect_at(athlete: User, field: str, as_of: date) -> float | None:
     exactly what a correction-only row's current_from already governs."""
     entry = (
         ThresholdHistory.objects.filter(athlete=athlete, field=field, current_from__lte=as_of)
-        .order_by("-current_from")
+        .order_by("-current_from", "-id")
         .first()
     )
     if entry is None:

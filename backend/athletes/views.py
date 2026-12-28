@@ -875,7 +875,7 @@ def threshold_summary_for_field(athlete: User, field: str) -> dict:
     current = (
         ThresholdHistory.objects.filter(athlete=athlete, field=field)
         .exclude(is_correction_only=True)
-        .order_by("-effective_from")
+        .order_by("-effective_from", "-id")
         .first()
     )
     if current is None:
@@ -896,7 +896,7 @@ def threshold_summary_for_field(athlete: User, field: str) -> dict:
         ThresholdHistory.objects.filter(athlete=athlete, field=field, effective_from__lt=current.effective_from)
         .exclude(is_correction_only=True)
         .exclude(kind="decayed")
-        .order_by("-effective_from")
+        .order_by("-effective_from", "-id")
         .first()
     )
 
@@ -943,7 +943,7 @@ class ThresholdHistoryListView(APIView):
         athlete = get_object_or_404(User, pk=id)
         field = _validate_threshold_field(request.query_params.get("field"))
 
-        entries = ThresholdHistory.objects.filter(athlete=athlete, field=field).order_by("-effective_from")
+        entries = ThresholdHistory.objects.filter(athlete=athlete, field=field).order_by("-effective_from", "-id")
         data = [
             {
                 "value": entry.value_pace if field == "threshold_pace" else entry.value_numeric,

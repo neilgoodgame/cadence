@@ -399,7 +399,7 @@ class AthleteMCPTools(ScopedMCPToolset):
             if to_d is None:
                 raise ValidationError({"to_date": "Must be a date in YYYY-MM-DD format."})
             entries = entries.filter(effective_from__lte=to_d)
-        entries = entries.order_by("-effective_from")
+        entries = entries.order_by("-effective_from", "-id")
 
         # Wrapped in {"data": [...]} rather than returned as a bare list - see
         # activities/mcp.py::get_activity_laps's comment for why.

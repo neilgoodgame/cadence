@@ -83,7 +83,7 @@ def reference_for(athlete: User, zone_type: str, activity: "Activity | None" = N
     if activity is not None and zone_type != "heart_rate":
         entry = (
             ThresholdHistory.objects.filter(athlete=athlete, field=field, current_from__lte=activity.start_date.date())
-            .order_by("-current_from")
+            .order_by("-current_from", "-id")
             .first()
         )
         if entry is None:

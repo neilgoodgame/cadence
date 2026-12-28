@@ -41,10 +41,11 @@ class SetAthleteThresholdsToolTests(TestCase):
         tools = AthleteMCPTools(request=_mcp_request(self.athlete, "activities:read activities:write"))
         tools.set_athlete_thresholds(ftp=280, threshold_pace="4:00")
 
-        tools.set_athlete_thresholds(ftp=290)
+        result = tools.set_athlete_thresholds(ftp=290)
 
+        self.assertEqual(result["ftp"]["value"], 290)
         self.assertEqual(ThresholdHistory.objects.filter(athlete=self.athlete, field="threshold_pace").count(), 1)
-        entry = ThresholdHistory.objects.filter(athlete=self.athlete, field="ftp").order_by("-effective_from").first()
+        entry = ThresholdHistory.objects.filter(athlete=self.athlete, field="ftp").latest("id")
         self.assertEqual(entry.value_numeric, 290)
 
     def test_no_fields_is_rejected(self):
