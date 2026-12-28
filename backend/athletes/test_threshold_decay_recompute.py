@@ -493,9 +493,25 @@ class BackdatedEditDuringDecayTests(TestCase):
 
 class RebuildWiringTests(TestCase):
     def test_demoting_power_only_duplicate_refreshes_pace_decay(self):
-        from uploads.processing import rebuild_ledgers, threshold_fields_affected_by_demoted_duplicate
+        self._check_duplicate_rebuild(-1, queued=False)
 
-        athlete = _decay_athlete(critical_run_power=300)
+    def test_combined_rebuild_repairs_earlier_pace_and_power_ratings(self):
+        self._check_duplicate_rebuild(15, queued=False)
+
+    def test_power_only_job_repairs_earlier_pace_and_power_ratings(self):
+        self._check_duplicate_rebuild(15, queued=True)
+
+    def _check_duplicate_rebuild(self, offset, *, queued):
+        from uploads.processing import (
+            count_tss_candidates_from,
+            recompute_after_duplicate_change,
+            threshold_fields_affected_by_demoted_duplicate,
+        )
+
+        from .models import ThresholdRebuildJob
+        from .threshold_rebuild import run_job
+
+        athlete = _decay_athlete(critical_run_power=300, lthr=170)
         day = date.today() - timedelta(days=16)
         start = datetime.combine(day, datetime.min.time(), tzinfo=UTC)
 
@@ -506,12 +522,16 @@ class RebuildWiringTests(TestCase):
             ActivityIntensityHistogram.objects.create(activity=activity, power_30s={watts: 3600})
             return activity
 
-        duplicate = run(-1, 0)
+        duplicate = run(offset, 0)
         run(0, 300)
         # 200 W counts towards pace load at 250 W, but not at 300 W.
-        run(9, 200)
-        for offset, watts, source in [(-2, 250, None), (-1, 300, duplicate)]:
-            when = day + timedelta(days=offset)
+        powered = run(9, 200)
+        hr_only = run(12, 0)
+        for t in range(60):
+            for activity, power in [(powered, 200), (hr_only, None)]:
+                activity.records.create(t=t, ts=activity.start_date + timedelta(seconds=t), power=power, heartrate=160)
+        for delta, watts, source in [(offset - 1, 250, None), (offset, 300, duplicate)]:
+            when = day + timedelta(days=delta)
             ThresholdHistory.objects.create(
                 athlete=athlete,
                 field="critical_run_power",
@@ -537,18 +557,43 @@ class RebuildWiringTests(TestCase):
                 .values_list("effective_from", "kind", "value_pace")
             )
 
-        rebuild_ledgers(athlete, ["threshold_pace"])
+        def ratings():
+            powered.refresh_from_db()
+            hr_only.refresh_from_db()
+            return powered.tss, powered.intensity, hr_only.tss
+
+        recompute_after_duplicate_change(athlete, ["threshold_pace"])
         original = pace_ledger()
-        duplicate.primary_activity = run(-1, 0)
+        before = ratings()
+        duplicate.primary_activity = run(offset, 0)
         duplicate.save(update_fields=["primary_activity"])
         fields = threshold_fields_affected_by_demoted_duplicate(duplicate.id, "run")
         self.assertEqual(fields, ["critical_run_power"])
-        rebuild_ledgers(athlete, fields, duplicate.start_date.date())
+        start_date = duplicate.start_date.date()
+        if queued:
+            # Only the replacement and the earlier powered run need rating.
+            count = count_tss_candidates_from(athlete, start_date, fields=fields)
+            self.assertEqual(count, 2)
+            job = ThresholdRebuildJob.objects.create(athlete=athlete, fields=fields, from_date=start_date)
+            run_job(job.id)
+            job.refresh_from_db()
+            self.assertEqual(job.status, "ready")
+            self.assertEqual(job.total_items, count)
+            athlete.refresh_from_db()
+        else:
+            if offset > 0:
+                fields.append("threshold_pace")
+            recompute_after_duplicate_change(athlete, fields, start_date)
         repaired = pace_ledger()
+        after = ratings()
 
-        rebuild_ledgers(athlete, ["critical_run_power", "threshold_pace"])
+        recompute_after_duplicate_change(athlete, ["critical_run_power", "threshold_pace"])
         self.assertNotEqual(original, pace_ledger())
         self.assertEqual(repaired, pace_ledger())
+        self.assertEqual(after, ratings())
+        self.assertNotEqual(before[0], after[0])
+        self.assertGreater(before[2], 0)
+        self.assertEqual(before[2], after[2])
 
     def test_rebuild_keeps_manual_rows_and_regenerates_measured_and_decayed(self):
         athlete = _decay_athlete()

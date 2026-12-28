@@ -862,6 +862,16 @@ class ManualValueResult:
     would_requalify: list[QualificationDiff] = dataclass_field(default_factory=list)
 
 
+def first_pace_anchor(athlete: User) -> date | None:
+    return (
+        ThresholdHistory.objects.filter(athlete=athlete, field="threshold_pace", is_correction_only=False)
+        .exclude(kind="decayed")
+        .order_by("effective_from")
+        .values_list("effective_from", flat=True)
+        .first()
+    )
+
+
 def refresh_dependent_pace(athlete: User, field: str, end: date) -> None:
     """Power exclusions change pace load even when the power ledger itself stays identical.
     Earlier pace anchors can use today's profile power as their fallback, so start at the
@@ -871,13 +881,7 @@ def refresh_dependent_pace(athlete: User, field: str, end: date) -> None:
         return
     from .threshold_decay_recompute import resimulate_suffix
 
-    first = (
-        ThresholdHistory.objects.filter(athlete=athlete, field="threshold_pace", is_correction_only=False)
-        .exclude(kind="decayed")
-        .order_by("effective_from")
-        .values_list("effective_from", flat=True)
-        .first()
-    )
+    first = first_pace_anchor(athlete)
     if first and first <= end:
         resimulate_suffix(athlete, "threshold_pace", first, end=end, rerate_activities=False)
 

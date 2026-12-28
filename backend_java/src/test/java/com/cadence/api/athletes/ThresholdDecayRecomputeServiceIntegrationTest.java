@@ -37,6 +37,10 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 	@Autowired
 	private ActivityService activityService;
 	@Autowired
+	private ThresholdRebuildJobService jobs;
+	@Autowired
+	private ThresholdRebuildJobRepository jobRepository;
+	@Autowired
 	private ThresholdDecayRecomputeService decayRecomputeService;
 	@Autowired
 	private UserRepository userRepository;
@@ -85,42 +89,92 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 
 	@Test
 	void demotingPowerOnlyDuplicateRefreshesPaceDecay() {
-		User athlete = newDecayAthlete("duplicate-pace-754@example.cc");
+		checkDuplicateRebuild("duplicate-pace-754@example.cc", -1, false);
+	}
+
+	@Test
+	void combinedRebuildRepairsEarlierPaceAndPowerRatings() {
+		checkDuplicateRebuild("combined-759@example.cc", 15, false);
+	}
+
+	@Test
+	void powerOnlyJobRepairsEarlierPaceAndPowerRatings() {
+		checkDuplicateRebuild("job-759@example.cc", 15, true);
+	}
+
+	private void checkDuplicateRebuild(String email, int duplicateOffset, boolean queued) {
+		User athlete = newDecayAthlete(email);
+		athlete.setLthr(170);
 		athlete.setCriticalRunPower(300);
 		userRepository.save(athlete);
 		LocalDate day = LocalDate.now().minusDays(16);
-		Activity duplicate = runWithLoad(athlete, day.minusDays(1), 0);
+		Activity duplicate = runWithLoad(athlete, day.plusDays(duplicateOffset), 0);
 		runWithLoad(athlete, day, 300);
 		// 200 W counts towards pace load at 250 W, but not at 300 W.
-		runWithLoad(athlete, day.plusDays(9), 200);
-		for (int offset : List.of(-2, -1, 0)) {
+		Activity powered = runWithLoad(athlete, day.plusDays(9), 200);
+		Activity hrOnly = runWithLoad(athlete, day.plusDays(12), 0);
+		for (Activity run : List.of(powered, hrOnly)) {
+			for (int t = 0; t < 60; t++) {
+				Record sample = new Record();
+				sample.setActivity(run);
+				sample.setId(new RecordId(run.getId(), run.getStartDate().plusSeconds(t)));
+				sample.setT(t);
+				sample.setPower(run == powered ? 200 : null);
+				sample.setHeartrate(160);
+				recordRepository.save(sample);
+			}
+		}
+		for (int offset : List.of(duplicateOffset - 1, duplicateOffset, 0)) {
 			ThresholdHistory row = new ThresholdHistory();
 			row.setAthlete(athlete);
 			row.setEffectiveFrom(day.plusDays(offset));
 			row.setCurrentFrom(day.plusDays(offset));
-			row.setKind(offset == -1 ? ThresholdHistoryKind.MEASURED : ThresholdHistoryKind.MANUAL);
+			row.setKind(offset == duplicateOffset ? ThresholdHistoryKind.MEASURED : ThresholdHistoryKind.MANUAL);
 			if (offset == 0) {
 				row.setField(ThresholdField.THRESHOLD_PACE);
 				row.setValuePace("5:00");
 			}
 			else {
 				row.setField(ThresholdField.CRITICAL_RUN_POWER);
-				row.setValueNumeric(offset == -1 ? 300 : 250);
-				row.setSourceActivity(offset == -1 ? duplicate : null);
+				row.setValueNumeric(offset == duplicateOffset ? 300 : 250);
+				row.setSourceActivity(offset == duplicateOffset ? duplicate : null);
 			}
 			thresholdHistoryRepository.save(row);
 		}
-		var progress = ActivityService.RebuildProgress.NONE;
-		activityService.rebuildLedgers(athlete, Set.of(ThresholdField.THRESHOLD_PACE), null, progress);
+		var both = Set.of(ThresholdField.CRITICAL_RUN_POWER, ThresholdField.THRESHOLD_PACE);
+		var powerOnly = Set.of(ThresholdField.CRITICAL_RUN_POWER);
+		activityService.recomputeAfterDuplicateChange(athlete, Set.of(ThresholdField.THRESHOLD_PACE));
 		var original = paceLedger(athlete);
-		duplicate.setPrimaryActivity(runWithLoad(athlete, day.minusDays(1), 0));
+		var before = ratings(powered, hrOnly);
+		LocalDate start = day.plusDays(duplicateOffset);
+		duplicate.setPrimaryActivity(runWithLoad(athlete, start, 0));
 		activityRepository.save(duplicate);
-		activityService.rebuildLedgers(athlete, Set.of(ThresholdField.CRITICAL_RUN_POWER), day.minusDays(1), progress);
+		if (queued) {
+			var job = jobs.queue(athlete, duplicate, powerOnly, start);
+			var finished = jobRepository.findById(job.getId()).orElseThrow();
+			assertThat(finished.getStatus()).isEqualTo(ThresholdRebuildJobStatus.READY);
+			// Only the replacement and the earlier powered run need rating.
+			assertThat(finished.getTotalItems()).isEqualTo(2);
+			athlete = userRepository.findById(athlete.getId()).orElseThrow();
+		}
+		else {
+			activityService.recomputeAfterDuplicateChange(athlete, duplicateOffset > 0 ? both : powerOnly, start);
+		}
 		var repaired = paceLedger(athlete);
+		var after = ratings(powered, hrOnly);
 
-		activityService.rebuildLedgers(athlete, Set.of(ThresholdField.CRITICAL_RUN_POWER, ThresholdField.THRESHOLD_PACE),
-				null, progress);
+		activityService.recomputeAfterDuplicateChange(athlete, both);
 		assertThat(paceLedger(athlete)).isNotEqualTo(original).isEqualTo(repaired);
+		assertThat(after).isEqualTo(ratings(powered, hrOnly));
+		assertThat(after.powerTss()).isNotEqualTo(before.powerTss());
+		assertThat(after.hrTss()).isPositive().isEqualTo(before.hrTss());
+	}
+
+	private record Ratings(int powerTss, Double intensity, int hrTss) {}
+
+	private Ratings ratings(Activity powered, Activity hrOnly) {
+		Activity run = activityRepository.findById(powered.getId()).orElseThrow();
+		return new Ratings(run.getTss(), run.getIntensity(), activityRepository.findById(hrOnly.getId()).orElseThrow().getTss());
 	}
 
 	private record PaceRow(LocalDate date, ThresholdHistoryKind kind, String pace) {}

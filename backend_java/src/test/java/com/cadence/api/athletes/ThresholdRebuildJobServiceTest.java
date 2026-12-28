@@ -66,7 +66,7 @@ class ThresholdRebuildJobServiceTest {
 			job.setTotalItems((Integer) params[2]);
 			return 1;
 		});
-		when(activityRepository.findRecomputeCandidateIdsAfter(eq(ATHLETE_ID), any())).thenReturn(List.of());
+		when(activityRepository.findRecomputeCandidateIdsAfter(eq(ATHLETE_ID), any(), any())).thenReturn(List.of());
 		job = new ThresholdRebuildJob();
 		job.setAthlete(athlete);
 		job.setFields(List.of("ftp"));
@@ -140,11 +140,11 @@ class ThresholdRebuildJobServiceTest {
 	void tssIsReRatedInBatchesOfItsOwn() {
 		int count = ThresholdRebuildJobService.TSS_BATCH_SIZE * 2 + 3;
 		List<String> ids = IntStream.range(0, count).mapToObj(i -> "act_" + i).toList();
-		when(activityRepository.findRecomputeCandidateIdsAfter(eq(ATHLETE_ID), any())).thenReturn(ids);
+		when(activityRepository.findRecomputeCandidateIdsAfter(eq(ATHLETE_ID), any(), any())).thenReturn(ids);
 		List<Integer> batchSizes = new ArrayList<>();
-		when(activityRepository.findRecomputeCandidatesAfterIn(eq(ATHLETE_ID), any(), anyCollection()))
+		when(activityRepository.findRecomputeCandidatesAfterIn(eq(ATHLETE_ID), any(), any(), anyCollection()))
 				.thenAnswer(invocation -> {
-			java.util.Collection<String> batch = invocation.getArgument(2);
+			java.util.Collection<String> batch = invocation.getArgument(3);
 			batchSizes.add(batch.size());
 			return batch.stream().map(id -> new Activity()).toList();
 		});

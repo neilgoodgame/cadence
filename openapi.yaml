@@ -7486,8 +7486,10 @@ components:
           description: >-
             How many activities the threshold ledger/TSS rebuild re-rates - the target and every
             later activity, leaving out duplicates, multisport children and the multisport or
-            transition containers themselves; the same set the rebuild job's TSS phase reports as
-            total_items. Set on a preview too (an attach preview counts only
+            transition containers themselves. With decay enabled, a running power rebuild also
+            includes earlier runs with power samples that predate the first recorded power
+            threshold and rely on profile power. The job reports this set as total_items.
+            Set on a preview too (an attach preview counts only
             if the attach would make the new stream primary), so a client can show it before the
             merge runs. Null when nothing merged can define a threshold.
           example: 312

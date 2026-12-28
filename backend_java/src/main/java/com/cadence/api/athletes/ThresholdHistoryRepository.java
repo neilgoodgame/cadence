@@ -27,6 +27,9 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCurrentFromLessThanEqualOrderByCurrentFromDescIdDesc(
 			String athleteId, ThresholdField field, LocalDate currentFrom);
 
+	@Query("select min(h.currentFrom) from ThresholdHistory h where h.athlete.id = :athleteId and h.field = :field")
+	Optional<LocalDate> firstCurrentFrom(@Param("athleteId") String athleteId, @Param("field") ThresholdField field);
+
 	// The current entry - what the athlete's live profile is cached from, and what isStale
 	// compares against. Tiebroken by id - see the comment above.
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(String athleteId, ThresholdField field);

@@ -5,6 +5,7 @@ from datetime import date, timedelta
 
 from django.core.files.storage import default_storage
 from django.db import transaction
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
 from accounts.models import User
@@ -16,6 +17,7 @@ from activities.running_power import sanitize_power, sanitize_sample
 from athletes.models import ThresholdHistory
 from athletes.threshold_history import (
     FIELD_SPORT,
+    first_pace_anchor,
     rebuild_history_stream,
     rebuild_history_stream_from,
     refresh_dependent_pace,
@@ -928,26 +930,44 @@ def recompute_tss_for_athlete(athlete: User) -> int:
     return updated
 
 
-def _tss_candidates_from(athlete: User, start: date, sport: str | None = None):
+def _tss_candidates_from(athlete: User, start: date, sport: str | None = None, fallback_before: date | None = None):
     """The activities a from-date re-rate covers: no multisport legs or containers (a container's
     TSS is the sum of its legs'), and no duplicates (issue #648 - as backend_java's
     ActivityRepository.findRecomputeCandidatesAfter; a duplicate is out of the fitness trend
-    anyway). The merge preview's count is this same set, so it matches the job's progress total."""
-    from activities.models import Activity
-
+    anyway). A changed profile can also affect earlier runs
+    without a power reference. The merge preview and job use the same criteria."""
+    dates = Q(start_date__date__gte=start)
+    if fallback_before is not None:
+        has_power = Exists(Record.objects.filter(activity_id=OuterRef("pk"), power__isnull=False))
+        dates |= Q(has_power, sport="run", start_date__date__lt=fallback_before)
     candidates = Activity.objects.filter(
-        athlete=athlete, parent_activity__isnull=True, primary_activity__isnull=True, start_date__date__gte=start
+        dates, athlete=athlete, parent_activity__isnull=True, primary_activity__isnull=True
     ).exclude(sport__in=("multisport", "transition"))
     if sport is not None:
         candidates = candidates.filter(sport=sport)
     return candidates
 
 
-def count_tss_candidates_from(athlete: User, start: date, excluding_id: str | None = None) -> int:
-    """The merge preview's "N activities affected" count (issue #648): the activities a rebuild from
-    `start` re-rates - the same set backend_java's ActivityRepository.countRecomputeCandidatesAfter
-    counts. `excluding_id` leaves one activity out, for the count with the merge's source hidden."""
-    candidates = _tss_candidates_from(athlete, start)
+def _power_fallback_before(athlete: User, fields: Iterable[str], start: date) -> date | None:
+    """Runs before the first power rating use the profile. Include them even on retry, when
+    the ledger may already have committed the new power but TSS batches are unfinished.
+    """
+    if not athlete.threshold_decay_enabled or "critical_run_power" not in fields:
+        return None
+    first = (
+        ThresholdHistory.objects.filter(athlete=athlete, field="critical_run_power", current_from__lt=start)
+        .order_by("current_from")
+        .values_list("current_from", flat=True)
+        .first()
+    )
+    return first or start
+
+
+def count_tss_candidates_from(
+    athlete: User, start: date, excluding_id: str | None = None, *, fields: Iterable[str] = ()
+) -> int:
+    """The merge preview counts the same dated and profile-dependent candidates as the job."""
+    candidates = _tss_candidates_from(athlete, start, fallback_before=_power_fallback_before(athlete, fields, start))
     if excluding_id is not None:
         candidates = candidates.exclude(pk=excluding_id)
     return candidates.count()
@@ -959,17 +979,13 @@ def recompute_tss_for_athlete_from(
     start: date,
     sport: str | None = None,
     on_progress: Callable[[int, int], None] | None = None,
+    fallback_before: date | None = None,
 ) -> int:
-    """As recompute_tss_for_athlete, but only activities dated on/after `start` (issue #545) - a
-    duplicate-status change on an activity dated d can only alter the ledger from d onward, so
-    earlier activities' stored references (and thus ratings) are untouched. `sport` (issue #616)
-    narrows it further to one sport, for a change to one threshold field's ledger, which only
-    that field's sport is rated against. Mirrors backend_java's
-    TssRecomputeService.recomputeForAthleteFrom - keep the two in sync when changing either."""
+    """Re-rate the dated range and any earlier runs using a changed profile power (#759)."""
     from athletes import rebuild_lock
 
     rebuild_lock.acquire(athlete.id)
-    activities = list(_tss_candidates_from(athlete, start, sport))
+    activities = list(_tss_candidates_from(athlete, start, sport, fallback_before))
     total = len(activities)
     if on_progress is not None:
         on_progress(0, total)
@@ -1000,10 +1016,9 @@ def recompute_after_duplicate_change(
     ``fields`` scopes the rebuild: None (the default) rebuilds all three, an empty collection
     does nothing at all (no ledger row can have changed, so there is nothing to re-rate against).
 
-    ``from_date`` (issue #545) is the from-date variant: a duplicate-status change on an activity
-    dated d can only alter the ledger from d onward, so each field's rebuild replays just that
-    tail (rows with current_from before `from_date` are left in place) and the TSS re-rate covers
-    only activities dated on/after it. `from_date=None` (the default) keeps the historical
+    Dated rebuilds start at the changed activity, except that earlier pace anchors and run
+    ratings may depend on profile power before the first power entry (#759).
+    `from_date=None` (the default) keeps the historical
     full-history behaviour - use it only when no changed activity's date is known. A caller that
     changes several activities (a batch, a set_primary's re-pointed siblings) should pass the
     minimum of their dates and rebuild once. Mirrors backend_java's ActivityService
@@ -1019,12 +1034,12 @@ def recompute_after_duplicate_change(
     selected = ("ftp", "critical_run_power", "threshold_pace") if fields is None else tuple(fields)
     if not selected:
         return
-    rebuild_ledgers(athlete, selected, from_date, progress)
+    fallback_before = rebuild_ledgers(athlete, selected, from_date, progress)
     if from_date is None:
         recompute_tss_for_athlete(athlete)
     else:
         on_progress = None if progress is None else (lambda current, total: progress("tss", current, total))
-        recompute_tss_for_athlete_from(athlete, from_date, on_progress=on_progress)
+        recompute_tss_for_athlete_from(athlete, from_date, on_progress=on_progress, fallback_before=fallback_before)
 
 
 @transaction.atomic  # the ledger half of recompute_after_duplicate_change, under the athlete's rebuild lock
@@ -1033,41 +1048,53 @@ def rebuild_ledgers(
     fields: Iterable[str],
     from_date: date | None = None,
     progress: Callable[[str, int, int], None] | None = None,
-) -> None:
-    """Rebuilds each of ``fields``' ledgers (from ``from_date``, or all of it when None), without
-    the TSS re-rate. athletes/threshold_rebuild.py commits this, then re-rates TSS in short batches
-    of its own (issue #648). Mirrors backend_java's ActivityService.rebuildLedgers."""
+) -> date | None:
+    """Rebuild ledgers and return the exclusive cutoff for any extra profile-based run ratings.
+    The caller re-rates TSS separately, in batches for background jobs (#648).
+    """
     from athletes import rebuild_lock
 
     rebuild_lock.acquire(athlete.id)
     selected = set(fields)
+    original_power = athlete.critical_run_power
+    dated_power = from_date is not None and athlete.threshold_decay_enabled and "critical_run_power" in selected
     for field in ("ftp", "critical_run_power", "threshold_pace"):
         if field not in selected:
             continue
+        # An earlier pace anchor can depend on today's profile power. Replay once from
+        # the earlier of that anchor and the requested date, including newly eligible runs.
+        start = from_date
+        if field == "threshold_pace" and dated_power and athlete.critical_run_power != original_power:
+            first = first_pace_anchor(athlete)
+            if first:
+                start = min(first, from_date)
         stream = (
             rebuild_history_stream(athlete, field)
-            if from_date is None
-            else rebuild_history_stream_from(athlete, field, from_date)
+            if start is None
+            else rebuild_history_stream_from(athlete, field, start)
         )
         for current, total in stream:
             if progress is not None:
                 progress(field, current, total)
 
-    # A demoted run may define only power, which still sets the load reference for pace decay.
-    # Full power rebuilds already refresh pace, and a selected pace ledger runs after power.
-    if from_date is not None and "critical_run_power" in selected and "threshold_pace" not in selected:
+    if dated_power and "threshold_pace" not in selected:
         refresh_dependent_pace(athlete, "critical_run_power", date.today())
+    return _power_fallback_before(athlete, selected, from_date) if from_date else None
 
 
-def tss_candidate_ids_from(athlete: User, start: date) -> list[str]:
+def tss_candidate_ids_from(athlete: User, start: date, fallback_before: date | None = None) -> list[str]:
     """recompute_tss_for_athlete_from's activities, ids only and in date order - the job re-rates
     them in batches (issue #648). As backend_java's ActivityRepository.findRecomputeCandidateIdsAfter.
     ``start`` is never None: the job's from_date column is NOT NULL."""
-    return list(_tss_candidates_from(athlete, start).order_by("start_date").values_list("id", flat=True))
+    return list(
+        _tss_candidates_from(athlete, start, fallback_before=fallback_before)
+        .order_by("start_date")
+        .values_list("id", flat=True)
+    )
 
 
 @transaction.atomic  # one short transaction per batch, under the athlete's rebuild lock
-def rerate_tss_batch(athlete: User, start: date, activity_ids: list[str]) -> int:
+def rerate_tss_batch(athlete: User, start: date, activity_ids: list[str], fallback_before: date | None = None) -> int:
     """Re-rates the given activities' TSS/intensity against the current ledger, in one
     transaction; returns how many changed. The background rebuild's TSS half (issue #648). The
     candidate criteria are applied again, so an activity hidden as a duplicate since
@@ -1077,7 +1104,11 @@ def rerate_tss_batch(athlete: User, start: date, activity_ids: list[str]) -> int
 
     rebuild_lock.acquire(athlete.id)
     updated = 0
-    for activity in _tss_candidates_from(athlete, start).filter(pk__in=activity_ids).order_by("start_date"):
+    for activity in (
+        _tss_candidates_from(athlete, start, fallback_before=fallback_before)
+        .filter(pk__in=activity_ids)
+        .order_by("start_date")
+    ):
         if rerate_activity(activity, athlete):
             updated += 1
     return updated

@@ -208,13 +208,13 @@ def _run_job(job_id: str) -> None:
             # the whole job. A failure part-way keeps what was committed; the job is marked failed
             # and the athlete is told to rebuild from Preferences. As backend_java's job.
             with background_wait():
-                rebuild_ledgers(job.athlete, job.fields, job.from_date, progress)
-                ids = tss_candidate_ids_from(job.athlete, job.from_date)
+                fallback_before = rebuild_ledgers(job.athlete, job.fields, job.from_date, progress)
+                ids = tss_candidate_ids_from(job.athlete, job.from_date, fallback_before)
                 total = len(ids)
                 progress("tss", 0, total)
                 for offset in range(0, total, TSS_BATCH_SIZE):
                     batch = ids[offset : offset + TSS_BATCH_SIZE]
-                    rerate_tss_batch(job.athlete, job.from_date, batch)
+                    rerate_tss_batch(job.athlete, job.from_date, batch, fallback_before)
                     progress("tss", offset + len(batch), total)
             # The final progress too - the progress connection's last write may have been
             # throttled away.

@@ -107,16 +107,18 @@ def _rebuild_outcome(
 def _rebuild_activity_count(target: Activity, fields: list[str] | tuple[str, ...]) -> int | None:
     if not fields:
         return None
-    return count_tss_candidates_from(target.athlete, target.start_date.date())
+    return count_tss_candidates_from(target.athlete, target.start_date.date(), fields=fields)
 
 
-def _rebuild_activity_count_hiding_source(target: Activity, source: Activity, count: int | None) -> int | None:
-    """``count`` as it would be with the source hidden too: the same query with the source left
+def _rebuild_activity_count_hiding_source(
+    target: Activity, source: Activity, fields: list[str] | tuple[str, ...]
+) -> int | None:
+    """The count as it would be with the source hidden too: the same query with the source left
     out, so it can't drift from the count itself. Mirrors backend_java's
     ActivityMergeService.rebuildActivityCountHidingSource."""
-    if count is None or _hide_refusal(target, source):
+    if not fields or _hide_refusal(target, source):
         return None
-    return count_tss_candidates_from(target.athlete, target.start_date.date(), excluding_id=source.pk)
+    return count_tss_candidates_from(target.athlete, target.start_date.date(), excluding_id=source.pk, fields=fields)
 
 
 def _lock_before_writing_if_inline(
@@ -305,7 +307,9 @@ def _run_attach(
         count_if_hidden = (
             None
             if not fields_if_hidden or (not apply_hide and _hide_refusal(target, source))
-            else count_tss_candidates_from(target.athlete, target.start_date.date(), excluding_id=source.pk)
+            else count_tss_candidates_from(
+                target.athlete, target.start_date.date(), excluding_id=source.pk, fields=fields_if_hidden
+            )
         )
         rebuild_activity_count = count_if_hidden if hide_source else _rebuild_activity_count(target, swap_fields)
         rebuild_activity_count_hiding_source = count_if_hidden
@@ -424,7 +428,7 @@ def run_merge(
         rebuild_activity_count_hiding_source = (
             rebuild_activity_count
             if hide_source
-            else _rebuild_activity_count_hiding_source(target, source, rebuild_activity_count)
+            else _rebuild_activity_count_hiding_source(target, source, threshold_fields)
         )
         if preview:
             # A preview only needs the target's own re-derived stats for its before/after summary.

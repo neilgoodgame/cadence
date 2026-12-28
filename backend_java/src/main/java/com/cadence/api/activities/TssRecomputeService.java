@@ -60,21 +60,19 @@ public class TssRecomputeService {
 		return updated;
 	}
 
-	/** As {@link #recomputeForAthlete}, but only activities dated on/after {@code start} (issue
-	 * #545) - a duplicate-status change on an activity dated d can only alter the ledger from d
-	 * onward, so earlier activities' stored references (and thus ratings) are untouched. */
+	/** Re-rate activities dated on or after the specified instant. */
 	@Transactional
 	public int recomputeForAthleteFrom(User athlete, Instant start) {
-		return recomputeForAthleteFromWithProgress(athlete, start, (current, total) -> { });
+		return recomputeForAthleteFromWithProgress(athlete, start, null, (current, total) -> { });
 	}
 
 	/** As {@link #recomputeForAthleteFrom(User, Instant)}, reporting {@code (processed, total)}
 	 * after each activity - for {@code ThresholdRebuildJobService}'s progress bar. */
 	@Transactional
-	public int recomputeForAthleteFromWithProgress(User athlete, Instant start,
+	public int recomputeForAthleteFromWithProgress(User athlete, Instant start, Instant fallbackBefore,
 			java.util.function.BiConsumer<Integer, Integer> onProgress) {
 		rebuildLock.acquire(athlete.getId());
-		List<Activity> activities = activityRepository.findRecomputeCandidatesAfter(athlete.getId(), start);
+		List<Activity> activities = activityRepository.findRecomputeCandidatesAfter(athlete.getId(), start, fallbackBefore);
 		int updated = 0;
 		int processed = 0;
 		onProgress.accept(0, activities.size());
