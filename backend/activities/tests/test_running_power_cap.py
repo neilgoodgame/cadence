@@ -9,6 +9,7 @@ from activities.activity_post_processing import (
 )
 from activities.intensity_histogram import ensure_histogram
 from activities.models import Activity, BestEffort, DurationCurve, Record
+from athletes.models import ThresholdHistory
 from athletes.threshold_history import current_window_value
 from uploads.models import Upload
 from uploads.processing import _ingest_activity
@@ -46,6 +47,13 @@ class RunningPowerCapTests(TestCase):
     def test_historical_spikes_are_missing_across_calculations(self):
         # Same historical stream as Java's RunningPowerCapIntegrationTest (#628, #752).
         run = self._spiky_activity("run", 3600)
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="critical_run_power",
+            value_numeric=300,
+            effective_from=self.start.date(),
+            current_from=self.start.date(),
+        )
         # Read before recomputation populates the histogram from the derived stats path.
         self.assertEqual(max(ensure_histogram(run).power_30s), 300)
         recompute_duration_curve_and_best_efforts(run.id)

@@ -1,5 +1,6 @@
 package com.cadence.api.uploads;
 
+import com.cadence.api.athletes.ThresholdHistoryService;
 import com.cadence.api.athletes.OverlapHandling;
 import com.cadence.api.common.config.CadenceProperties;
 import com.cadence.api.common.error.NotFoundException;
@@ -33,6 +34,7 @@ public class UploadService {
 
 	private static final Set<String> ALLOWED_EXTENSIONS = Set.of("fit", "gpx", "tcx");
 
+	private final ThresholdHistoryService history;
 	private final UploadRepository uploadRepository;
 	private final UploadBatchRepository uploadBatchRepository;
 	private final ShoeRepository shoeRepository;
@@ -43,7 +45,8 @@ public class UploadService {
 
 	public UploadService(UploadRepository uploadRepository, UploadBatchRepository uploadBatchRepository,
 			ShoeRepository shoeRepository, UploadIngestService ingestService, UploadJobLauncher jobLauncher,
-			UploadBatchFinalizer batchFinalizer, CadenceProperties properties) {
+			UploadBatchFinalizer batchFinalizer, CadenceProperties properties, ThresholdHistoryService history) {
+		this.history = history;
 		this.uploadRepository = uploadRepository;
 		this.uploadBatchRepository = uploadBatchRepository;
 		this.shoeRepository = shoeRepository;
@@ -157,6 +160,8 @@ public class UploadService {
 	private UploadBatch createBatch(User athlete, String filename, OnDuplicate onDuplicate, OverlapHandling onOverlap) {
 		UploadBatch batch = new UploadBatch();
 		batch.setAthlete(athlete);
+		var before = history.firstMeasurements(athlete);
+		batch.setInitialPower(before.ftp(), before.runPower());
 		batch.setFilename(filename != null ? filename : "");
 		batch.setOnDuplicate(onDuplicate != null ? onDuplicate : OnDuplicate.SKIP);
 		// No per-request value (the controller's own param is optional; Garmin sync's scheduled

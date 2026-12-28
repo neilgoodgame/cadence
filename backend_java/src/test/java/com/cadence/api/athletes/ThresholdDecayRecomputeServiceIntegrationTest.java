@@ -226,7 +226,15 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 		pace.setEffectiveFrom(day);
 		pace.setCurrentFrom(day);
 		thresholdHistoryRepository.save(pace);
-		runWithLoad(athlete, day, 300);
+		ThresholdHistory power = new ThresholdHistory();
+		power.setAthlete(athlete);
+		power.setField(ThresholdField.CRITICAL_RUN_POWER);
+		power.setKind(ThresholdHistoryKind.MEASURED);
+		power.setSourceActivity(runWithLoad(athlete, day, 300));
+		power.setValueNumeric(250);
+		power.setCurrentFrom(day);
+		power.setEffectiveFrom(day);
+		thresholdHistoryRepository.save(power);
 		Activity run = runWithLoad(athlete, day.plusDays(9), 200);
 		// Exercise expired days both without and with a successor (#735 changes which uses load).
 		Activity successor = runWithLoad(athlete, day.plusDays(13), 0);
@@ -248,12 +256,12 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 		exclusions.include(athlete, ThresholdField.CRITICAL_RUN_POWER, run.getId(), false);
 		athlete = userRepository.findById(athlete.getId()).orElseThrow();
 		assertThat(athlete.getThresholdPace()).isEqualTo(original);
-		// A later manual power value also changes the fallback for earlier pace anchors.
+		// A later manual power value cannot change earlier pace anchors.
 		thresholdHistoryService.recordManualValue(athlete, ThresholdField.CRITICAL_RUN_POWER, 300, null);
 		athlete = userRepository.findById(athlete.getId()).orElseThrow();
-		assertThat(athlete.getThresholdPace()).isEqualTo(excluded);
+		assertThat(athlete.getThresholdPace()).isEqualTo(original);
 		decayRecomputeService.resimulateSuffix(athlete, ThresholdField.THRESHOLD_PACE, day, LocalDate.now(), null, null, false, false, false);
-		assertThat(athlete.getThresholdPace()).isEqualTo(excluded);
+		assertThat(athlete.getThresholdPace()).isEqualTo(original);
 	}
 
 	private User newDecayAthlete(String email) {

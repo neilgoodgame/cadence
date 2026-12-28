@@ -149,6 +149,49 @@ public class ThresholdHistoryService {
 		}
 	}
 
+	/** Snapshot values, not source IDs. A new upload can promote an older effort or a multisport leg. */
+	public record FirstMeasurements(Integer ftp, Integer runPower) { }
+
+	public FirstMeasurements firstMeasurements(User athlete) {
+		return new FirstMeasurements(firstPower(athlete, ThresholdField.FTP),
+				firstPower(athlete, ThresholdField.CRITICAL_RUN_POWER));
+	}
+
+	Integer firstPower(User athlete, ThresholdField field) {
+		return field == ThresholdField.THRESHOLD_PACE ? null
+				: thresholdHistoryRepository.firstMeasuredPower(athlete.getId(), field).orElse(null);
+	}
+
+	// Release the athlete lock before the finalizer queues a duplicate rebuild. Failure must
+	// roll back only the re-rate, leaving the batch claim committable.
+	@Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+	public void rerateBatch(User athlete, FirstMeasurements before) {
+		rerateFirstMeasurements(athlete, before);
+	}
+
+	@Transactional
+	public void rerateFirstMeasurements(User athlete, FirstMeasurements before) {
+		rebuildLock.acquire(athlete.getId());
+		rerateChangedPower(athlete, ThresholdField.FTP, before.ftp(), true);
+		rerateChangedPower(athlete, ThresholdField.CRITICAL_RUN_POWER, before.runPower(), true);
+	}
+
+	void rerateChangedPower(User athlete, ThresholdField field, Integer before, boolean refreshPace) {
+		if (Objects.equals(before, firstPower(athlete, field))) {
+			return;
+		}
+		if (refreshPace) {
+			refreshDependentPace(athlete, field);
+		}
+		Instant cutoff = thresholdHistoryRepository.firstCurrentFrom(athlete.getId(), field)
+				.map(day -> day.atStartOfDay(ZoneOffset.UTC).toInstant()).orElse(null);
+		for (Activity earlier : activityRepository.findBeforePowerHistory(athlete.getId(), sportFor(field), cutoff)) {
+			if (tssRecomputeService.rate(earlier, athlete)) {
+				activityRepository.save(earlier);
+			}
+		}
+	}
+
 	/** Called inside the transaction that changes the replay inputs, including each imported activity. */
 	public void invalidateActivityAnchors(Activity activity) {
 		for (ThresholdField field : ThresholdField.forSport(activity.getSport())) {
@@ -175,7 +218,7 @@ public class ThresholdHistoryService {
 	}
 
 	/** Exclusions affect pace load even when the power ledger stays identical. Earlier pace
-	 * anchors can use today's profile power, so start at the first pace anchor. Power already
+	 * anchors can use the first measured power, so start at the first pace anchor. Power already
 	 * handles the run TSS re-rate. */
 	public void refreshDependentPace(User athlete, ThresholdField field) {
 		if (field != ThresholdField.CRITICAL_RUN_POWER || !athlete.isThresholdDecayEnabled()) {
@@ -201,12 +244,22 @@ public class ThresholdHistoryService {
 	@Transactional
 	public boolean refreshField(User athlete, ThresholdField field) {
 		rebuildLock.acquire(athlete.getId());
-		if (athlete.isThresholdDecayEnabled()) {
-			boolean changed = decayRecomputeService.resimulateSuffix(athlete, field, LocalDate.now()).changed();
-			refreshDependentPace(athlete, field);
-			return changed;
-		}
-		return recomputeAndRecord(athlete, field, null);
+		return refreshField(athlete, field, firstPower(athlete, field));
+	}
+
+	Integer powerBeforeUndo(User athlete, ThresholdField field) {
+		rebuildLock.acquire(athlete.getId());
+		return firstPower(athlete, field);
+	}
+
+	// Undo already holds the rebuild lock and needs the measurement from before deletion.
+	boolean refreshField(User athlete, ThresholdField field, Integer before) {
+		boolean changed = athlete.isThresholdDecayEnabled()
+				? decayRecomputeService.resimulateSuffix(athlete, field, LocalDate.now()).changed()
+				: recomputeAndRecord(athlete, field, null);
+		refreshDependentPace(athlete, field);
+		rerateChangedPower(athlete, field, before, false);
+		return changed;
 	}
 
 	/** Self-edit shorthand (setBy = athlete), today, re-rating on - see the full overload for

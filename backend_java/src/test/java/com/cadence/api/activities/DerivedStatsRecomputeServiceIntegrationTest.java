@@ -2,6 +2,9 @@ package com.cadence.api.activities;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.cadence.api.athletes.ThresholdField;
+import com.cadence.api.athletes.ThresholdHistory;
+import com.cadence.api.athletes.ThresholdHistoryRepository;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.users.User;
@@ -20,6 +23,8 @@ class DerivedStatsRecomputeServiceIntegrationTest extends IntegrationTest {
 
 	@Autowired
 	private UserRepository userRepository;
+	@Autowired
+	private ThresholdHistoryRepository history;
 
 	@Autowired
 	private ActivityRepository activityRepository;
@@ -235,6 +240,13 @@ class DerivedStatsRecomputeServiceIntegrationTest extends IntegrationTest {
 		athlete = userRepository.save(athlete);
 		int movingTime = 11916; // 3.31 h
 		Activity activity = newActivity(athlete, movingTime);
+		ThresholdHistory ftp = new ThresholdHistory();
+		ftp.setAthlete(athlete);
+		ftp.setField(ThresholdField.FTP);
+		ftp.setValueNumeric(255);
+		ftp.setEffectiveFrom(activity.getStartDate().atZone(java.time.ZoneOffset.UTC).toLocalDate());
+		ftp.setCurrentFrom(ftp.getEffectiveFrom());
+		history.save(ftp);
 		for (int t = 0; t < movingTime; t++) {
 			Record record = new Record();
 			record.setId(new RecordId(activity.getId(), activity.getStartDate().plusSeconds(t)));

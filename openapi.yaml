@@ -1132,9 +1132,11 @@ paths:
       operationId: recomputeActivityTss
       description: >-
         Recomputes intensity (normalized power ÷ the FTP/critical-running-power ledger entry
-        effective on the activity's own date) and TSS together from the activity's stored
-        records, falling back to an HR-based TSS estimate when power data isn't usable. The
-        same helper recompute-stats and ingest use, so the three can't drift apart.
+        in effect on the activity date) and TSS together. Before the ledger begins, the
+        first measured threshold for that sport supplies the power reference. Later manual
+        edits do not apply retroactively. Without a usable power reference, intensity is
+        null and TSS uses heart rate, or zero without usable heart rate data. Ingest and
+        recompute-stats follow the same rule.
       responses:
         "200":
           description: The activity with its re-rated intensity and TSS.
@@ -7488,7 +7490,7 @@ components:
             later activity, leaving out duplicates, multisport children and the multisport or
             transition containers themselves. With decay enabled, a running power rebuild also
             includes earlier runs with power samples that predate the first recorded power
-            threshold and rely on profile power. The job reports this set as total_items.
+            threshold and rely on the first measurement. The job reports this set as total_items.
             Set on a preview too (an attach preview counts only
             if the attach would make the new stream primary), so a client can show it before the
             merge runs. Null when nothing merged can define a threshold.

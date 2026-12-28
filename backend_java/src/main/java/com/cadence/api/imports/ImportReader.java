@@ -282,6 +282,7 @@ public class ImportReader {
 		List<DeferredActivityLink> deferredLinks = new ArrayList<>();
 		// Ids of activities this run creates (not dedup-matched existing ones) - see
 		// addImportedBikeGearTotals after resolveDeferredLinks below.
+		var before = thresholdHistoryService.firstMeasurements(athlete);
 		List<String> newActivityIds = new ArrayList<>();
 		// Populated by the "counts" case below, which the writer always emits before any section -
 		// null only for a file exported before that field existed.
@@ -367,6 +368,9 @@ public class ImportReader {
 
 		resolveDeferredLinks(deferredLinks, activityIdMap);
 		addImportedBikeGearTotals(newActivityIds);
+		if (counts.thresholdHistory > 0) {
+			thresholdHistoryService.rerateFirstMeasurements(athlete, before);
+		}
 
 		return new ImportCounts(counts.activities, counts.courses, counts.races, counts.raceComments, counts.workouts,
 				counts.scheduledWorkouts, counts.thresholdHistory, counts.bestEfforts, counts.bikes, counts.shoes,

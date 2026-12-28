@@ -11,6 +11,18 @@ import org.springframework.data.repository.query.Param;
 
 public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHistory, Long> {
 
+	default Optional<Integer> firstMeasuredPower(String athleteId, ThresholdField field) {
+		return firstPowerMeasurement(athleteId, field).map(ThresholdHistory::getValueNumeric);
+	}
+
+	default Optional<ThresholdHistory> firstPowerMeasurement(String athleteId, ThresholdField field) {
+		return findFirstByAthleteIdAndFieldAndKindAndCorrectionOnlyFalseAndValueNumericGreaterThanOrderByCurrentFromAscIdAsc(
+				athleteId, field, ThresholdHistoryKind.MEASURED, 0);
+	}
+
+	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndKindAndCorrectionOnlyFalseAndValueNumericGreaterThanOrderByCurrentFromAscIdAsc(
+			String athleteId, ThresholdField field, ThresholdHistoryKind kind, int minimum);
+
 	// The ledger entry effective as of a specific historical date - what ZoneService.referenceFor
 	// and TssRecomputeService read for an activity-scoped reference. Tiebroken by id (insertion
 	// order) - effectiveFrom alone isn't unique (a same-day manual edit and activity-derived
@@ -179,11 +191,6 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	// compare against a fresh replayFrom's own entries from that same date.
 	List<ThresholdHistory> findByAthleteIdAndFieldAndKindAndCurrentFromGreaterThanEqualOrderByEffectiveFromAsc(
 			String athleteId, ThresholdField field, ThresholdHistoryKind kind, LocalDate currentFrom);
-
-	// DecayLoadService.heartrateFeedsLoad (issue #732 review): whether threshold_pace's load has
-	// any critical-run-power anchor to measure run power against.
-	boolean existsByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotAndValueNumericGreaterThan(
-			String athleteId, ThresholdField field, ThresholdHistoryKind kind, Integer value);
 
 	// isStale/upcomingDrop's "the current one, if non-decayed" lookup (issue #485).
 	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseAndKindNotOrderByEffectiveFromDescIdDesc(

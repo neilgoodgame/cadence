@@ -22,7 +22,7 @@ from athletes.threshold_history import (
     rebuild_history_stream_from,
     refresh_dependent_pace,
 )
-from athletes.zones import get_or_create_zone_set, reference_for
+from athletes.zones import first_measured_power, get_or_create_zone_set, reference_for
 from gear.mileage import apply_shoe_change
 from scheduling.models import ScheduledWorkout
 from scheduling.serializers import ScheduledWorkoutSerializer
@@ -817,38 +817,29 @@ def _hr_based_tss(athlete: User, heartrate_series: Sequence[float | None], movin
     return round(tss)
 
 
+def _rating_power(athlete: User, activity: Activity) -> int | None:
+    if activity.sport == "bike":
+        return reference_for(athlete, "bike_power", activity) or first_measured_power(athlete, "ftp")
+    if activity.sport == "run":
+        return reference_for(athlete, "run_power", activity) or first_measured_power(athlete, "critical_run_power")
+    return None
+
+
 def compute_tss(
     activity: Activity, athlete: User, norm_power: float | None, heartrate_series: Sequence[float | None]
 ) -> int:
-    # Reads the ThresholdHistory value effective as of this activity's own date (via
-    # reference_for), not the athlete's current profile - so this stays historically accurate
-    # whether called at ingest or from an explicit "Recompute TSS" action (both athlete-level and
-    # per-activity - see athletes/views.py and activities/views.py). `athlete` is still needed
-    # below for the HR-based fallback, which has no per-activity history equivalent (lthr isn't
-    # rolling-window derived - see the plan's Key decisions).
-    #
-    # If no ledger entry is effective yet (e.g. this athlete's very first activity, before any
-    # qualifying effort has established one), fall back to the athlete's live profile value -
-    # TSS should reflect the best available evidence, even if that's just a manually-entered
-    # FTP with no qualifying activity behind it yet. reference_for(athlete, zone_type) alone
-    # (no activity) is still strict/None-returning for the Zones tab display - this fallback is
-    # local to TSS, not a change to reference_for's own contract.
-    threshold_power = None
-    if activity.sport == "bike":
-        threshold_power = reference_for(athlete, "bike_power", activity)
-        if threshold_power is None:
-            threshold_power = reference_for(athlete, "bike_power")
-    elif activity.sport == "run":
-        if not activity.matches_running_power_preference(athlete):
-            # This run's power came from the source the athlete currently excludes (see
-            # Activity.matches_running_power_preference) - treat it as though there were no
-            # power data at all, same as any other run with no power meter, rather than
-            # scoring it against a threshold derived from a source it doesn't trust.
-            norm_power = None
-        threshold_power = reference_for(athlete, "run_power", activity)
-        if threshold_power is None:
-            threshold_power = reference_for(athlete, "run_power")
+    if activity.sport == "run" and not activity.matches_running_power_preference(athlete):
+        norm_power = None
+    return _score_tss(activity, athlete, norm_power, heartrate_series, _rating_power(athlete, activity))
 
+
+def _score_tss(
+    activity: Activity,
+    athlete: User,
+    norm_power: float | None,
+    heartrate_series: Sequence[float | None],
+    threshold_power: int | None,
+) -> int:
     power_tss = _power_based_tss(norm_power, threshold_power, activity.moving_time)
     if power_tss is not None:
         return power_tss
@@ -875,14 +866,9 @@ def rate_activity(
         power_series = sanitize_power(power_series, activity.sport, athlete.max_running_power_watts)
     norm_power = compute_normalized_power(power_series) if any(p is not None for p in power_series) else None
 
-    threshold = None
-    if activity.sport == "bike":
-        threshold = reference_for(athlete, "bike_power", activity) or reference_for(athlete, "bike_power")
-    elif activity.sport == "run":
-        threshold = reference_for(athlete, "run_power", activity) or reference_for(athlete, "run_power")
-
+    threshold = _rating_power(athlete, activity)
     new_intensity = round(norm_power / threshold, 3) if norm_power and threshold else None
-    new_tss = compute_tss(activity, athlete, norm_power, heartrate_series)
+    new_tss = _score_tss(activity, athlete, norm_power, heartrate_series, threshold)
 
     changed = False
     if new_intensity != activity.intensity:
@@ -892,6 +878,32 @@ def rate_activity(
         activity.tss = new_tss
         changed = True
     return changed
+
+
+@transaction.atomic
+def rerate_first_measurements(athlete: User, before: dict[str, int | None], *, refresh_pace: bool = True) -> None:
+    """Compare watts, not the source. An upload can promote an older effort or a multisport leg."""
+    from athletes import rebuild_lock
+    from athletes.threshold_history import refresh_dependent_pace
+
+    rebuild_lock.acquire(athlete.id)
+    for field, previous in before.items():
+        if first_measured_power(athlete, field) == previous:
+            continue
+        if refresh_pace:
+            refresh_dependent_pace(athlete, field, date.today())
+        cutoff = ThresholdHistory.objects.filter(athlete=athlete, field=field).order_by("current_from").first()
+        candidates = Activity.objects.filter(
+            Exists(Record.objects.filter(activity_id=OuterRef("pk"), power__isnull=False)),
+            athlete=athlete,
+            sport=FIELD_SPORT[field],
+            parent_activity__isnull=True,
+            primary_activity__isnull=True,
+        )
+        if cutoff:
+            candidates = candidates.filter(start_date__date__lt=cutoff.current_from)
+        for activity in candidates:
+            rerate_activity(activity, athlete)
 
 
 def rerate_activity(activity: Activity, athlete: User) -> bool:
@@ -934,7 +946,7 @@ def _tss_candidates_from(athlete: User, start: date, sport: str | None = None, f
     """The activities a from-date re-rate covers: no multisport legs or containers (a container's
     TSS is the sum of its legs'), and no duplicates (issue #648 - as backend_java's
     ActivityRepository.findRecomputeCandidatesAfter; a duplicate is out of the fitness trend
-    anyway). A changed profile can also affect earlier runs
+    anyway). A changed first measurement can also affect earlier runs
     without a power reference. The merge preview and job use the same criteria."""
     dates = Q(start_date__date__gte=start)
     if fallback_before is not None:
@@ -949,7 +961,7 @@ def _tss_candidates_from(athlete: User, start: date, sport: str | None = None, f
 
 
 def _power_fallback_before(athlete: User, fields: Iterable[str], start: date) -> date | None:
-    """Runs before the first power rating use the profile. Include them even on retry, when
+    """Runs before the first power rating use the first measurement. Include them even on retry, when
     the ledger may already have committed the new power but TSS batches are unfinished.
     """
     if not athlete.threshold_decay_enabled or "critical_run_power" not in fields:
@@ -966,7 +978,7 @@ def _power_fallback_before(athlete: User, fields: Iterable[str], start: date) ->
 def count_tss_candidates_from(
     athlete: User, start: date, excluding_id: str | None = None, *, fields: Iterable[str] = ()
 ) -> int:
-    """The merge preview counts the same dated and profile-dependent candidates as the job."""
+    """The merge preview counts the same dated and measurement-dependent candidates as the job."""
     candidates = _tss_candidates_from(athlete, start, fallback_before=_power_fallback_before(athlete, fields, start))
     if excluding_id is not None:
         candidates = candidates.exclude(pk=excluding_id)
@@ -981,7 +993,7 @@ def recompute_tss_for_athlete_from(
     on_progress: Callable[[int, int], None] | None = None,
     fallback_before: date | None = None,
 ) -> int:
-    """Re-rate the dated range and any earlier runs using a changed profile power (#759)."""
+    """Re-rate the dated range and any earlier runs using the first measured power (#759)."""
     from athletes import rebuild_lock
 
     rebuild_lock.acquire(athlete.id)
@@ -1017,7 +1029,7 @@ def recompute_after_duplicate_change(
     does nothing at all (no ledger row can have changed, so there is nothing to re-rate against).
 
     Dated rebuilds start at the changed activity, except that earlier pace anchors and run
-    ratings may depend on profile power before the first power entry (#759).
+    ratings may depend on measured power before the first power entry (#759).
     `from_date=None` (the default) keeps the historical
     full-history behaviour - use it only when no changed activity's date is known. A caller that
     changes several activities (a batch, a set_primary's re-pointed siblings) should pass the
@@ -1049,22 +1061,21 @@ def rebuild_ledgers(
     from_date: date | None = None,
     progress: Callable[[str, int, int], None] | None = None,
 ) -> date | None:
-    """Rebuild ledgers and return the exclusive cutoff for any extra profile-based run ratings.
+    """Rebuild ledgers and return the exclusive cutoff for any earlier run ratings.
     The caller re-rates TSS separately, in batches for background jobs (#648).
     """
     from athletes import rebuild_lock
 
     rebuild_lock.acquire(athlete.id)
     selected = set(fields)
-    original_power = athlete.critical_run_power
     dated_power = from_date is not None and athlete.threshold_decay_enabled and "critical_run_power" in selected
     for field in ("ftp", "critical_run_power", "threshold_pace"):
         if field not in selected:
             continue
-        # An earlier pace anchor can depend on today's profile power. Replay once from
+        # The first measurement can change even when the profile stays the same. Replay once from
         # the earlier of that anchor and the requested date, including newly eligible runs.
         start = from_date
-        if field == "threshold_pace" and dated_power and athlete.critical_run_power != original_power:
+        if field == "threshold_pace" and dated_power:
             first = first_pace_anchor(athlete)
             if first:
                 start = min(first, from_date)
@@ -1659,6 +1670,9 @@ def ingest_upload(upload: Upload) -> Activity:
     # the athlete's overlap_handling default when it didn't.
     overlap_mode = upload.batch.on_overlap if upload.batch_id else (upload.on_overlap or athlete.overlap_handling)
 
+    from athletes.zones import first_measurements
+
+    before = None if upload.batch_id else first_measurements(athlete)
     primary = _ingest_activity(
         upload, parsed_activities[0], athlete, parent=None, multisport=multisport, overlap_mode=overlap_mode
     )
@@ -1671,6 +1685,8 @@ def ingest_upload(upload: Upload) -> Activity:
         # mixed-sport stream directly would need a single threshold that doesn't exist.
         primary.tss = sum(child.tss or 0 for child in children)
         primary.save(update_fields=["tss"])
+    if before is not None:
+        rerate_first_measurements(athlete, before)
     return primary
 
 

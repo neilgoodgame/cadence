@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ThresholdHistory;
+import com.cadence.api.athletes.ThresholdHistoryKind;
 import com.cadence.api.athletes.ThresholdHistoryRepository;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.support.IntegrationTest;
@@ -15,6 +16,8 @@ import java.time.ZoneOffset;
 import jakarta.persistence.EntityManager;
 import org.hibernate.Session;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -27,6 +30,8 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 
 	@Autowired
 	private TssRecomputeService tssRecomputeService;
+	@Autowired
+	private com.cadence.api.athletes.ThresholdHistoryService historyService;
 	@Autowired
 	private UserRepository userRepository;
 	@Autowired
@@ -78,6 +83,64 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 			recordRepository.save(record);
 		}
 		return activity;
+	}
+
+	@ParameterizedTest
+	@CsvSource({"BIKE,false", "BIKE,true", "RUN,false", "RUN,true"})
+	void beforeHistoryOnlyMeasurementsCanSupplyPower(Sport sport, boolean decay) {
+		User athlete = newAthlete("history-765-" + sport + "-" + decay + "@example.cc", 300);
+		athlete.setThresholdDecayEnabled(decay);
+		athlete.setCriticalRunPower(300);
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.now().minusDays(5);
+		Activity early = new Activity();
+		early.setAthlete(athlete);
+		early.setSport(sport);
+		early.setStartDate(day.atStartOfDay(ZoneOffset.UTC).toInstant());
+		early.setMovingTime(3600);
+		early.setName("Early");
+		early = activityRepository.save(early);
+		for (int t = 0; t < 60; t++) {
+			Record sample = new Record();
+			sample.setActivity(early);
+			sample.setId(new RecordId(early.getId(), early.getStartDate().plusSeconds(t)));
+			sample.setT(t);
+			sample.setPower(200);
+			recordRepository.save(sample);
+		}
+		assertThat(tssRecomputeService.recomputeForActivity(early.getId())).isZero();
+		for (int watts : java.util.List.of(250, 300, 350)) {
+			day = day.plusDays(1);
+			ThresholdHistory entry = new ThresholdHistory();
+			entry.setAthlete(athlete);
+			entry.setField(sport == Sport.BIKE ? ThresholdField.FTP : ThresholdField.CRITICAL_RUN_POWER);
+			entry.setKind(watts == 250 ? ThresholdHistoryKind.MANUAL : ThresholdHistoryKind.MEASURED);
+			Activity source = new Activity();
+			source.setAthlete(athlete);
+			source.setName("Upload");
+			source.setSport(sport);
+			source.setStartDate(day.atStartOfDay(ZoneOffset.UTC).toInstant());
+			source = activityRepository.save(source);
+			if (watts != 250) {
+				entry.setSourceActivity(source);
+			}
+			entry.setValueNumeric(watts);
+			entry.setEffectiveFrom(day);
+			entry.setCurrentFrom(day);
+			thresholdHistoryRepository.save(entry);
+			athlete.setFtp(watts);
+			athlete.setCriticalRunPower(watts);
+			userRepository.save(athlete);
+			if (watts == 300) {
+				historyService.rerateFirstMeasurements(athlete, new com.cadence.api.athletes.ThresholdHistoryService.FirstMeasurements(null, null));
+			}
+			else {
+				tssRecomputeService.recomputeForAthlete(athlete);
+			}
+			Activity rated = activityRepository.findById(early.getId()).orElseThrow();
+			assertThat(rated.getTss()).isEqualTo(watts == 250 ? 0 : 44);
+			assertThat(rated.getIntensity()).isEqualTo(watts == 250 ? null : 0.667);
+		}
 	}
 
 	@Test

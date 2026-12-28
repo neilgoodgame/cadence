@@ -27,6 +27,8 @@ class UploadBatch(PrefixedIDModel):
     ]
 
     athlete = models.ForeignKey(User, on_delete=models.CASCADE, related_name="upload_batches")
+    initial_ftp = models.IntegerField(null=True)
+    initial_run_power = models.IntegerField(null=True)
     filename = models.CharField(max_length=255)
     on_duplicate = models.CharField(max_length=10, choices=ON_DUPLICATE_CHOICES, default="skip")
     # Resolved once at batch creation (the request's own on_overlap, else the athlete's

@@ -703,8 +703,41 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void uploadCanPromoteAnOlderEffortAfterManualExpiry() {
+		User athlete = newAthlete("older-effort-765@example.cc");
+		Activity early = newPowerActivity(athlete, Instant.now().minusSeconds(130 * 86400L), 200, 60);
+		newEntry(athlete, ThresholdField.FTP, 255, LocalDate.now().minusDays(120), ThresholdHistoryKind.MANUAL);
+		Activity winner = newPowerActivity(athlete, Instant.now().minusSeconds(10 * 86400L), 240, 1200);
+		Activity trigger = newPowerActivity(athlete, Instant.now(), 150, 60);
+		var before = thresholdHistoryService.firstMeasurements(athlete);
+		thresholdHistoryService.recomputeForActivity(trigger);
+		thresholdHistoryService.rerateFirstMeasurements(athlete, before);
+		assertThat(thresholdHistoryRepository.findBySourceActivityId(winner.getId())).isNotEmpty();
+		assertThat(activityRepository.findById(early.getId()).orElseThrow().getIntensity()).isEqualTo(0.877);
+	}
+
+	@Test
+	void batchMeasurementCanComeFromAMultisportLeg() {
+		User athlete = newAthlete("multi-leg-765@example.cc");
+		Activity early = newPowerActivity(athlete, Instant.now().minusSeconds(86400L), 200, 60);
+		var before = thresholdHistoryService.firstMeasurements(athlete);
+		Activity parent = newPowerActivity(athlete, Instant.now(), 0, 0);
+		parent.setSport(Sport.MULTISPORT);
+		activityRepository.save(parent);
+		Activity leg = newPowerActivity(athlete, Instant.now(), 240, 60);
+		leg.setParentActivity(parent);
+		activityRepository.save(leg);
+		ThresholdHistory row = newEntry(athlete, ThresholdField.FTP, 228, LocalDate.now(), ThresholdHistoryKind.MEASURED);
+		row.setSourceActivity(leg);
+		thresholdHistoryRepository.save(row);
+		thresholdHistoryService.rerateBatch(athlete, before);
+		assertThat(activityRepository.findById(early.getId()).orElseThrow().getIntensity()).isEqualTo(0.877);
+	}
+
+	@Test
 	void refreshStillReplacesAManualValueWithALaterBetterActivity() {
 		User athlete = newAthlete("refresh-manual-replaced@example.cc");
+		Activity early = newPowerActivity(athlete, Instant.now().minusSeconds(30 * 86400L), 200, 60);
 		newEntry(athlete, ThresholdField.FTP, 255, LocalDate.now().minusDays(20), ThresholdHistoryKind.MANUAL);
 		Activity later = newPowerActivity(athlete, Instant.now().minus(10, java.time.temporal.ChronoUnit.DAYS), 300, 1200);
 
@@ -715,6 +748,7 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 				.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(athlete.getId(), ThresholdField.FTP);
 		assertThat(entries).hasSize(2);
 		assertThat(entries.get(0).getSourceActivity().getId()).isEqualTo(later.getId());
+		assertThat(activityRepository.findById(early.getId()).orElseThrow().getIntensity()).isEqualTo(0.702);
 		assertThat(entries.get(0).getKind()).isEqualTo(ThresholdHistoryKind.MEASURED);
 		assertThat(entries.get(0).getValueNumeric()).isEqualTo(Math.round(0.95 * 300));
 	}

@@ -39,8 +39,9 @@ class UploadBatchFinalizerTest {
 	private final ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
 	private final ThresholdRebuildJobService rebuildJobService = mock(ThresholdRebuildJobService.class);
 	private final ActivityRepository activityRepository = mock(ActivityRepository.class);
+	private final com.cadence.api.athletes.ThresholdHistoryService history = mock(com.cadence.api.athletes.ThresholdHistoryService.class);
 	private final UploadBatchFinalizer finalizer = new UploadBatchFinalizer(uploadRepository, uploadBatchRepository,
-			eventPublisher, rebuildJobService, activityRepository);
+			eventPublisher, rebuildJobService, activityRepository, history);
 
 	private final User athlete = mock(User.class);
 	private final UploadBatch batch = mock(UploadBatch.class);
@@ -68,6 +69,18 @@ class UploadBatchFinalizerTest {
 		Activity activity = new Activity();
 		activity.setStartDate(Instant.parse(isoInstant));
 		return activity;
+	}
+
+	@Test
+	void ratingFailureDoesNotPreventRebuildOrCompletion() {
+		org.mockito.Mockito.doThrow(new IllegalStateException("rating failed")).when(history).rerateBatch(eq(athlete), any());
+		Activity source = activityOn("2026-03-10T08:00:00Z");
+		when(uploadRepository.findByBatchIdWithActivity("bat_1")).thenReturn(List.of(marked(source)));
+		finalizer.maybeFinalize("bat_1");
+		var order = org.mockito.Mockito.inOrder(history, rebuildJobService, eventPublisher);
+		order.verify(history).rerateBatch(eq(athlete), any());
+		order.verify(rebuildJobService).queueInOwnTransaction(eq(athlete), eq(source), any(), any());
+		order.verify(eventPublisher).publishEvent(any(UploadBatchCompletedEvent.class));
 	}
 
 	@Test

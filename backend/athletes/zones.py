@@ -63,6 +63,21 @@ def _mmss_to_seconds(value: str | None) -> int | None:
     return minutes * 60 + seconds
 
 
+def first_measured_power(athlete: User, field: str) -> int | None:
+    return (
+        ThresholdHistory.objects.filter(
+            athlete=athlete, field=field, kind="measured", is_correction_only=False, value_numeric__gt=0
+        )
+        .order_by("current_from", "id")
+        .values_list("value_numeric", flat=True)
+        .first()
+    )
+
+
+def first_measurements(athlete: User) -> dict[str, int | None]:
+    return {field: first_measured_power(athlete, field) for field in ("ftp", "critical_run_power")}
+
+
 def reference_for(athlete: User, zone_type: str, activity: "Activity | None" = None) -> int | None:
     """The threshold value a zone type's percentages are relative to.
 

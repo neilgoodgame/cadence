@@ -30,7 +30,6 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.stream.Stream;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -556,7 +555,7 @@ public class ActivityService {
 	}
 
 	/** Rebuild from the changed activity. Earlier pace and run ratings can depend on the
-	 * profile power before the first recorded threshold (#759). {@code fromDate == null} keeps the historical full-history
+	 * the first measured power before the ledger begins (#759). {@code fromDate == null} keeps the historical full-history
 	 * behaviour - use it only when no changed activity's date is known. Callers that change
 	 * several activities (a batch, a setPrimary's re-pointed siblings) pass the MINIMUM of
 	 * their dates and rebuild once. */
@@ -598,11 +597,10 @@ public class ActivityService {
 	 * RebuildProgress)} on its own: rebuilds each of {@code fields}' ledgers (from {@code fromDate},
 	 * or all of it when null), without the TSS re-rate. ThresholdRebuildJobService commits this,
 	 * then re-rates TSS in short batches of its own (issue #648).
-	 * Returns the exclusive cutoff for extra profile-based run ratings, or null. */
+	 * Returns the exclusive cutoff for earlier run ratings, or null. */
 	@Transactional
 	public Instant rebuildLedgers(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate,
 			RebuildProgress progress) {
-		Integer originalPower = athlete.getCriticalRunPower();
 		boolean datedPower = fromDate != null && athlete.isThresholdDecayEnabled()
 				&& fields.contains(ThresholdField.CRITICAL_RUN_POWER);
 		for (ThresholdField field : ThresholdField.values()) {
@@ -613,9 +611,8 @@ public class ActivityService {
 							(current, total) -> progress.report(phase, current, total));
 				}
 				else {
-					// Include earlier pace anchors using profile power, without skipping any newly eligible runs.
+					// The first measurement can change even when the profile stays the same.
 					LocalDate start = datedPower && field == ThresholdField.THRESHOLD_PACE
-							&& !Objects.equals(originalPower, athlete.getCriticalRunPower())
 							? thresholdHistoryService.firstPaceAnchor(athlete).filter(fromDate::isAfter).orElse(fromDate)
 							: fromDate;
 					thresholdHistoryService.rebuildHistoryFrom(athlete, field, start,

@@ -137,6 +137,17 @@ def _queue_batch_rebuild(batch: UploadBatch) -> None:
     queue_threshold_rebuild(batch.athlete, activity, THRESHOLD_FIELDS, from_date, dispatch_after_commit=True)
 
 
+def _rerate_batch(batch: UploadBatch) -> None:
+    from uploads.processing import rerate_first_measurements
+
+    try:
+        rerate_first_measurements(
+            batch.athlete, {"ftp": batch.initial_ftp, "critical_run_power": batch.initial_run_power}
+        )
+    except Exception:
+        logger.exception("Post-batch rating failed for batch %s", batch.pk)
+
+
 def _maybe_finalize_batch(batch_id: str) -> None:
     if Upload.objects.filter(batch_id=batch_id, status__in=["queued", "processing"]).exists():
         return
@@ -157,6 +168,9 @@ def _maybe_finalize_batch(batch_id: str) -> None:
         if not claimed:
             return  # no such batch, already completed, or a concurrent call won the claim
         batch = UploadBatch.objects.select_related("athlete").get(pk=batch_id)
+        # Register before the duplicate rebuild dispatch. The claim must commit first,
+        # and the re-rate must release its own lock before the worker starts.
+        transaction.on_commit(lambda: _rerate_batch(batch))
         # Issue #498: runs once for the whole batch, rather than once per marked file (see
         # processing.ingest_upload's own call site, skipped for a batch child precisely so this
         # is the one place it happens).

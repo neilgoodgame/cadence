@@ -274,7 +274,7 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
-	void paceLoadFallsBackToTheProfileAndThenToHeartRate() {
+	void paceLoadUsesFirstMeasurementOrHeartRateBeforePowerHistory() {
 		User athlete = newAthlete("pace-load-fallback@example.cc");
 		activityWithRecords(athlete, Sport.RUN, 200, 150, 120);
 		double heartRateOnly = heartRateOnlyLoad(athlete);
@@ -283,6 +283,9 @@ class ActivityIntensityHistogramServiceIntegrationTest extends IntegrationTest {
 
 		athlete.setCriticalRunPower(250);
 		userRepository.save(athlete);
+		assertThat(load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 5))).isEqualTo(heartRateOnly);
+		saveAnchor(athlete, ThresholdField.CRITICAL_RUN_POWER, 250, LocalDate.of(2026, 1, 7));
+		saveAnchor(athlete, ThresholdField.CRITICAL_RUN_POWER, 300, LocalDate.of(2026, 1, 8));
 		assertThat(load(athlete, ThresholdField.THRESHOLD_PACE, 300.0, LocalDate.of(2026, 1, 5)))
 				.isEqualTo(load(athlete, ThresholdField.CRITICAL_RUN_POWER, 250.0, LocalDate.of(2026, 1, 5)));
 	}

@@ -22,7 +22,7 @@ from activities.models import Activity, ActivityIntensityHistogram
 
 from .models import ThresholdHistory
 from .threshold_history import FIELD_SPORT, _excluded_activity_ids
-from .zones import reference_for
+from .zones import first_measured_power, reference_for
 
 # field -> the zone_type whose percentages are relative to that field - the inverse of
 # athletes.zones.THRESHOLD_FIELD_BY_ZONE_TYPE, restricted to the three fields FIELD_SPORT covers
@@ -84,7 +84,7 @@ def load_power_reference(athlete: User, field: str, anchor_value: float, anchor_
     """The watts `field`'s decay load is measured against for an anchor of `anchor_value` set on
     `anchor_date`. For the power fields that's the anchor itself. For threshold_pace it's the
     critical-run-power anchor in effect on that date (the latest measured or manual row on or
-    before it), else the profile's critical_run_power, else None - in which case activity_load
+    before it), else the first measured running power, else None - in which case activity_load
     takes the HR fallback for every run. Issue #732 review: the pace anchor (seconds per km) used
     to be passed in as if it were watts."""
     if field != "threshold_pace":
@@ -101,20 +101,19 @@ def load_power_reference(athlete: User, field: str, anchor_value: float, anchor_
         .first()
     )
     value = row.value_numeric if row is not None else None
-    return value or athlete.critical_run_power or None
+    return value or first_measured_power(athlete, "critical_run_power")
 
 
 def _has_any_power_reference(athlete: User, field: str) -> bool:
     if field != "threshold_pace":
         return True
-    has_row = (
-        ThresholdHistory.objects.filter(athlete=athlete, field="critical_run_power", is_correction_only=False)
-        .exclude(kind="decayed")
-        .exclude(value_numeric__isnull=True)
-        .exclude(value_numeric=0)
-        .exists()
-    )
-    return has_row or bool(athlete.critical_run_power)
+    # A later manual entry cannot supply power for earlier pace anchors.
+    from .threshold_history import first_pace_anchor
+
+    first = first_pace_anchor(athlete)
+    if first is not None:
+        return load_power_reference(athlete, field, 0, first) is not None
+    return first_measured_power(athlete, "critical_run_power") is not None
 
 
 def heartrate_feeds_load(athlete: User, activity: Activity, field: str) -> bool:

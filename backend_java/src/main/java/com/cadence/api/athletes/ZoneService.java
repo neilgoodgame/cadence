@@ -76,6 +76,17 @@ public class ZoneService {
 		return zoneSetRepository.save(zoneSet);
 	}
 
+	/** TSS and intensity may use a measurement before the ledger begins. A later manual
+	 * edit must never reach back through the live profile. Zone displays remain date-only. */
+	public Double ratingPower(User athlete, ZoneType type, Activity activity) {
+		Double current = referenceFor(athlete, type, activity);
+		if (current != null && current > 0) {
+			return current;
+		}
+		ThresholdField field = type == ZoneType.BIKE_POWER ? ThresholdField.FTP : ThresholdField.CRITICAL_RUN_POWER;
+		return thresholdHistoryRepository.firstMeasuredPower(athlete.getId(), field).map(Integer::doubleValue).orElse(null);
+	}
+
 	/** The threshold value a zone type's percentages are relative to, computed live from the athlete's profile. */
 	public Double referenceFor(User athlete, ZoneType type) {
 		return switch (type) {

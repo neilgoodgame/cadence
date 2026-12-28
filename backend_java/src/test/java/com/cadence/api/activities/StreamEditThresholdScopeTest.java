@@ -29,6 +29,7 @@ import org.mockito.ArgumentCaptor;
  * Django's activities/tests/test_stream_edit_threshold_scope.py. */
 class StreamEditThresholdScopeTest {
 
+	private final ThresholdHistoryRepository history = mock(ThresholdHistoryRepository.class);
 	private final ActivityRepository activityRepository = mock(ActivityRepository.class);
 	private final ActivityService activityService = mock(ActivityService.class);
 	private final ActivityIntensityHistogramService histogramService = mock(ActivityIntensityHistogramService.class);
@@ -38,7 +39,7 @@ class StreamEditThresholdScopeTest {
 			mock(BestEffortRecomputeService.class), mock(WorkoutAutoMatchService.class), mock(ThresholdHistoryService.class),
 			mock(ThresholdSuggestionService.class), mock(DeferredThresholdRebuild.class),
 			new DecayLoadService(activityRepository, histogramService, mock(ZoneService.class), exclusions,
-					mock(ThresholdHistoryRepository.class)));
+					history));
 
 	@SuppressWarnings("unchecked")
 	private Set<ThresholdField> rebuilt(Sport sport, boolean power, boolean decay, Integer lthr, String stream) {
@@ -51,6 +52,8 @@ class StreamEditThresholdScopeTest {
 		athlete.setThresholdDecayEnabled(decay);
 		athlete.setLthr(lthr);
 		athlete.setCriticalRunPower(criticalRunPower);
+		when(history.firstMeasuredPower(any(), eq(ThresholdField.CRITICAL_RUN_POWER)))
+				.thenReturn(Optional.ofNullable(criticalRunPower));
 		Activity activity = new Activity();
 		activity.setAthlete(athlete);
 		activity.setSport(sport);

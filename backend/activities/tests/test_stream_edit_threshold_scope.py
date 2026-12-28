@@ -6,7 +6,7 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from accounts.models import User
-from athletes.models import ExcludedThresholdCandidate
+from athletes.models import ExcludedThresholdCandidate, ThresholdHistory
 
 from ..activity_post_processing import recompute_after_stream_edit
 from ..models import Activity, Record
@@ -47,7 +47,15 @@ class StreamEditThresholdScopeTests(TestCase):
         )
 
     def test_a_heart_rate_edit_on_a_run_with_power_rebuilds_nothing_when_there_is_critical_run_power(self):
-        self.assertEqual(self._rebuilt(self._activity(), "heartrate"), set())
+        activity = self._activity()
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="critical_run_power",
+            value_numeric=250,
+            effective_from=START.date(),
+            current_from=START.date(),
+        )
+        self.assertEqual(self._rebuilt(activity, "heartrate"), set())
 
     def test_a_heart_rate_edit_on_a_run_with_power_rebuilds_pace_when_there_is_no_critical_run_power(self):
         # Pace load is run power against critical run power: with none, it counts heart rate.
