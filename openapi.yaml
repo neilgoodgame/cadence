@@ -915,7 +915,8 @@ paths:
       description: |
         Permanently deletes the activity and its streams. If the activity or its legs
         supplied threshold entries, a background job rebuilds the affected thresholds
-        and recalculates ratings from the activity date. Later ratings may remain
+        and recalculates ratings from the activity date. Removing a running threshold
+        rebuilds both running power and pace. Later ratings may remain
         unchanged until the job completes.
       responses:
         "204":

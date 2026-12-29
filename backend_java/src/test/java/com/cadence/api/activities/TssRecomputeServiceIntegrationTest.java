@@ -6,6 +6,7 @@ import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ThresholdHistory;
 import com.cadence.api.athletes.ThresholdHistoryKind;
 import com.cadence.api.athletes.ThresholdHistoryRepository;
+import com.cadence.api.athletes.ThresholdRebuildJobRepository;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.users.User;
@@ -107,6 +108,53 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		return early;
 	}
 
+	@Autowired
+	private ThresholdRebuildJobRepository jobs;
+
+	@Test
+	void deletingOnlyMeasurementRestoresManualProfileWithDecay() {
+		User athlete = newAthlete("profile-769@example.cc", 285);
+		athlete.setThresholdDecayEnabled(true);
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.now().minusDays(1);
+		ThresholdHistory manual = new ThresholdHistory();
+		manual.setAthlete(athlete);
+		manual.setField(ThresholdField.FTP);
+		manual.setKind(ThresholdHistoryKind.MANUAL);
+		manual.setValueNumeric(230);
+		manual.setEffectiveFrom(day.minusDays(1));
+		manual.setCurrentFrom(day.minusDays(1));
+		thresholdHistoryRepository.save(manual);
+		Activity source = newRideWithConstantPower(athlete, day.atStartOfDay(ZoneOffset.UTC).toInstant(), 285, 300, 60);
+		activityService.deleteActivity(source.getId());
+		assertThat(thresholdHistoryRepository.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(
+				athlete.getId(), ThresholdField.FTP)).extracting(ThresholdHistory::getValueNumeric).containsExactly(230);
+		assertThat(userRepository.findById(athlete.getId()).orElseThrow().getFtp()).isEqualTo(230);
+	}
+
+	@Test
+	void deletingPaceSourceAlsoRebuildsRunningPower() {
+		User athlete = newAthlete("pace-769@example.cc", 250);
+		LocalDate day = LocalDate.now().minusDays(1);
+		Activity source = earlyActivity(athlete, Sport.RUN, day);
+		ThresholdHistory pace = new ThresholdHistory();
+		pace.setAthlete(athlete);
+		pace.setField(ThresholdField.THRESHOLD_PACE);
+		pace.setKind(ThresholdHistoryKind.MEASURED);
+		pace.setValuePace("4:30");
+		pace.setSourceActivity(source);
+		pace.setEffectiveFrom(day);
+		pace.setCurrentFrom(day);
+		thresholdHistoryRepository.save(pace);
+		activityService.deleteActivity(source.getId());
+		assertRunningRebuild(athlete);
+	}
+
+	private void assertRunningRebuild(User athlete) {
+		assertThat(jobs.findAll()).filteredOn(job -> job.getAthlete().getId().equals(athlete.getId()))
+				.singleElement().satisfies(job -> assertThat(job.getFields()).containsExactly("critical_run_power", "threshold_pace"));
+	}
+
 	@Test
 	void deletingLaterMeasurementRestoresPreviousPower() {
 		User athlete = newAthlete("later-769@example.cc", 285);
@@ -173,6 +221,9 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		tssRecomputeService.recomputeForAthlete(athlete);
 		assertRating(early, 44, 0.667);
 		activityService.deleteActivity(parent.getId());
+		if (sport == Sport.RUN) {
+			assertRunningRebuild(athlete);
+		}
 		assertRating(early, 64, 0.8);
 		assertRating(later, 64, 0.8);
 		activityService.deleteActivity(source.getId());

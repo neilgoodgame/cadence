@@ -410,13 +410,17 @@ public class ActivityService {
 			activityRepository.deleteById(id);
 			return;
 		}
+		var affected = java.util.EnumSet.copyOf(fields);
+		if (fields.contains(ThresholdField.CRITICAL_RUN_POWER) || fields.contains(ThresholdField.THRESHOLD_PACE)) {
+			affected.addAll(ThresholdField.forSport(Sport.RUN));
+		}
 		LocalDate start = activity.getStartDate().atZone(ZoneOffset.UTC).toLocalDate();
 		var before = thresholdHistoryService.firstMeasurements(athlete);
 		activityRepository.deleteById(id);
 		// Flush cascades, including multisport legs, before querying threshold history.
 		activityRepository.flush();
 		thresholdHistoryService.rerateBeforeDeletion(athlete, before, start);
-		rebuildJobs.queue(athlete, null, fields, start);
+		rebuildJobs.queue(athlete, null, affected, start);
 	}
 
 	@Transactional

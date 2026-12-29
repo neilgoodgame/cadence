@@ -570,6 +570,55 @@ class ActivityThresholdHistoryFieldTests(TestCase):
 
 
 class DeletePowerSourceTests(TestCase):
+    def test_deleting_only_measurement_restores_manual_profile_with_decay(self):
+        from athletes.models import ThresholdRebuildJob
+        from athletes.threshold_rebuild import run_job
+
+        athlete = User.objects.create_user(
+            email="profile-769@example.cc", name="Athlete", password="x", threshold_decay_enabled=True, ftp=285
+        )
+        start = datetime.now(UTC) - timedelta(days=1)
+        source = _make_activity(athlete, sport="bike", start_date=start)
+        for days, watts in [(1, 230), (0, 285)]:
+            day = start.date() - timedelta(days=days)
+            ThresholdHistory.objects.create(
+                athlete=athlete,
+                field="ftp",
+                kind="manual" if days else "measured",
+                value_numeric=watts,
+                effective_from=day,
+                current_from=day,
+                source_activity=None if days else source,
+            )
+        source.delete()
+        job = ThresholdRebuildJob.objects.get(athlete=athlete)
+        run_job(job.id)
+        job.refresh_from_db()
+        self.assertEqual(job.status, "ready")
+        self.assertEqual(ThresholdHistory.objects.get(athlete=athlete, field="ftp").value_numeric, 230)
+        athlete.refresh_from_db()
+        self.assertEqual(athlete.ftp, 230)
+
+    def test_pace_source_deletion_also_rebuilds_running_power(self):
+        from athletes.models import ThresholdRebuildJob
+
+        athlete = User.objects.create_user(email="pace-769@example.cc", name="Athlete", password="x")
+        source = _make_activity(athlete, sport="run")
+        day = source.start_date.date()
+        ThresholdHistory.objects.create(
+            athlete=athlete,
+            field="threshold_pace",
+            kind="measured",
+            value_pace="4:30",
+            effective_from=day,
+            current_from=day,
+            source_activity=source,
+        )
+        source.delete()
+        self.assertEqual(
+            ThresholdRebuildJob.objects.get(athlete=athlete).fields, ["critical_run_power", "threshold_pace"]
+        )
+
     def test_delete_rebuilds_later_ratings_even_when_first_measurement_is_unchanged(self):
         from athletes.models import ThresholdRebuildJob
         from athletes.threshold_rebuild import run_job
@@ -672,7 +721,7 @@ class DeletePowerSourceTests(TestCase):
         self.assertEqual((early.tss, early.intensity), (64, 0.8))
         jobs = ThresholdRebuildJob.objects.filter(athlete=athlete)
         job = jobs.get()
-        self.assertEqual(job.fields, [field])
+        self.assertEqual(job.fields, [field] if sport == "bike" else ["critical_run_power", "threshold_pace"])
         run_job(job.id)
         later.refresh_from_db()
         self.assertEqual((later.tss, later.intensity), (64, 0.8))
