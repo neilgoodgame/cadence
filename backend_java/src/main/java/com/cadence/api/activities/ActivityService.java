@@ -8,6 +8,7 @@ import com.cadence.api.athletes.ThresholdHistory;
 import com.cadence.api.athletes.ThresholdHistoryKind;
 import com.cadence.api.athletes.ThresholdHistoryRepository;
 import com.cadence.api.athletes.ThresholdHistoryService;
+import com.cadence.api.athletes.ThresholdSuggestionService;
 import com.cadence.api.athletes.ThresholdRebuildJobService;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.NotFoundException;
@@ -36,6 +37,8 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class ActivityService {
@@ -52,6 +55,7 @@ public class ActivityService {
 	private final ShoeRepository shoeRepository;
 	private final GearMileageService gearMileageService;
 	private final ThresholdHistoryService thresholdHistoryService;
+	private final ThresholdSuggestionService suggestions;
 	private final TssRecomputeService tssRecomputeService;
 	private final ThresholdRebuildJobService rebuildJobs;
 	private final ActivityFieldMap fieldMap = new ActivityFieldMap();
@@ -61,9 +65,10 @@ public class ActivityService {
 			ThresholdHistoryRepository thresholdHistoryRepository, WorkoutMatchPreferenceService matchPreferenceService,
 			ActivityDurabilityRepository durabilityRepository, BikeRepository bikeRepository, ShoeRepository shoeRepository,
 			GearMileageService gearMileageService, ThresholdHistoryService thresholdHistoryService,
-			TssRecomputeService tssRecomputeService,
+			TssRecomputeService tssRecomputeService, ThresholdSuggestionService suggestions,
 			@org.springframework.context.annotation.Lazy ThresholdRebuildJobService rebuildJobs) {
 		this.rebuildJobs = rebuildJobs;
+		this.suggestions = suggestions;
 		this.activityRepository = activityRepository;
 		this.activityTagRepository = activityTagRepository;
 		this.recordRepository = recordRepository;
@@ -648,6 +653,16 @@ public class ActivityService {
 		}
 		if (datedPower && !fields.contains(ThresholdField.THRESHOLD_PACE)) {
 			thresholdHistoryService.refreshDependentPace(athlete, ThresholdField.CRITICAL_RUN_POWER);
+		}
+		if (!fields.isEmpty()) {
+			// A reader could repopulate the cache from the old ledger until commit.
+			String athleteId = athlete.getId();
+			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+				@Override
+				public void afterCommit() {
+					suggestions.invalidate(athleteId);
+				}
+			});
 		}
 		return fromDate == null ? PowerFallback.NONE : powerFallbackBefore(athlete, fields, fromDate);
 	}
