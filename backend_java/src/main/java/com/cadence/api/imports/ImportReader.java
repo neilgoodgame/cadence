@@ -939,6 +939,7 @@ public class ImportReader {
 					row.setValuePace(entry.valuePace() != null ? entry.valuePace() : "");
 					row.setSourceActivity(newActivityId != null ? activityRepository.getReferenceById(newActivityId) : null);
 					row.setEffectiveFrom(entry.effectiveFrom());
+					row.setCorrectionOnly(Boolean.TRUE.equals(entry.isCorrectionOnly()));
 					// A file exported before currentFrom existed has no such key - effectiveFrom
 					// is the same non-regressing fallback the migration backfilled existing rows
 					// with.

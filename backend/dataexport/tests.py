@@ -407,6 +407,50 @@ class ImportThresholdHistoryTests(TestCase):
 
         default_storage.delete(relative_path)
 
+    def test_same_day_order_and_corrections_survive_import(self):
+        from django.core.files.storage import default_storage
+
+        from athletes.threshold_history import _latest_entry
+
+        source = _verified_user(email="history755-source@example.cc", password="x", name="Source")
+        target = _verified_user(email="history755-target@example.cc", password="x", name="Target")
+        day = date(2026, 1, 2)
+        for watts in (280, 290, 310):
+            ThresholdHistory.objects.create(
+                athlete=source,
+                field="ftp",
+                kind="manual",
+                effective_from=day,
+                current_from=day,
+                value_numeric=watts,
+                is_correction_only=watts == 310,
+            )
+        older = ThresholdHistory.objects.filter(athlete=source, value_numeric=280)
+        older.update(effective_from=date(2026, 1, 1))
+        older.update(effective_from=day)
+        self.assertEqual(_latest_entry(source, "ftp").value_numeric, 290)
+        path = "exports/test/history755.json.gz"
+        self.addCleanup(default_storage.delete, path)
+        write_export(source.id, None, path)
+        read_import(target.id, path)
+        self.assertEqual(_latest_entry(target, "ftp").value_numeric, 290)
+        rows = ThresholdHistory.objects.filter(athlete=target).order_by("id")
+        self.assertEqual(
+            list(rows.values_list("value_numeric", "is_correction_only")), [(280, False), (290, False), (310, True)]
+        )
+
+    def test_legacy_history_without_correction_flag_is_current(self):
+        from django.core.files.storage import default_storage
+
+        target = _verified_user(email="legacy755@example.cc", password="x", name="Target")
+        path = "legacy755.json.gz"
+        self.addCleanup(default_storage.delete, path)
+        row = {"field": "ftp", "value_numeric": 260, "effective_from": "2026-01-01", "kind": "manual"}
+        with default_storage.open(path, "wb") as file:
+            file.write(gzip.compress(json.dumps({"threshold_history": [row]}).encode()))
+        read_import(target.id, path)
+        self.assertFalse(ThresholdHistory.objects.get(athlete=target).is_correction_only)
+
     def test_a_manually_entered_value_round_trips_with_no_source_activity(self):
         # source_activity=None (see threshold_history.py::record_manual_value) - not a malformed
         # or unmapped reference, so this must NOT be treated as a dangling link and skipped.

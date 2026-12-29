@@ -621,6 +621,49 @@ class ImportReaderIntegrationTest extends IntegrationTest {
 	}
 
 	@Test
+	void sameDayOrderAndCorrectionsSurviveImport() throws IOException {
+		User source = newUser("history755-source@example.cc");
+		User target = newUser("history755-target@example.cc");
+		LocalDate day = LocalDate.of(2026, 1, 2);
+		for (int watts : List.of(280, 290, 310)) {
+			ThresholdHistory row = new ThresholdHistory();
+			row.setAthlete(source);
+			row.setField(ThresholdField.FTP);
+			row.setKind(ThresholdHistoryKind.MANUAL);
+			row.setEffectiveFrom(day);
+			row.setCurrentFrom(day);
+			row.setValueNumeric(watts);
+			row.setCorrectionOnly(watts == 310);
+			thresholdHistoryRepository.save(row);
+		}
+		ThresholdHistory older = thresholdHistoryRepository.findByAthleteIdOrderByEffectiveFromAscIdAsc(source.getId()).get(0);
+		older.setEffectiveFrom(day.minusDays(1));
+		older = thresholdHistoryRepository.saveAndFlush(older);
+		older.setEffectiveFrom(day);
+		thresholdHistoryRepository.saveAndFlush(older);
+		Path file = Files.createTempFile("history755", ".json.gz");
+		try {
+			try (JsonGenerator generator = jsonMapper.createGenerator(
+					new GZIPOutputStream(Files.newOutputStream(file)), JsonEncoding.UTF8)) {
+				exportWriter.write(source.getId(), null, generator);
+			}
+			try (var in = new java.util.zip.GZIPInputStream(Files.newInputStream(file))) {
+				assertThat(jsonMapper.readTree(in).get("threshold_history").get(2).get("is_correction_only").asBoolean()).isTrue();
+			}
+			importReader.read(target.getId(), file);
+			var rows = thresholdHistoryRepository.findByAthleteIdOrderByEffectiveFromAscIdAsc(target.getId());
+			assertThat(rows).extracting(ThresholdHistory::getValueNumeric).containsExactly(280, 290, 310);
+			assertThat(rows).extracting(ThresholdHistory::isCorrectionOnly).containsExactly(false, false, true);
+			assertThat(thresholdHistoryRepository
+					.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(target.getId(), ThresholdField.FTP)
+					.orElseThrow().getValueNumeric()).isEqualTo(290);
+		}
+		finally {
+			Files.deleteIfExists(file);
+		}
+	}
+
+	@Test
 	void aManuallyEnteredValueRoundTripsWithNoSourceActivity() throws Exception {
 		// sourceActivity=null (see ThresholdHistoryService.recordManualValue) - not a malformed
 		// or unmapped reference, so this must NOT be treated as a dangling link and skipped.
@@ -691,7 +734,7 @@ class ImportReaderIntegrationTest extends IntegrationTest {
 				generator.writeEndArray();
 				generator.writeArrayPropertyStart("threshold_history");
 				generator.writePOJO(new com.cadence.api.export.dto.ThresholdHistoryExportEntry(
-						ThresholdField.FTP, 260, "", "act_doesnotexist", LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 1), null));
+						ThresholdField.FTP, 260, "", "act_doesnotexist", LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 1), null, null));
 				generator.writeEndArray();
 				generator.writeEndObject();
 			}
@@ -739,8 +782,7 @@ class ImportReaderIntegrationTest extends IntegrationTest {
 				generator.writeArrayPropertyStart("scheduled_workouts");
 				generator.writeEndArray();
 				generator.writeArrayPropertyStart("threshold_history");
-				generator.writePOJO(new com.cadence.api.export.dto.ThresholdHistoryExportEntry(
-						ThresholdField.FTP, 260, "", null, LocalDate.of(2026, 1, 1), LocalDate.of(2026, 1, 1), null));
+				generator.writePOJO(java.util.Map.of("field", "ftp", "value_numeric", 260, "effective_from", "2026-01-01"));
 				generator.writeEndArray();
 				generator.writeEndObject();
 			}
@@ -750,6 +792,7 @@ class ImportReaderIntegrationTest extends IntegrationTest {
 			ThresholdHistory imported = thresholdHistoryRepository
 					.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(target.getId(), ThresholdField.FTP).get(0);
 			assertThat(imported.getKind()).isEqualTo(ThresholdHistoryKind.MANUAL);
+			assertThat(imported.isCorrectionOnly()).isFalse();
 		}
 		finally {
 			Files.deleteIfExists(file);
