@@ -177,8 +177,10 @@ manual row at its own `effective_from` as it's reached:
 At the end, the athlete's profile field is set from the current-row lookup
 (section 3.4's "which row is current," excluding correction-only rows) -
 **not** from the replay's last entry, since a still-valid manual row can be
-more recent than any measured row the replay just wrote. If there is no
-current row at all, the field is cleared.
+more recent than any measured row the replay just wrote. Full and dated rebuilds
+preserve a profile value that has no history. If a rebuild or source deletion
+removes the last current entry, the profile field is cleared. Source deletions
+update the affected profile fields before the background rebuild starts.
 
 A correction-only row is preserved too, but is deliberately **not** merged
 into the replay's window - it never competed to be current, so it shouldn't

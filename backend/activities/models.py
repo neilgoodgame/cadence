@@ -219,6 +219,7 @@ class Activity(PrefixedIDModel):
 
         from athletes import rebuild_lock
         from athletes.models import ThresholdHistory
+        from athletes.threshold_history import sync_profile_from_history
         from athletes.threshold_rebuild import queue_threshold_rebuild
         from athletes.zones import first_measurements
         from uploads.processing import rerate_first_measurements
@@ -232,16 +233,20 @@ class Activity(PrefixedIDModel):
         fields = set(ThresholdHistory.objects.filter(sources, athlete=athlete).values_list("field", flat=True))
         if not fields:
             return super().delete(*args, **kwargs)
+        removed_fields = fields.copy()
         # A run contributes to both power and pace, even when it only set one.
         running = {"critical_run_power", "threshold_pace"}
         if fields & running:
-            # Rebuilding a field with no history would erase a legacy profile value.
+            # Only replay the companion field if it has history.
             fields.update(
                 ThresholdHistory.objects.filter(athlete=athlete, field__in=running).values_list("field", flat=True)
             )
         start = self.start_date.astimezone(UTC).date()
         before = first_measurements(athlete)
         deleted = super().delete(*args, **kwargs)
+        # Only this transaction knows which fields actually lost a source.
+        for field in removed_fields:
+            sync_profile_from_history(athlete, field, removed=True)
         rerate_first_measurements(athlete, before, refresh_pace=False, until=start)
         queue_threshold_rebuild(athlete, None, fields, start, dispatch_after_commit=True)
         return deleted

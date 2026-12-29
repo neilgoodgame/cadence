@@ -154,7 +154,7 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 	// discard a derived deleteBy's unflushed pending removal.
 	@Modifying
 	@Query("delete from ThresholdHistory t where t.athlete.id = :athleteId and t.field = :field and t.kind = :kind")
-	void deleteByAthleteIdAndFieldAndKind(
+	int deleteByAthleteIdAndFieldAndKind(
 			@Param("athleteId") String athleteId, @Param("field") ThresholdField field, @Param("kind") ThresholdHistoryKind kind);
 
 	// An earlier upload or edit can invalidate a winner even if it produces no measured row.

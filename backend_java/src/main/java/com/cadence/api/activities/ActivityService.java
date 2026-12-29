@@ -424,6 +424,7 @@ public class ActivityService {
 		activityRepository.deleteById(id);
 		// Flush cascades, including multisport legs, before querying threshold history.
 		activityRepository.flush();
+		thresholdHistoryService.syncAfterSourceDeletion(athlete, fields);
 		thresholdHistoryService.rerateBeforeDeletion(athlete, before, start);
 		rebuildJobs.queue(athlete, null, affected, start);
 	}

@@ -1235,7 +1235,7 @@ def rebuild_history_stream(athlete: User, field: str) -> Iterator[tuple[int, int
         yield 1, 1
         return
 
-    ThresholdHistory.objects.filter(athlete=athlete, field=field, kind="measured").delete()
+    deleted, _ = ThresholdHistory.objects.filter(athlete=athlete, field=field, kind="measured").delete()
     entries: list[ThresholdHistoryEntry] = []
     yield from _replay_full_history_into(athlete, field, entries)
 
@@ -1257,11 +1257,14 @@ def rebuild_history_stream(athlete: User, field: str) -> Iterator[tuple[int, int
     # row (kept, not deleted above) can be more recent than any measured row the replay just
     # wrote, and _latest_entry already excludes a correction-only row from ever being mistaken
     # for current (same lookup _manual_anchor_candidate/is_stale use).
-    _sync_profile_from_history(athlete, field)
+    sync_profile_from_history(athlete, field, removed=deleted > 0)
 
 
-def _sync_profile_from_history(athlete: User, field: str) -> None:
+def sync_profile_from_history(athlete: User, field: str, *, removed: bool) -> None:
+    """A profile-only value is independent of an empty replay. Clear it only on actual removal."""
     current_row = _latest_entry(athlete, field)
+    if current_row is None and not removed:
+        return
     if field == "threshold_pace":
         setattr(athlete, field, current_row.value_pace if current_row is not None else "")
     else:
@@ -1293,11 +1296,13 @@ def rebuild_history_stream_from(athlete: User, field: str, from_date: date) -> I
         result = resimulate_suffix(athlete, field, from_date, rerate_activities=False)
         # A source deletion can precede the job. A changed replay already synced the profile.
         if not result.changed:
-            _sync_profile_from_history(athlete, field)
+            sync_profile_from_history(athlete, field, removed=False)
         yield 1, 1
         return
 
-    ThresholdHistory.objects.filter(athlete=athlete, field=field, kind="measured", current_from__gte=from_date).delete()
+    deleted, _ = ThresholdHistory.objects.filter(
+        athlete=athlete, field=field, kind="measured", current_from__gte=from_date
+    ).delete()
     entries: list[ThresholdHistoryEntry] = []
     yield from _replay_from_into(athlete, field, from_date, entries)
 
@@ -1317,7 +1322,7 @@ def rebuild_history_stream_from(athlete: User, field: str, from_date: date) -> I
     )
     # Same current-row re-derivation as rebuild_history_stream - a still-valid manual row (kept,
     # not deleted above) can be more recent than any measured row the tail replay just wrote.
-    _sync_profile_from_history(athlete, field)
+    sync_profile_from_history(athlete, field, removed=deleted > 0)
 
 
 # --- Threshold suggestions: detection only (pure/read-only, like the rest of this module) -----

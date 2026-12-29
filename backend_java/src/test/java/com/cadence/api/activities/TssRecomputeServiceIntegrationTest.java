@@ -111,6 +111,66 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 	@Autowired
 	private ThresholdRebuildJobRepository jobs;
 
+	@ParameterizedTest
+	@CsvSource({"false,false", "false,true", "true,false", "true,true"})
+	void rebuildPreservesProfileOnlyThresholds(boolean decay, boolean full) {
+		User athlete = newAthlete("profile-772-" + decay + "-" + full + "@example.cc", 250);
+		athlete.setThresholdDecayEnabled(decay);
+		athlete.setCriticalRunPower(300);
+		athlete.setThresholdPace("4:30");
+		userRepository.save(athlete);
+		Activity primary = rideWithoutPower(athlete);
+		Activity duplicate = rideWithoutPower(athlete);
+		if (full) {
+			activityService.recomputeAfterDuplicateChange(athlete);
+		}
+		else {
+			activityService.markDuplicate(duplicate.getId(), primary.getId());
+			assertProfileOnly(athlete);
+			activityService.unmarkDuplicate(duplicate.getId());
+		}
+		assertProfileOnly(athlete);
+	}
+
+	@ParameterizedTest
+	@CsvSource({"false,false", "false,true", "true,false", "true,true"})
+	void rebuildRemovingLastMeasurementClearsOnlyThatField(boolean decay, boolean full) {
+		User athlete = newAthlete("removed-772-" + decay + "-" + full + "@example.cc", 250);
+		athlete.setThresholdDecayEnabled(decay);
+		athlete.setCriticalRunPower(300);
+		userRepository.save(athlete);
+		Activity primary = rideWithoutPower(athlete);
+		Activity duplicate = newRideWithConstantPower(athlete, primary.getStartDate(), 250, 200, 60);
+		if (full) {
+			duplicate.setPrimaryActivity(primary);
+			activityRepository.save(duplicate);
+			activityService.recomputeAfterDuplicateChange(athlete);
+		}
+		else {
+			activityService.markDuplicate(duplicate.getId(), primary.getId());
+		}
+		User saved = userRepository.findById(athlete.getId()).orElseThrow();
+		assertThat(saved.getFtp()).isNull();
+		assertThat(saved.getCriticalRunPower()).isEqualTo(300);
+	}
+
+	private Activity rideWithoutPower(User athlete) {
+		Activity ride = new Activity();
+		ride.setAthlete(athlete);
+		ride.setSport(Sport.BIKE);
+		ride.setName("Ride without power");
+		ride.setStartDate(LocalDate.now().minusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant());
+		return activityRepository.save(ride);
+	}
+
+	private void assertProfileOnly(User athlete) {
+		User saved = userRepository.findById(athlete.getId()).orElseThrow();
+		assertThat(saved.getFtp()).isEqualTo(250);
+		assertThat(saved.getCriticalRunPower()).isEqualTo(300);
+		assertThat(saved.getThresholdPace()).isEqualTo("4:30");
+		assertThat(thresholdHistoryRepository.countByAthleteId(athlete.getId())).isZero();
+	}
+
 	@Test
 	void deletingOnlyMeasurementRestoresManualProfileWithDecay() {
 		User athlete = newAthlete("profile-769@example.cc", 285);
@@ -245,6 +305,8 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		activityService.deleteActivity(source.getId());
 		assertRating(early, 0, null);
 		assertRating(later, 0, null);
+		User saved = userRepository.findById(athlete.getId()).orElseThrow();
+		assertThat(sport == Sport.BIKE ? saved.getFtp() : saved.getCriticalRunPower()).isNull();
 	}
 
 	private void assertRating(Activity activity, int tss, Double intensity) {
