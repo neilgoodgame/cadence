@@ -123,43 +123,43 @@ public interface ActivityRepository extends JpaRepository<Activity, String>, Jpa
 	@Query("select a from Activity a where a.athlete.id = :athleteId and a.parentActivity is null and a.primaryActivity is null")
 	List<Activity> findRecomputeCandidates(@Param("athleteId") String athleteId);
 
-	// The dated rebuild range plus earlier runs that used the first measured power (#759).
-	// A null fallbackBefore selects only the dated range. Recheck eligibility on each batch
-	// so a newly hidden duplicate is skipped. Never overwrite multisport totals or legs.
+	// The dated range plus earlier rides and runs that rely on the first measured power (#759, #761).
+	// A null cutoff disables that sport. Recheck eligibility on each batch.
 	String REBUILD_CANDIDATES = " from Activity a where a.athlete.id = :athleteId "
-			+ "and (a.startDate >= :start or (a.sport = com.cadence.api.common.domain.Sport.RUN "
-			+ "and a.startDate < :fallbackBefore and exists (select 1 from Record r "
-			+ "where r.id.activityId = a.id and r.power is not null))) "
+			+ "and (a.startDate >= :start or ("
+			+ "((a.sport = com.cadence.api.common.domain.Sport.BIKE and a.startDate < :#{#fallbackBefore.bike()}) "
+			+ "or (a.sport = com.cadence.api.common.domain.Sport.RUN and a.startDate < :#{#fallbackBefore.run()})) "
+			+ "and exists (select 1 from Record r where r.id.activityId = a.id and r.power is not null))) "
 			+ "and a.parentActivity is null and a.primaryActivity is null "
 			+ "and a.sport not in (com.cadence.api.common.domain.Sport.MULTISPORT, "
 			+ "com.cadence.api.common.domain.Sport.TRANSITION)";
 
 	@Query("select a" + REBUILD_CANDIDATES)
 	List<Activity> findRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start,
-			@Param("fallbackBefore") Instant fallbackBefore);
+			@Param("fallbackBefore") PowerFallback fallbackBefore);
 
 	@Query("select a.id" + REBUILD_CANDIDATES + " order by a.startDate")
 	List<String> findRecomputeCandidateIdsAfter(@Param("athleteId") String athleteId, @Param("start") Instant start,
-			@Param("fallbackBefore") Instant fallbackBefore);
+			@Param("fallbackBefore") PowerFallback fallbackBefore);
 
 	@Query("select a" + REBUILD_CANDIDATES + " and a.id in :ids order by a.startDate")
 	List<Activity> findRecomputeCandidatesAfterIn(@Param("athleteId") String athleteId, @Param("start") Instant start,
-			@Param("fallbackBefore") Instant fallbackBefore, @Param("ids") java.util.Collection<String> ids);
+			@Param("fallbackBefore") PowerFallback fallbackBefore, @Param("ids") java.util.Collection<String> ids);
 
 	@Query("select count(a)" + REBUILD_CANDIDATES)
 	long countRecomputeCandidatesAfter(@Param("athleteId") String athleteId, @Param("start") Instant start,
-			@Param("fallbackBefore") Instant fallbackBefore);
+			@Param("fallbackBefore") PowerFallback fallbackBefore);
 
 	@Query("select count(a)" + REBUILD_CANDIDATES + " and a.id <> :excludedId")
 	long countRecomputeCandidatesAfterExcluding(@Param("athleteId") String athleteId, @Param("start") Instant start,
-			@Param("fallbackBefore") Instant fallbackBefore, @Param("excludedId") String excludedId);
+			@Param("fallbackBefore") PowerFallback fallbackBefore, @Param("excludedId") String excludedId);
 
 	// As findRecomputeCandidatesAfter, one sport only (issue #616): a threshold exclusion changes
 	// one field's ledger, which only that field's sport is rated against.
-	@Query("select a from Activity a where a.athlete.id = :athleteId and a.startDate >= :start "
-			+ "and a.sport = :sport and a.parentActivity is null and a.primaryActivity is null")
+	@Query("select a" + REBUILD_CANDIDATES + " and a.sport = :sport")
 	List<Activity> findRecomputeCandidatesAfterForSport(@Param("athleteId") String athleteId,
-			@Param("start") Instant start, @Param("sport") com.cadence.api.common.domain.Sport sport);
+			@Param("start") Instant start, @Param("sport") com.cadence.api.common.domain.Sport sport,
+			@Param("fallbackBefore") PowerFallback fallbackBefore);
 
 	// ThresholdHistoryService.recordManualValue's re-rate hook after a manual threshold edit -
 	// same multisport/duplicate exclusion as findRecomputeCandidates above, scoped to the one

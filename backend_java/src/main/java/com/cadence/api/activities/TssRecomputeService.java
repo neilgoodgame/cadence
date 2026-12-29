@@ -63,13 +63,13 @@ public class TssRecomputeService {
 	/** Re-rate activities dated on or after the specified instant. */
 	@Transactional
 	public int recomputeForAthleteFrom(User athlete, Instant start) {
-		return recomputeForAthleteFromWithProgress(athlete, start, null, (current, total) -> { });
+		return recomputeForAthleteFromWithProgress(athlete, start, PowerFallback.NONE, (current, total) -> { });
 	}
 
 	/** As {@link #recomputeForAthleteFrom(User, Instant)}, reporting {@code (processed, total)}
 	 * after each activity - for {@code ThresholdRebuildJobService}'s progress bar. */
 	@Transactional
-	public int recomputeForAthleteFromWithProgress(User athlete, Instant start, Instant fallbackBefore,
+	public int recomputeForAthleteFromWithProgress(User athlete, Instant start, PowerFallback fallbackBefore,
 			java.util.function.BiConsumer<Integer, Integer> onProgress) {
 		rebuildLock.acquire(athlete.getId());
 		List<Activity> activities = activityRepository.findRecomputeCandidatesAfter(athlete.getId(), start, fallbackBefore);
@@ -90,9 +90,9 @@ public class TssRecomputeService {
 	 * change to one threshold field's ledger, which only that field's sport is rated against.
 	 * Mirrors Django's recompute_tss_for_athlete_from(sport=...). */
 	@Transactional
-	public int recomputeForAthleteFrom(User athlete, Instant start, com.cadence.api.common.domain.Sport sport) {
+	public int recomputeForAthleteFrom(User athlete, Instant start, Sport sport, PowerFallback fallbackBefore) {
 		rebuildLock.acquire(athlete.getId());
-		return rateAll(activityRepository.findRecomputeCandidatesAfterForSport(athlete.getId(), start, sport), athlete);
+		return rateAll(activityRepository.findRecomputeCandidatesAfterForSport(athlete.getId(), start, sport, fallbackBefore), athlete);
 	}
 
 	private int rateAll(List<Activity> activities, User athlete) {

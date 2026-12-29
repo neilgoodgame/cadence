@@ -100,7 +100,7 @@ class ThresholdExclusionRecomputeScopeIntegrationTest extends IntegrationTest {
 		assertThat(effect.valueBefore()).isEqualTo(304);
 		assertThat(effect.valueAfter()).isEqualTo(247);
 		verify(tssRecomputeService, never()).recomputeForAthleteFrom(any(), any());
-		verify(tssRecomputeService, never()).recomputeForAthleteFrom(any(), any(), any());
+		verify(tssRecomputeService, never()).recomputeForAthleteFrom(any(), any(), any(), any());
 	}
 
 	@Test

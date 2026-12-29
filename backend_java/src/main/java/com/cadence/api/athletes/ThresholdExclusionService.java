@@ -2,6 +2,7 @@ package com.cadence.api.athletes;
 
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
+import com.cadence.api.activities.PowerFallback;
 import com.cadence.api.activities.TssRecomputeService;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.NotFoundException;
@@ -146,7 +147,7 @@ public class ThresholdExclusionService {
 				if (!preview) {
 					thresholdHistoryService.refreshDependentPace(athlete, field);
 					tssRecomputeService.recomputeForAthleteFrom(athlete, fromDate.atStartOfDay(ZoneOffset.UTC).toInstant(),
-							sportFor(field));
+							sportFor(field), PowerFallback.before(thresholdHistoryRepository, athlete.getId(), Set.of(field), fromDate));
 				}
 			}
 			List<LedgerRow> after = ledgerFrom(athlete, field, fromDate);

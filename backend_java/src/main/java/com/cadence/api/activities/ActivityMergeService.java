@@ -438,7 +438,7 @@ public class ActivityMergeService {
 				target.getAthlete().getId(), rebuildFrom(target), powerFallbackBefore(target, fields), source.getId()));
 	}
 
-	private Instant powerFallbackBefore(Activity target, Set<ThresholdField> fields) {
+	private PowerFallback powerFallbackBefore(Activity target, Set<ThresholdField> fields) {
 		return activityService.powerFallbackBefore(target.getAthlete(), fields,
 				target.getStartDate().atZone(ZoneOffset.UTC).toLocalDate());
 	}

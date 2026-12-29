@@ -582,7 +582,7 @@ public class ActivityService {
 		if (fields.isEmpty()) {
 			return;
 		}
-		Instant fallbackBefore = rebuildLedgers(athlete, fields, fromDate, progress);
+		PowerFallback fallbackBefore = rebuildLedgers(athlete, fields, fromDate, progress);
 		if (fromDate == null) {
 			tssRecomputeService.recomputeForAthlete(athlete);
 		}
@@ -597,9 +597,9 @@ public class ActivityService {
 	 * RebuildProgress)} on its own: rebuilds each of {@code fields}' ledgers (from {@code fromDate},
 	 * or all of it when null), without the TSS re-rate. ThresholdRebuildJobService commits this,
 	 * then re-rates TSS in short batches of its own (issue #648).
-	 * Returns the exclusive cutoff for earlier run ratings, or null. */
+	 * Returns per-sport cutoffs for earlier ratings before the ledger starts. */
 	@Transactional
-	public Instant rebuildLedgers(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate,
+	public PowerFallback rebuildLedgers(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate,
 			RebuildProgress progress) {
 		boolean datedPower = fromDate != null && athlete.isThresholdDecayEnabled()
 				&& fields.contains(ThresholdField.CRITICAL_RUN_POWER);
@@ -620,24 +620,14 @@ public class ActivityService {
 				}
 			}
 		}
-		if (!datedPower) {
-			return null;
-		}
-		if (!fields.contains(ThresholdField.THRESHOLD_PACE)) {
+		if (datedPower && !fields.contains(ThresholdField.THRESHOLD_PACE)) {
 			thresholdHistoryService.refreshDependentPace(athlete, ThresholdField.CRITICAL_RUN_POWER);
 		}
-		return powerFallbackBefore(athlete, fields, fromDate);
+		return fromDate == null ? PowerFallback.NONE : powerFallbackBefore(athlete, fields, fromDate);
 	}
 
-	// Use the same cutoff for previews and retries, even when a previous attempt already
-	// committed the changed power but did not finish the TSS batches.
-	Instant powerFallbackBefore(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate) {
-		if (!athlete.isThresholdDecayEnabled() || !fields.contains(ThresholdField.CRITICAL_RUN_POWER)) {
-			return null;
-		}
-		// TSS uses currentFrom (including corrections), unlike pace's effectiveFrom anchor.
-		return thresholdHistoryRepository.firstCurrentFrom(athlete.getId(), ThresholdField.CRITICAL_RUN_POWER)
-				.filter(fromDate::isAfter).orElse(fromDate).atStartOfDay(ZoneOffset.UTC).toInstant();
+	PowerFallback powerFallbackBefore(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate) {
+		return PowerFallback.before(thresholdHistoryRepository, athlete.getId(), fields, fromDate);
 	}
 
 	private static LocalDate dateOf(Activity activity) {

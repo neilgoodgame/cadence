@@ -942,16 +942,19 @@ def recompute_tss_for_athlete(athlete: User) -> int:
     return updated
 
 
-def _tss_candidates_from(athlete: User, start: date, sport: str | None = None, fallback_before: date | None = None):
+def _tss_candidates_from(
+    athlete: User, start: date, sport: str | None = None, fallback_before: dict[str, date] | None = None
+):
     """The activities a from-date re-rate covers: no multisport legs or containers (a container's
     TSS is the sum of its legs'), and no duplicates (issue #648 - as backend_java's
     ActivityRepository.findRecomputeCandidatesAfter; a duplicate is out of the fitness trend
-    anyway). A changed first measurement can also affect earlier runs
-    without a power reference. The merge preview and job use the same criteria."""
+    anyway). A changed first measurement can affect earlier rides and runs without a power reference.
+    The merge preview and job use the same criteria."""
     dates = Q(start_date__date__gte=start)
-    if fallback_before is not None:
+    if fallback_before:
         has_power = Exists(Record.objects.filter(activity_id=OuterRef("pk"), power__isnull=False))
-        dates |= Q(has_power, sport="run", start_date__date__lt=fallback_before)
+        for fallback_sport, cutoff in fallback_before.items():
+            dates |= Q(has_power, sport=fallback_sport, start_date__date__lt=cutoff)
     candidates = Activity.objects.filter(
         dates, athlete=athlete, parent_activity__isnull=True, primary_activity__isnull=True
     ).exclude(sport__in=("multisport", "transition"))
@@ -960,26 +963,30 @@ def _tss_candidates_from(athlete: User, start: date, sport: str | None = None, f
     return candidates
 
 
-def _power_fallback_before(athlete: User, fields: Iterable[str], start: date) -> date | None:
-    """Runs before the first power rating use the first measurement. Include them even on retry, when
-    the ledger may already have committed the new power but TSS batches are unfinished.
+def power_fallback_before(athlete: User, fields: Iterable[str], start: date) -> dict[str, date]:
+    """Exclusive cutoffs for earlier activities rated on the first measured power, independent of decay.
+    Use current_from including corrections, just like reference_for. A retry must still cover
+    these activities if the ledger committed before the TSS batches finished.
     """
-    if not athlete.threshold_decay_enabled or "critical_run_power" not in fields:
-        return None
-    first = (
-        ThresholdHistory.objects.filter(athlete=athlete, field="critical_run_power", current_from__lt=start)
-        .order_by("current_from")
-        .values_list("current_from", flat=True)
-        .first()
-    )
-    return first or start
+    selected = set(fields)
+    cutoffs = {}
+    for field in ("ftp", "critical_run_power"):
+        if field in selected:
+            first = (
+                ThresholdHistory.objects.filter(athlete=athlete, field=field, current_from__lt=start)
+                .order_by("current_from")
+                .values_list("current_from", flat=True)
+                .first()
+            )
+            cutoffs[FIELD_SPORT[field]] = first or start
+    return cutoffs
 
 
 def count_tss_candidates_from(
     athlete: User, start: date, excluding_id: str | None = None, *, fields: Iterable[str] = ()
 ) -> int:
-    """The merge preview counts the same dated and measurement-dependent candidates as the job."""
-    candidates = _tss_candidates_from(athlete, start, fallback_before=_power_fallback_before(athlete, fields, start))
+    """The merge preview counts the same dated and earlier candidates as the job."""
+    candidates = _tss_candidates_from(athlete, start, fallback_before=power_fallback_before(athlete, fields, start))
     if excluding_id is not None:
         candidates = candidates.exclude(pk=excluding_id)
     return candidates.count()
@@ -991,9 +998,9 @@ def recompute_tss_for_athlete_from(
     start: date,
     sport: str | None = None,
     on_progress: Callable[[int, int], None] | None = None,
-    fallback_before: date | None = None,
+    fallback_before: dict[str, date] | None = None,
 ) -> int:
-    """Re-rate the dated range and any earlier runs using the first measured power (#759)."""
+    """Re-rate the dated range and any earlier rides and runs using the first measured power (#759, #761)."""
     from athletes import rebuild_lock
 
     rebuild_lock.acquire(athlete.id)
@@ -1060,8 +1067,8 @@ def rebuild_ledgers(
     fields: Iterable[str],
     from_date: date | None = None,
     progress: Callable[[str, int, int], None] | None = None,
-) -> date | None:
-    """Rebuild ledgers and return the exclusive cutoff for any earlier run ratings.
+) -> dict[str, date]:
+    """Rebuild ledgers and return per-sport cutoffs for earlier ratings before the ledger starts.
     The caller re-rates TSS separately, in batches for background jobs (#648).
     """
     from athletes import rebuild_lock
@@ -1090,10 +1097,10 @@ def rebuild_ledgers(
 
     if dated_power and "threshold_pace" not in selected:
         refresh_dependent_pace(athlete, "critical_run_power", date.today())
-    return _power_fallback_before(athlete, selected, from_date) if from_date else None
+    return power_fallback_before(athlete, selected, from_date) if from_date else {}
 
 
-def tss_candidate_ids_from(athlete: User, start: date, fallback_before: date | None = None) -> list[str]:
+def tss_candidate_ids_from(athlete: User, start: date, fallback_before: dict[str, date] | None = None) -> list[str]:
     """recompute_tss_for_athlete_from's activities, ids only and in date order - the job re-rates
     them in batches (issue #648). As backend_java's ActivityRepository.findRecomputeCandidateIdsAfter.
     ``start`` is never None: the job's from_date column is NOT NULL."""
@@ -1105,7 +1112,9 @@ def tss_candidate_ids_from(athlete: User, start: date, fallback_before: date | N
 
 
 @transaction.atomic  # one short transaction per batch, under the athlete's rebuild lock
-def rerate_tss_batch(athlete: User, start: date, activity_ids: list[str], fallback_before: date | None = None) -> int:
+def rerate_tss_batch(
+    athlete: User, start: date, activity_ids: list[str], fallback_before: dict[str, date] | None = None
+) -> int:
     """Re-rates the given activities' TSS/intensity against the current ledger, in one
     transaction; returns how many changed. The background rebuild's TSS half (issue #648). The
     candidate criteria are applied again, so an activity hidden as a duplicate since

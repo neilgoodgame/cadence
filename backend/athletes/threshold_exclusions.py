@@ -84,7 +84,7 @@ def _apply(athlete: User, field: str, activity: Activity, change, preview: bool,
     """Runs `change` (the row write) plus the ledger rebuild it triggers, diffing the ledger from
     the activity's date before and after. `preview` rolls all of it back, so the diff is exactly what
     a real run would do, with nothing persisted."""
-    from uploads.processing import recompute_tss_for_athlete_from  # uploads imports athletes
+    from uploads.processing import power_fallback_before, recompute_tss_for_athlete_from  # uploads imports athletes
 
     from_date = activity.start_date.date()
     with transaction.atomic():
@@ -102,7 +102,12 @@ def _apply(athlete: User, field: str, activity: Activity, change, preview: bool,
                 pass
             if not preview:
                 refresh_dependent_pace(athlete, field, date.today())
-                recompute_tss_for_athlete_from(athlete, from_date, sport=FIELD_SPORT[field])
+                recompute_tss_for_athlete_from(
+                    athlete,
+                    from_date,
+                    sport=FIELD_SPORT[field],
+                    fallback_before=power_fallback_before(athlete, [field], from_date),
+                )
         after = _ledger_from(athlete, field, from_date)
         value_after = _live_value(athlete, field)
         if preview:
