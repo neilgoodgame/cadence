@@ -172,7 +172,7 @@ class ThresholdDecayJobIntegrationTest extends IntegrationTest {
 
 		thresholdDecayJob.applyThresholdDecay(); // must not throw
 
-		List<ThresholdHistory> rows = thresholdHistoryRepository.findByAthleteIdOrderByEffectiveFrom(athlete.getId());
+		List<ThresholdHistory> rows = thresholdHistoryRepository.findByAthleteIdOrderByEffectiveFromAscIdAsc(athlete.getId());
 		assertThat(rows).isEmpty();
 	}
 }

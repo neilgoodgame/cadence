@@ -760,6 +760,7 @@ def _import_threshold_history(
                     source_activity_id=new_activity_id,
                     effective_from=effective_from,
                     current_from=current_from,
+                    is_correction_only=row.get("is_correction_only", False),
                     kind=kind,
                 )
             )

@@ -446,15 +446,16 @@ public class ExportWriter {
 
 	private void writeThresholdHistory(String athleteId, Sport sportFilter, JsonGenerator generator, Progress progress) {
 		List<ThresholdHistory> entries = sportFilter == null
-				? thresholdHistoryRepository.findByAthleteIdOrderByEffectiveFrom(athleteId)
-				: thresholdHistoryRepository.findByAthleteIdAndFieldInOrderByEffectiveFrom(athleteId, thresholdFieldsFor(sportFilter));
+				? thresholdHistoryRepository.findByAthleteIdOrderByEffectiveFromAscIdAsc(athleteId)
+				: thresholdHistoryRepository.findByAthleteIdAndFieldInOrderByEffectiveFromAscIdAsc(athleteId, thresholdFieldsFor(sportFilter));
 		generator.writeArrayPropertyStart("threshold_history");
 		for (ThresholdHistory entry : entries) {
 			// getSourceActivity() is null for a manually-entered value (see
 			// ThresholdHistoryService.recordManualValue) - not sourced from any activity.
 			String sourceActivityId = entry.getSourceActivity() != null ? entry.getSourceActivity().getId() : null;
 			generator.writePOJO(new ThresholdHistoryExportEntry(entry.getField(), entry.getValueNumeric(),
-					entry.getValuePace(), sourceActivityId, entry.getEffectiveFrom(), entry.getCurrentFrom(), entry.getKind()));
+					entry.getValuePace(), sourceActivityId, entry.getEffectiveFrom(), entry.getCurrentFrom(), entry.getKind(),
+					entry.isCorrectionOnly()));
 			progress.tick();
 		}
 		generator.writeEndArray();
