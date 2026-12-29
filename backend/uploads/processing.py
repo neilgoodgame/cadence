@@ -1075,7 +1075,7 @@ def rebuild_ledgers(
     """Rebuild ledgers and return per-sport cutoffs for earlier ratings before the ledger starts.
     The caller re-rates TSS separately, in batches for background jobs (#648).
     """
-    from athletes import rebuild_lock
+    from athletes import rebuild_lock, threshold_suggestions
 
     rebuild_lock.acquire(athlete.id)
     selected = set(fields)
@@ -1101,6 +1101,9 @@ def rebuild_ledgers(
 
     if dated_power and "threshold_pace" not in selected:
         refresh_dependent_pace(athlete, "critical_run_power", date.today())
+    if selected:
+        # A reader could repopulate the cache from the old ledger until commit.
+        transaction.on_commit(lambda: threshold_suggestions.invalidate(athlete.id))
     return power_fallback_before(athlete, selected, from_date) if from_date else {}
 
 

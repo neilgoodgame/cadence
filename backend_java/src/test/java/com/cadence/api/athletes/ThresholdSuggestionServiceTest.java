@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.cadence.api.activities.Activity;
 import com.cadence.api.activities.ActivityRepository;
+import com.cadence.api.activities.ActivityService;
 import com.cadence.api.activities.Record;
 import com.cadence.api.activities.RecordId;
 import com.cadence.api.activities.RecordRepository;
@@ -27,6 +28,10 @@ class ThresholdSuggestionServiceTest extends IntegrationTest {
 
 	@Autowired
 	private ThresholdSuggestionService service;
+	@Autowired
+	private ActivityService activities;
+	@Autowired
+	private ThresholdHistoryService history;
 	@Autowired
 	private UserRepository userRepository;
 	@Autowired
@@ -64,6 +69,27 @@ class ThresholdSuggestionServiceTest extends IntegrationTest {
 			recordRepository.save(record);
 		}
 		return activity;
+	}
+
+	@Test
+	void duplicateChangesRefreshCachedSuggestions() {
+		User athlete = newAthlete("duplicate-cache-620@example.cc", 200);
+		Instant start = Instant.now().minusSeconds(5 * 86400L);
+		// Replay needs a ledger reference to reject the outlier again on unmark.
+		history.recomputeForActivity(newPowerActivity(athlete, start.minusSeconds(86400), 210, 1200));
+		Activity primary = newPowerActivity(athlete, start, 200, 60);
+		Activity ride = newPowerActivity(athlete, start, 500, 1200);
+		String key = "ftp:rejected:" + ride.getId();
+
+		assertThat(service.listSuggestions(athlete)).extracting(ThresholdSuggestionResponse::id).contains(key);
+		activities.markDuplicate(ride.getId(), primary.getId());
+		athlete = userRepository.findById(athlete.getId()).orElseThrow();
+		assertThat(service.listSuggestions(athlete)).extracting(ThresholdSuggestionResponse::id).doesNotContain(key);
+		activities.unmarkDuplicate(ride.getId());
+		athlete = userRepository.findById(athlete.getId()).orElseThrow();
+		assertThat(athlete.getFtp()).isEqualTo(200);
+		assertThat(activityRepository.findById(ride.getId()).orElseThrow().getPrimaryActivity()).isNull();
+		assertThat(service.listSuggestions(athlete)).extracting(ThresholdSuggestionResponse::id).contains(key);
 	}
 
 	@Test

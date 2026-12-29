@@ -3421,6 +3421,30 @@ class ThresholdSuggestionApiTests(TestCase):
             Record.objects.create(activity=activity, t=t, ts=start_date + timedelta(seconds=t), power=power)
         return activity
 
+    def test_duplicate_changes_refresh_cached_suggestions(self):
+        from activities.views import mark_duplicate, unmark_duplicate
+        from athletes.threshold_history import recompute_for_activity
+        from athletes.threshold_suggestions import list_suggestions
+
+        start = datetime.now(UTC) - timedelta(days=5)
+        # Replay needs a ledger reference to reject the outlier again on unmark.
+        recompute_for_activity(self._make_power_activity("bike", start - timedelta(days=1), 210))
+        primary = self._make_power_activity("bike", start, 200, 60)
+        ride = self._make_power_activity("bike", start, 500)
+        key = f"ftp:rejected:{ride.id}"
+
+        def ids():
+            self.athlete.refresh_from_db()
+            return [item["id"] for item in list_suggestions(self.athlete)]
+
+        self.assertIn(key, ids())
+        with self.captureOnCommitCallbacks(execute=True):
+            mark_duplicate(ride.id, primary.id)
+        self.assertNotIn(key, ids())
+        with self.captureOnCommitCallbacks(execute=True):
+            unmark_duplicate(ride.id)
+        self.assertIn(key, ids())
+
     def test_outsider_forbidden(self):
         response = _bearer_client(self.outsider).get(f"/v1/athletes/{self.athlete.id}/threshold-suggestions")
         self.assertEqual(response.status_code, 403)
