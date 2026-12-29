@@ -11,17 +11,12 @@ import org.springframework.data.repository.query.Param;
 
 public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHistory, Long> {
 
-	default Optional<Integer> firstMeasuredPower(String athleteId, ThresholdField field) {
-		return firstPowerMeasurement(athleteId, field).map(ThresholdHistory::getValueNumeric);
-	}
-
-	default Optional<ThresholdHistory> firstPowerMeasurement(String athleteId, ThresholdField field) {
-		return findFirstByAthleteIdAndFieldAndKindAndCorrectionOnlyFalseAndValueNumericGreaterThanOrderByCurrentFromAscIdAsc(
-				athleteId, field, ThresholdHistoryKind.MEASURED, 0);
-	}
-
-	Optional<ThresholdHistory> findFirstByAthleteIdAndFieldAndKindAndCorrectionOnlyFalseAndValueNumericGreaterThanOrderByCurrentFromAscIdAsc(
-			String athleteId, ThresholdField field, ThresholdHistoryKind kind, int minimum);
+	// Keep this a scalar snapshot. A managed history row would still reference the source
+	// activity when Hibernate flushes its deletion, before the database cascade can run.
+	@Query("select h.valueNumeric from ThresholdHistory h where h.athlete.id = :athleteId and h.field = :field "
+			+ "and h.kind = com.cadence.api.athletes.ThresholdHistoryKind.MEASURED "
+			+ "and h.correctionOnly = false and h.valueNumeric > 0 order by h.currentFrom, h.id limit 1")
+	Optional<Integer> firstMeasuredPower(@Param("athleteId") String athleteId, @Param("field") ThresholdField field);
 
 	// The ledger entry effective as of a specific historical date - what ZoneService.referenceFor
 	// and TssRecomputeService read for an activity-scoped reference. Tiebroken by id (insertion

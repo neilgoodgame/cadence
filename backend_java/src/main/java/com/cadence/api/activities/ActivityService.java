@@ -400,7 +400,17 @@ public class ActivityService {
 			gearMileageService.applyBikeChange(bikeId, null, activity.getDistanceKm(), activity.gearTimeSeconds());
 			gearMileageService.applyShoeChange(shoeId, null, activity.getDistanceKm());
 		}
+		User athlete = activity.getAthlete();
+		var before = switch (activity.getSport()) {
+			case BIKE, RUN, MULTISPORT -> thresholdHistoryService.firstMeasurements(athlete);
+			default -> null;
+		};
 		activityRepository.deleteById(id);
+		if (before != null) {
+			// Flush cascades, including multisport legs, before querying threshold history.
+			activityRepository.flush();
+			thresholdHistoryService.rerateFirstMeasurements(athlete, before);
+		}
 	}
 
 	@Transactional

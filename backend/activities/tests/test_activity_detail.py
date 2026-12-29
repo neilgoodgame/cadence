@@ -567,3 +567,55 @@ class ActivityThresholdHistoryFieldTests(TestCase):
         response = _bearer_client(self.athlete).get(f"/v1/activities/{trigger.id}")
 
         self.assertEqual(response.json()["threshold_history"], [])
+
+
+class DeletePowerSourceTests(TestCase):
+    def test_deleting_first_measurement_uses_next_then_clears_rating(self):
+        for sport, field in (("bike", "ftp"), ("run", "critical_run_power")):
+            for decay in (False, True):
+                with self.subTest(sport=sport, decay=decay):
+                    self.check_deletion(sport, field, decay)
+
+    def check_deletion(self, sport, field, decay):
+        from uploads.processing import recompute_tss_for_athlete
+
+        athlete = User.objects.create_user(
+            email=f"delete-{sport}-{decay}@example.cc",
+            name="Athlete",
+            password="x",
+            threshold_decay_enabled=decay,
+            **{field: 250},
+        )
+        start = datetime(2026, 1, 1, 7, tzinfo=UTC)
+        early = _make_activity(athlete, sport=sport, start_date=start, moving_time=3600)
+        Record.objects.bulk_create(
+            [Record(activity=early, t=t, ts=start + timedelta(seconds=t), power=200) for t in range(60)]
+        )
+        parent = _make_activity(athlete, sport="multisport", start_date=start + timedelta(days=1))
+        for days, watts in [(1, 300), (2, 250)]:
+            when = start + timedelta(days=days)
+            source = _make_activity(
+                athlete, sport=sport, start_date=when, parent_activity=parent if days == 1 else None
+            )
+            ThresholdHistory.objects.create(
+                athlete=athlete,
+                field=field,
+                value_numeric=watts,
+                kind="measured",
+                effective_from=when.date(),
+                current_from=when.date(),
+                source_activity=source,
+            )
+        recompute_tss_for_athlete(athlete)
+        early.refresh_from_db()
+        self.assertEqual((early.tss, early.intensity), (44, 0.667))
+        client = _bearer_client(athlete)
+        self.assertEqual(client.delete(f"/v1/activities/{parent.id}").status_code, 204)
+        early.refresh_from_db()
+        self.assertEqual((early.tss, early.intensity), (64, 0.8))
+        if decay:
+            source.delete()
+        else:
+            self.assertEqual(client.delete(f"/v1/activities/{source.id}").status_code, 204)
+        early.refresh_from_db()
+        self.assertEqual((early.tss, early.intensity), (0, None))

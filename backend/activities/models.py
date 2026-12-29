@@ -1,5 +1,5 @@
 from django.contrib.postgres.fields import ArrayField
-from django.db import models
+from django.db import models, transaction
 from django.utils import timezone
 
 from accounts.models import User
@@ -208,6 +208,23 @@ class Activity(PrefixedIDModel):
 
     def __str__(self) -> str:
         return self.name
+
+    @transaction.atomic
+    def delete(self, *args, **kwargs):
+        """Compare once around the cascade, including any measurements supplied by legs."""
+        if self.sport not in ("bike", "run", "multisport"):
+            return super().delete(*args, **kwargs)
+
+        from athletes import rebuild_lock
+        from athletes.zones import first_measurements
+        from uploads.processing import rerate_first_measurements
+
+        rebuild_lock.acquire(self.athlete_id)
+        athlete = self.athlete
+        before = first_measurements(athlete)
+        deleted = super().delete(*args, **kwargs)
+        rerate_first_measurements(athlete, before)
+        return deleted
 
     def matches_running_power_preference(self, athlete: User) -> bool:
         """Whether this activity's own resolved running-power source still matches the
