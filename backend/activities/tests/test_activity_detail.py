@@ -569,6 +569,77 @@ class ActivityThresholdHistoryFieldTests(TestCase):
         self.assertEqual(response.json()["threshold_history"], [])
 
 
+class ProfileOnlyRebuildTests(TestCase):
+    def test_rebuild_preserves_profile_only_thresholds(self):
+        from activities.views import mark_duplicate, unmark_duplicate
+        from uploads.processing import recompute_after_duplicate_change
+
+        for decay in (False, True):
+            for full in (False, True):
+                with self.subTest(decay=decay, full=full):
+                    athlete = User.objects.create_user(
+                        email=f"profile-772-{decay}-{full}@example.cc",
+                        name="Athlete",
+                        password="x",
+                        threshold_decay_enabled=decay,
+                        ftp=250,
+                        critical_run_power=300,
+                        threshold_pace="4:30",
+                    )
+                    start = datetime.now(UTC) - timedelta(days=1)
+                    primary = _make_activity(athlete, sport="bike", start_date=start)
+                    duplicate = _make_activity(athlete, sport="bike", start_date=start)
+                    if full:
+                        recompute_after_duplicate_change(athlete)
+                    else:
+                        mark_duplicate(duplicate.id, primary.id)
+                        self.assert_profile(athlete)
+                        unmark_duplicate(duplicate.id)
+                    self.assert_profile(athlete)
+
+    def test_rebuild_removing_last_measurement_clears_only_that_field(self):
+        from activities.views import mark_duplicate
+        from uploads.processing import recompute_after_duplicate_change
+
+        for decay in (False, True):
+            for full in (False, True):
+                with self.subTest(decay=decay, full=full):
+                    athlete = User.objects.create_user(
+                        email=f"removed-772-{decay}-{full}@example.cc",
+                        name="Athlete",
+                        password="x",
+                        threshold_decay_enabled=decay,
+                        ftp=250,
+                        critical_run_power=300,
+                    )
+                    start = datetime.now(UTC) - timedelta(days=1)
+                    primary = _make_activity(athlete, sport="bike", start_date=start)
+                    duplicate = _make_activity(athlete, sport="bike", start_date=start)
+                    ThresholdHistory.objects.create(
+                        athlete=athlete,
+                        field="ftp",
+                        kind="measured",
+                        value_numeric=250,
+                        source_activity=duplicate,
+                        current_from=start.date(),
+                        effective_from=start.date(),
+                    )
+                    if full:
+                        duplicate.primary_activity = primary
+                        duplicate.save(update_fields=["primary_activity"])
+                        recompute_after_duplicate_change(athlete)
+                    else:
+                        mark_duplicate(duplicate.id, primary.id)
+                    athlete.refresh_from_db()
+                    self.assertIsNone(athlete.ftp)
+                    self.assertEqual(athlete.critical_run_power, 300)
+
+    def assert_profile(self, athlete):
+        athlete.refresh_from_db()
+        self.assertEqual((athlete.ftp, athlete.critical_run_power, athlete.threshold_pace), (250, 300, "4:30"))
+        self.assertFalse(ThresholdHistory.objects.filter(athlete=athlete).exists())
+
+
 class DeletePowerSourceTests(TestCase):
     def test_deleting_only_measurement_restores_manual_profile_with_decay(self):
         from athletes.models import ThresholdRebuildJob
@@ -760,3 +831,5 @@ class DeletePowerSourceTests(TestCase):
         later.refresh_from_db()
         self.assertEqual((later.tss, later.intensity), (0, None))
         self.assertEqual(jobs.filter(status="ready").count(), 2)
+        athlete.refresh_from_db()
+        self.assertIsNone(getattr(athlete, field))

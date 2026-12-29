@@ -688,7 +688,7 @@ public class ThresholdHistoryService {
 			return 0;
 		}
 
-		thresholdHistoryRepository.deleteByAthleteIdAndFieldAndKind(athlete.getId(), field, ThresholdHistoryKind.MEASURED);
+		int deleted = thresholdHistoryRepository.deleteByAthleteIdAndFieldAndKind(athlete.getId(), field, ThresholdHistoryKind.MEASURED);
 		List<ThresholdHistoryEntry> entries = calculator.replayFullHistory(athlete, field, onProgress);
 		for (ThresholdHistoryEntry entry : entries) {
 			ThresholdHistory row = new ThresholdHistory();
@@ -713,7 +713,7 @@ public class ThresholdHistoryService {
 		// replay just wrote, and correctionOnlyFalse already excludes a correction-only row from
 		// ever being mistaken for current (same lookup manualAnchorCandidate/isStale/summaryFor
 		// use).
-		syncProfileFromHistory(athlete, field);
+		syncProfileFromHistory(athlete, field, deleted > 0);
 		return entries.size();
 	}
 
@@ -739,13 +739,13 @@ public class ThresholdHistoryService {
 					null, null, false, false, false);
 			// The source may have disappeared before dispatch. A changed replay already synced the profile.
 			if (!result.changed()) {
-				syncProfileFromHistory(athlete, field);
+				syncProfileFromHistory(athlete, field, false);
 			}
 			onProgress.accept(1, 1);
 			return 0;
 		}
 
-		thresholdHistoryRepository.deleteByAthleteIdAndFieldAndCurrentFromGreaterThanEqualAndKindIn(
+		int deleted = thresholdHistoryRepository.deleteByAthleteIdAndFieldAndCurrentFromGreaterThanEqualAndKindIn(
 				athlete.getId(), field, fromDate, java.util.List.of(ThresholdHistoryKind.MEASURED));
 		List<ThresholdHistoryEntry> entries = calculator.replayFrom(athlete, field, fromDate, onProgress);
 		for (ThresholdHistoryEntry entry : entries) {
@@ -768,14 +768,25 @@ public class ThresholdHistoryService {
 
 		// Same current-row re-derivation as rebuildHistory - a still-valid manual row (kept, not
 		// deleted above) can be more recent than any measured row the tail replay just wrote.
-		syncProfileFromHistory(athlete, field);
+		syncProfileFromHistory(athlete, field, deleted > 0);
 		return entries.size();
 	}
 
-	private void syncProfileFromHistory(User athlete, ThresholdField field) {
+	/** Only the deletion transaction knows which fields lost a source before the job runs. */
+	public void syncAfterSourceDeletion(User athlete, java.util.Set<ThresholdField> fields) {
+		for (ThresholdField field : fields) {
+			syncProfileFromHistory(athlete, field, true);
+		}
+	}
+
+	private void syncProfileFromHistory(User athlete, ThresholdField field, boolean removed) {
 		ThresholdHistory current = thresholdHistoryRepository
 				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(athlete.getId(), field)
 				.orElse(null);
+		// An empty replay cannot invalidate a profile-only value.
+		if (current == null && !removed) {
+			return;
+		}
 		switch (field) {
 			case FTP -> athlete.setFtp(current != null ? current.getValueNumeric() : null);
 			case CRITICAL_RUN_POWER -> athlete.setCriticalRunPower(current != null ? current.getValueNumeric() : null);
