@@ -108,9 +108,9 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 			@Param("field") ThresholdField field, @Param("fromDate") LocalDate fromDate, @Param("toDate") LocalDate toDate);
 
 	// Export - oldest first (chronological), optionally narrowed to the fields a sport filter maps to.
-	List<ThresholdHistory> findByAthleteIdOrderByEffectiveFrom(String athleteId);
+	List<ThresholdHistory> findByAthleteIdOrderByEffectiveFromAscIdAsc(String athleteId);
 
-	List<ThresholdHistory> findByAthleteIdAndFieldInOrderByEffectiveFrom(String athleteId, Collection<ThresholdField> fields);
+	List<ThresholdHistory> findByAthleteIdAndFieldInOrderByEffectiveFromAscIdAsc(String athleteId, Collection<ThresholdField> fields);
 
 	// Export's "counts" metadata block - same filtered scope as the two finders above, just a
 	// count instead of materializing every row.

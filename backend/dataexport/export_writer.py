@@ -263,7 +263,7 @@ _SPORT_FOR_THRESHOLD_FIELD = {"ftp": "bike", "critical_run_power": "run", "thres
 def _threshold_history_qs(athlete_id: str, sport: str | None):
     from athletes.models import ThresholdHistory
 
-    qs = ThresholdHistory.objects.filter(athlete_id=athlete_id).order_by("effective_from")
+    qs = ThresholdHistory.objects.filter(athlete_id=athlete_id).order_by("effective_from", "id")
     if sport:
         fields = [f for f, s in _SPORT_FOR_THRESHOLD_FIELD.items() if s == sport]
         qs = qs.filter(field__in=fields)
@@ -302,6 +302,7 @@ def _write_threshold_history(
             "source_activity_id": entry.source_activity_id,
             "effective_from": entry.effective_from,
             "current_from": entry.current_from,
+            "is_correction_only": entry.is_correction_only,
             "kind": entry.kind,
         }
         for entry in _threshold_history_qs(athlete_id, sport)
