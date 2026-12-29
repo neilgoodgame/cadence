@@ -284,9 +284,9 @@ A `decayed` row is written only when the rounded value changes (section 3.4).
 **Checking history after a heart-rate repair.** An HR-only edit leaves running power
 alone. If an older repair changed it, save the history and check the sensor settings,
 power cap, manual overrides, duplicate status and excluded samples before rebuilding.
-On a deployment with the replay and decay fixes, rebuild running power from the earliest
-affected activity. Wait for the job to finish and check the measured anchor and decay
-rows against the eligible efforts. A lower qualifying effort can guide decay without
+On a deployment with the replay and decay fixes, rebuild running power history.
+Wait for the job to finish and check the measured anchor and decay rows against
+the eligible efforts. A lower qualifying effort can guide decay without
 replacing the anchor. If ratings still need refreshing, run **Recompute TSS** after
 the threshold rebuild. Check each run's zones, intensity and TSS against the threshold
 on its date. Today's profile value may differ.
