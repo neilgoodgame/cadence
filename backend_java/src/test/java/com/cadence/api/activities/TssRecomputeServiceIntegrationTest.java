@@ -132,9 +132,13 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		assertThat(userRepository.findById(athlete.getId()).orElseThrow().getFtp()).isEqualTo(230);
 	}
 
-	@Test
-	void deletingPaceSourceAlsoRebuildsRunningPower() {
-		User athlete = newAthlete("pace-769@example.cc", 250);
+	@ParameterizedTest
+	@org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+	void deletingPaceSourcePreservesProfileOnlyRunningPower(boolean decay) {
+		User athlete = newAthlete("pace-769-" + decay + "@example.cc", 250);
+		athlete.setCriticalRunPower(250);
+		athlete.setThresholdDecayEnabled(decay);
+		userRepository.save(athlete);
 		LocalDate day = LocalDate.now().minusDays(1);
 		Activity source = earlyActivity(athlete, Sport.RUN, day);
 		ThresholdHistory pace = new ThresholdHistory();
@@ -147,7 +151,9 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		pace.setCurrentFrom(day);
 		thresholdHistoryRepository.save(pace);
 		activityService.deleteActivity(source.getId());
-		assertRunningRebuild(athlete);
+		assertThat(jobs.findAll()).filteredOn(job -> job.getAthlete().getId().equals(athlete.getId()))
+				.singleElement().satisfies(job -> assertThat(job.getFields()).containsExactly("threshold_pace"));
+		assertThat(userRepository.findById(athlete.getId()).orElseThrow().getCriticalRunPower()).isEqualTo(250);
 	}
 
 	private void assertRunningRebuild(User athlete) {
@@ -178,6 +184,16 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		LocalDate day = LocalDate.now().minusDays(5);
 		Activity early = earlyActivity(athlete, sport, day);
 		Activity later = earlyActivity(athlete, sport, day.plusDays(3));
+		if (sport == Sport.RUN) {
+			ThresholdHistory pace = new ThresholdHistory();
+			pace.setAthlete(athlete);
+			pace.setField(ThresholdField.THRESHOLD_PACE);
+			pace.setKind(ThresholdHistoryKind.MANUAL);
+			pace.setValuePace("4:30");
+			pace.setEffectiveFrom(day);
+			pace.setCurrentFrom(day);
+			thresholdHistoryRepository.save(pace);
+		}
 		Activity parent = new Activity();
 		parent.setAthlete(athlete);
 		parent.setSport(Sport.MULTISPORT);

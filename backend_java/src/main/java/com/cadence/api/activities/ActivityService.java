@@ -412,7 +412,12 @@ public class ActivityService {
 		}
 		var affected = java.util.EnumSet.copyOf(fields);
 		if (fields.contains(ThresholdField.CRITICAL_RUN_POWER) || fields.contains(ThresholdField.THRESHOLD_PACE)) {
-			affected.addAll(ThresholdField.forSport(Sport.RUN));
+			// A companion field without history may have a legacy profile value to preserve.
+			for (ThresholdField field : ThresholdField.forSport(Sport.RUN)) {
+				if (!fields.contains(field) && thresholdHistoryRepository.firstCurrentFrom(athlete.getId(), field).isPresent()) {
+					affected.add(field);
+				}
+			}
 		}
 		LocalDate start = activity.getStartDate().atZone(ZoneOffset.UTC).toLocalDate();
 		var before = thresholdHistoryService.firstMeasurements(athlete);

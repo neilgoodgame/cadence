@@ -235,7 +235,10 @@ class Activity(PrefixedIDModel):
         # A run contributes to both power and pace, even when it only set one.
         running = {"critical_run_power", "threshold_pace"}
         if fields & running:
-            fields.update(running)
+            # Rebuilding a field with no history would erase a legacy profile value.
+            fields.update(
+                ThresholdHistory.objects.filter(athlete=athlete, field__in=running).values_list("field", flat=True)
+            )
         start = self.start_date.astimezone(UTC).date()
         before = first_measurements(athlete)
         deleted = super().delete(*args, **kwargs)

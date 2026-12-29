@@ -86,6 +86,9 @@ class RunningPowerSourceIngestionTest extends IntegrationTest {
 	@Test
 	void nativePreferenceIgnoresThisStrydOnlyFilesPowerEntirely() throws Exception {
 		User athlete = newAthlete("power-source-native@example.cc", RunningPowerSource.NATIVE);
+		athlete.setThresholdDecayEnabled(true);
+		athlete.setCriticalRunPower(250);
+		userRepository.save(athlete);
 
 		Activity activity = uploadStrydOnlyFixture(athlete);
 
@@ -93,6 +96,7 @@ class RunningPowerSourceIngestionTest extends IntegrationTest {
 		assertThat(recordRepository.findByActivityIdOrderByT(activity.getId()))
 				.allSatisfy(r -> assertThat(r.getPower()).isNull());
 		assertThat(activity.getNormPower()).isNull();
+		assertThat(userRepository.findById(athlete.getId()).orElseThrow().getCriticalRunPower()).isEqualTo(250);
 		assertThat(bestEffortRepository.findByAthleteIdAndKindAndActivityPrimaryActivityIsNullOrderByWindowAscValueDesc(
 				athlete.getId(), BestEffortKind.RUNNING_POWER)).isEmpty();
 		assertThat(zoneService.referenceFor(athlete, ZoneType.RUN_POWER, activity)).isNull();

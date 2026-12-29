@@ -362,18 +362,18 @@ def resimulate_suffix(
             )
         ThresholdHistory.objects.bulk_create(rows)
 
-        # The source may already have cascaded away before this replay started.
-        current = _latest_entry(athlete, field)
-        if field == "threshold_pace":
-            live_value = current.value_pace if current else ""
-        else:
-            live_value = current.value_numeric if current else None
-        setattr(athlete, field, live_value)
-        athlete.save(update_fields=[field])
-
+        # A deletion alone can restore a previous threshold or clear the last one.
         changed = bool(steps) or deleted > 0
         rerated_count, would_rerate = 0, []
         if changed:
+            current = _latest_entry(athlete, field)
+            if field == "threshold_pace":
+                live_value = current.value_pace if current else ""
+            else:
+                live_value = current.value_numeric if current else None
+            setattr(athlete, field, live_value)
+            athlete.save(update_fields=[field])
+
             # Load-bearing, not cosmetic (design doc 4.6) - without this, stored TSS/IF silently
             # drift from the ledger the moment a retroactive change happens (the exact failure
             # mode 4.4 calls out: "compute-on-read doesn't fit... TSS would still be built from

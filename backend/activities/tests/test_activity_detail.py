@@ -599,10 +599,22 @@ class DeletePowerSourceTests(TestCase):
         athlete.refresh_from_db()
         self.assertEqual(athlete.ftp, 230)
 
-    def test_pace_source_deletion_also_rebuilds_running_power(self):
-        from athletes.models import ThresholdRebuildJob
+    def test_pace_deletion_preserves_profile_only_power(self):
+        for decay in (False, True):
+            with self.subTest(decay=decay):
+                self.check_pace_deletion(decay)
 
-        athlete = User.objects.create_user(email="pace-769@example.cc", name="Athlete", password="x")
+    def check_pace_deletion(self, decay):
+        from athletes.models import ThresholdRebuildJob
+        from athletes.threshold_rebuild import run_job
+
+        athlete = User.objects.create_user(
+            email=f"pace-769-{decay}@example.cc",
+            name="Athlete",
+            password="x",
+            critical_run_power=250,
+            threshold_decay_enabled=decay,
+        )
         source = _make_activity(athlete, sport="run")
         day = source.start_date.date()
         ThresholdHistory.objects.create(
@@ -615,9 +627,13 @@ class DeletePowerSourceTests(TestCase):
             source_activity=source,
         )
         source.delete()
-        self.assertEqual(
-            ThresholdRebuildJob.objects.get(athlete=athlete).fields, ["critical_run_power", "threshold_pace"]
-        )
+        job = ThresholdRebuildJob.objects.get(athlete=athlete)
+        self.assertEqual(job.fields, ["threshold_pace"])
+        run_job(job.id)
+        job.refresh_from_db()
+        self.assertEqual(job.status, "ready")
+        athlete.refresh_from_db()
+        self.assertEqual(athlete.critical_run_power, 250)
 
     def test_delete_rebuilds_later_ratings_even_when_first_measurement_is_unchanged(self):
         from athletes.models import ThresholdRebuildJob
@@ -685,6 +701,15 @@ class DeletePowerSourceTests(TestCase):
         Record.objects.bulk_create(
             [Record(activity=later, t=t, ts=later.start_date + timedelta(seconds=t), power=200) for t in range(60)]
         )
+        if sport == "run":
+            ThresholdHistory.objects.create(
+                athlete=athlete,
+                field="threshold_pace",
+                kind="manual",
+                value_pace="4:30",
+                effective_from=start.date(),
+                current_from=start.date(),
+            )
         parent = _make_activity(athlete, sport="multisport", start_date=start + timedelta(days=1))
         for days, watts in [(1, 300), (2, 250)]:
             when = start + timedelta(days=days)

@@ -1257,6 +1257,10 @@ def rebuild_history_stream(athlete: User, field: str) -> Iterator[tuple[int, int
     # row (kept, not deleted above) can be more recent than any measured row the replay just
     # wrote, and _latest_entry already excludes a correction-only row from ever being mistaken
     # for current (same lookup _manual_anchor_candidate/is_stale use).
+    _sync_profile_from_history(athlete, field)
+
+
+def _sync_profile_from_history(athlete: User, field: str) -> None:
     current_row = _latest_entry(athlete, field)
     if field == "threshold_pace":
         setattr(athlete, field, current_row.value_pace if current_row is not None else "")
@@ -1286,7 +1290,10 @@ def rebuild_history_stream_from(athlete: User, field: str, from_date: date) -> I
     if athlete.threshold_decay_enabled:
         from .threshold_decay_recompute import resimulate_suffix
 
-        resimulate_suffix(athlete, field, from_date, rerate_activities=False)
+        result = resimulate_suffix(athlete, field, from_date, rerate_activities=False)
+        # A source deletion can precede the job. A changed replay already synced the profile.
+        if not result.changed:
+            _sync_profile_from_history(athlete, field)
         yield 1, 1
         return
 
@@ -1310,12 +1317,7 @@ def rebuild_history_stream_from(athlete: User, field: str, from_date: date) -> I
     )
     # Same current-row re-derivation as rebuild_history_stream - a still-valid manual row (kept,
     # not deleted above) can be more recent than any measured row the tail replay just wrote.
-    current_row = _latest_entry(athlete, field)
-    if field == "threshold_pace":
-        setattr(athlete, field, current_row.value_pace if current_row is not None else "")
-    else:
-        setattr(athlete, field, current_row.value_numeric if current_row is not None else None)
-    athlete.save(update_fields=[field])
+    _sync_profile_from_history(athlete, field)
 
 
 # --- Threshold suggestions: detection only (pure/read-only, like the rest of this module) -----

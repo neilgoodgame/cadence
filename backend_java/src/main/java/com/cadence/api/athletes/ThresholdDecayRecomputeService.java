@@ -325,21 +325,21 @@ public class ThresholdDecayRecomputeService {
 			thresholdHistoryRepository.save(row);
 		}
 
-		// The source may already have cascaded away before this replay started.
-		ThresholdHistory current = thresholdHistoryRepository
-				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(athlete.getId(), field)
-				.orElse(null);
-		switch (field) {
-			case FTP -> athlete.setFtp(current != null ? current.getValueNumeric() : null);
-			case CRITICAL_RUN_POWER -> athlete.setCriticalRunPower(current != null ? current.getValueNumeric() : null);
-			case THRESHOLD_PACE -> athlete.setThresholdPace(current != null ? current.getValuePace() : "");
-		}
-		userRepository.save(athlete);
-
+		// A deletion alone can restore a previous threshold or clear the last one.
 		boolean changed = !steps.isEmpty() || deleted > 0;
 		int reratedCount = 0;
 		List<ThresholdHistoryService.RerateDiff> wouldRerate = List.of();
 		if (changed) {
+			ThresholdHistory current = thresholdHistoryRepository
+					.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(athlete.getId(), field)
+					.orElse(null);
+			switch (field) {
+				case FTP -> athlete.setFtp(current != null ? current.getValueNumeric() : null);
+				case CRITICAL_RUN_POWER -> athlete.setCriticalRunPower(current != null ? current.getValueNumeric() : null);
+				case THRESHOLD_PACE -> athlete.setThresholdPace(current != null ? current.getValuePace() : "");
+			}
+			userRepository.save(athlete);
+
 			// Load-bearing, not cosmetic (design doc 4.6) - without this, stored TSS/IF silently
 			// drift from the ledger the moment a retroactive change happens (the exact failure
 			// mode 4.4 calls out: "compute-on-read doesn't fit... TSS would still be built from

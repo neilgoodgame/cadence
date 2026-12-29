@@ -713,15 +713,7 @@ public class ThresholdHistoryService {
 		// replay just wrote, and correctionOnlyFalse already excludes a correction-only row from
 		// ever being mistaken for current (same lookup manualAnchorCandidate/isStale/summaryFor
 		// use).
-		ThresholdHistory current = thresholdHistoryRepository
-				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(athlete.getId(), field)
-				.orElse(null);
-		switch (field) {
-			case FTP -> athlete.setFtp(current != null ? current.getValueNumeric() : null);
-			case CRITICAL_RUN_POWER -> athlete.setCriticalRunPower(current != null ? current.getValueNumeric() : null);
-			case THRESHOLD_PACE -> athlete.setThresholdPace(current != null ? current.getValuePace() : "");
-		}
-		userRepository.save(athlete);
+		syncProfileFromHistory(athlete, field);
 		return entries.size();
 	}
 
@@ -743,7 +735,12 @@ public class ThresholdHistoryService {
 			// Same delegation as rebuildHistory's decay branch, but from the given date rather
 			// than a cold start - resimulateSuffix's own seed lookups find the pre-fromDate
 			// state. rerateActivities=false: the caller re-rates once for all changed fields.
-			decayRecomputeService.resimulateSuffix(athlete, field, fromDate, LocalDate.now(), null, null, false, false, false);
+			var result = decayRecomputeService.resimulateSuffix(athlete, field, fromDate, LocalDate.now(),
+					null, null, false, false, false);
+			// The source may have disappeared before dispatch. A changed replay already synced the profile.
+			if (!result.changed()) {
+				syncProfileFromHistory(athlete, field);
+			}
 			onProgress.accept(1, 1);
 			return 0;
 		}
@@ -771,6 +768,11 @@ public class ThresholdHistoryService {
 
 		// Same current-row re-derivation as rebuildHistory - a still-valid manual row (kept, not
 		// deleted above) can be more recent than any measured row the tail replay just wrote.
+		syncProfileFromHistory(athlete, field);
+		return entries.size();
+	}
+
+	private void syncProfileFromHistory(User athlete, ThresholdField field) {
 		ThresholdHistory current = thresholdHistoryRepository
 				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(athlete.getId(), field)
 				.orElse(null);
@@ -780,7 +782,6 @@ public class ThresholdHistoryService {
 			case THRESHOLD_PACE -> athlete.setThresholdPace(current != null ? current.getValuePace() : "");
 		}
 		userRepository.save(athlete);
-		return entries.size();
 	}
 
 	private static Object valueOf(ThresholdField field, ThresholdHistory entry) {

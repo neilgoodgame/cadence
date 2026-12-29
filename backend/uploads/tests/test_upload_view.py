@@ -74,6 +74,28 @@ class ActivityUploadViewTests(TestCase):
 
 
 class HrBasedTssIngestionTests(TestCase):
+    def test_powerless_run_and_refresh_preserve_profile_only_values_with_decay(self):
+        from athletes.threshold_history import refresh_field
+
+        athlete = User.objects.create_user(
+            email="legacy-769@example.cc",
+            password="x",
+            name="Runner",
+            threshold_decay_enabled=True,
+            critical_run_power=250,
+            threshold_pace="4:30",
+        )
+        content = build_gpx(datetime(2026, 6, 13, 6, tzinfo=UTC), sport="running", duration_s=60, hr=140)
+        client = _bearer_client(athlete)
+        response = client.post("/v1/activities", {"file": SimpleUploadedFile("run.gpx", content)}, format="multipart")
+        self.assertTrue(client.get(f"/v1/uploads/{response.json()['id']}").json()["activity_id"])
+        athlete.refresh_from_db()
+        self.assertEqual((athlete.critical_run_power, athlete.threshold_pace), (250, "4:30"))
+        for field in ("critical_run_power", "threshold_pace"):
+            refresh_field(athlete, field)
+        athlete.refresh_from_db()
+        self.assertEqual((athlete.critical_run_power, athlete.threshold_pace), (250, "4:30"))
+
     def test_gpx_run_without_power_uses_hr_zone_fallback(self):
         athlete = User.objects.create_user(email="hr@example.cc", password="x", name="HR Athlete", lthr=160)
         start = datetime(2026, 6, 13, 6, 0, tzinfo=UTC)
