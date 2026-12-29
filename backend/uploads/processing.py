@@ -1102,8 +1102,7 @@ def rebuild_ledgers(
     if dated_power and "threshold_pace" not in selected:
         refresh_dependent_pace(athlete, "critical_run_power", date.today())
     if selected:
-        # A reader could repopulate the cache from the old ledger until commit.
-        transaction.on_commit(lambda: threshold_suggestions.invalidate(athlete.id))
+        threshold_suggestions.invalidate_after_commit(athlete.id)
     return power_fallback_before(athlete, selected, from_date) if from_date else {}
 
 

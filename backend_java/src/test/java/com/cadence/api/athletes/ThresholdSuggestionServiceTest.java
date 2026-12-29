@@ -71,6 +71,24 @@ class ThresholdSuggestionServiceTest extends IntegrationTest {
 		return activity;
 	}
 
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void deleteRefreshesCachedSuggestions(boolean deleteAll) {
+		User athlete = newAthlete("delete-cache-779-" + deleteAll + "@example.cc", 200);
+		Activity ride = newPowerActivity(athlete, Instant.now().minusSeconds(5 * 86400L), 500, 1200);
+		String key = "ftp:rejected:" + ride.getId();
+		assertThat(service.listSuggestions(athlete)).extracting(ThresholdSuggestionResponse::id).contains(key);
+
+		if (deleteAll) {
+			activities.deleteAllActivities(athlete.getId());
+		}
+		else {
+			activities.deleteActivity(ride.getId());
+		}
+
+		assertThat(service.listSuggestions(athlete)).extracting(ThresholdSuggestionResponse::id).doesNotContain(key);
+	}
+
 	@Test
 	void duplicateChangesRefreshCachedSuggestions() {
 		User athlete = newAthlete("duplicate-cache-620@example.cc", 200);
