@@ -177,6 +177,17 @@ public class ThresholdHistoryService {
 	}
 
 	void rerateChangedPower(User athlete, ThresholdField field, Integer before, boolean refreshPace) {
+		rerateChangedPower(athlete, field, before, refreshPace, null);
+	}
+
+	/** The queued rebuild handles pace and all ratings from the deletion date onward. */
+	public void rerateBeforeDeletion(User athlete, FirstMeasurements before, LocalDate start) {
+		Instant until = start.atStartOfDay(ZoneOffset.UTC).toInstant();
+		rerateChangedPower(athlete, ThresholdField.FTP, before.ftp(), false, until);
+		rerateChangedPower(athlete, ThresholdField.CRITICAL_RUN_POWER, before.runPower(), false, until);
+	}
+
+	private void rerateChangedPower(User athlete, ThresholdField field, Integer before, boolean refreshPace, Instant until) {
 		if (Objects.equals(before, firstPower(athlete, field))) {
 			return;
 		}
@@ -185,6 +196,9 @@ public class ThresholdHistoryService {
 		}
 		Instant cutoff = thresholdHistoryRepository.firstCurrentFrom(athlete.getId(), field)
 				.map(day -> day.atStartOfDay(ZoneOffset.UTC).toInstant()).orElse(null);
+		if (until != null && (cutoff == null || until.isBefore(cutoff))) {
+			cutoff = until;
+		}
 		for (Activity earlier : activityRepository.findBeforePowerHistory(athlete.getId(), sportFor(field), cutoff)) {
 			if (tssRecomputeService.rate(earlier, athlete)) {
 				activityRepository.save(earlier);
@@ -699,15 +713,7 @@ public class ThresholdHistoryService {
 		// replay just wrote, and correctionOnlyFalse already excludes a correction-only row from
 		// ever being mistaken for current (same lookup manualAnchorCandidate/isStale/summaryFor
 		// use).
-		ThresholdHistory current = thresholdHistoryRepository
-				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(athlete.getId(), field)
-				.orElse(null);
-		switch (field) {
-			case FTP -> athlete.setFtp(current != null ? current.getValueNumeric() : null);
-			case CRITICAL_RUN_POWER -> athlete.setCriticalRunPower(current != null ? current.getValueNumeric() : null);
-			case THRESHOLD_PACE -> athlete.setThresholdPace(current != null ? current.getValuePace() : "");
-		}
-		userRepository.save(athlete);
+		syncProfileFromHistory(athlete, field);
 		return entries.size();
 	}
 
@@ -729,7 +735,12 @@ public class ThresholdHistoryService {
 			// Same delegation as rebuildHistory's decay branch, but from the given date rather
 			// than a cold start - resimulateSuffix's own seed lookups find the pre-fromDate
 			// state. rerateActivities=false: the caller re-rates once for all changed fields.
-			decayRecomputeService.resimulateSuffix(athlete, field, fromDate, LocalDate.now(), null, null, false, false, false);
+			var result = decayRecomputeService.resimulateSuffix(athlete, field, fromDate, LocalDate.now(),
+					null, null, false, false, false);
+			// The source may have disappeared before dispatch. A changed replay already synced the profile.
+			if (!result.changed()) {
+				syncProfileFromHistory(athlete, field);
+			}
 			onProgress.accept(1, 1);
 			return 0;
 		}
@@ -757,6 +768,11 @@ public class ThresholdHistoryService {
 
 		// Same current-row re-derivation as rebuildHistory - a still-valid manual row (kept, not
 		// deleted above) can be more recent than any measured row the tail replay just wrote.
+		syncProfileFromHistory(athlete, field);
+		return entries.size();
+	}
+
+	private void syncProfileFromHistory(User athlete, ThresholdField field) {
 		ThresholdHistory current = thresholdHistoryRepository
 				.findFirstByAthleteIdAndFieldAndCorrectionOnlyFalseOrderByEffectiveFromDescIdDesc(athlete.getId(), field)
 				.orElse(null);
@@ -766,7 +782,6 @@ public class ThresholdHistoryService {
 			case THRESHOLD_PACE -> athlete.setThresholdPace(current != null ? current.getValuePace() : "");
 		}
 		userRepository.save(athlete);
-		return entries.size();
 	}
 
 	private static Object valueOf(ThresholdField field, ThresholdHistory entry) {

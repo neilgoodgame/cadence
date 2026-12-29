@@ -1,3 +1,5 @@
+from datetime import UTC
+
 from django.contrib.postgres.fields import ArrayField
 from django.db import models, transaction
 from django.utils import timezone
@@ -216,14 +218,32 @@ class Activity(PrefixedIDModel):
             return super().delete(*args, **kwargs)
 
         from athletes import rebuild_lock
+        from athletes.models import ThresholdHistory
+        from athletes.threshold_rebuild import queue_threshold_rebuild
         from athletes.zones import first_measurements
         from uploads.processing import rerate_first_measurements
 
         rebuild_lock.acquire(self.athlete_id)
         athlete = self.athlete
+        # Capture the affected fields before the database removes the source rows.
+        sources = models.Q(source_activity_id=self.pk)
+        if self.sport == "multisport":
+            sources |= models.Q(source_activity__parent_activity_id=self.pk)
+        fields = set(ThresholdHistory.objects.filter(sources, athlete=athlete).values_list("field", flat=True))
+        if not fields:
+            return super().delete(*args, **kwargs)
+        # A run contributes to both power and pace, even when it only set one.
+        running = {"critical_run_power", "threshold_pace"}
+        if fields & running:
+            # Rebuilding a field with no history would erase a legacy profile value.
+            fields.update(
+                ThresholdHistory.objects.filter(athlete=athlete, field__in=running).values_list("field", flat=True)
+            )
+        start = self.start_date.astimezone(UTC).date()
         before = first_measurements(athlete)
         deleted = super().delete(*args, **kwargs)
-        rerate_first_measurements(athlete, before)
+        rerate_first_measurements(athlete, before, refresh_pace=False, until=start)
+        queue_threshold_rebuild(athlete, None, fields, start, dispatch_after_commit=True)
         return deleted
 
     def matches_running_power_preference(self, athlete: User) -> bool:

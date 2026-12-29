@@ -570,6 +570,110 @@ class ActivityThresholdHistoryFieldTests(TestCase):
 
 
 class DeletePowerSourceTests(TestCase):
+    def test_deleting_only_measurement_restores_manual_profile_with_decay(self):
+        from athletes.models import ThresholdRebuildJob
+        from athletes.threshold_rebuild import run_job
+
+        athlete = User.objects.create_user(
+            email="profile-769@example.cc", name="Athlete", password="x", threshold_decay_enabled=True, ftp=285
+        )
+        start = datetime.now(UTC) - timedelta(days=1)
+        source = _make_activity(athlete, sport="bike", start_date=start)
+        for days, watts in [(1, 230), (0, 285)]:
+            day = start.date() - timedelta(days=days)
+            ThresholdHistory.objects.create(
+                athlete=athlete,
+                field="ftp",
+                kind="manual" if days else "measured",
+                value_numeric=watts,
+                effective_from=day,
+                current_from=day,
+                source_activity=None if days else source,
+            )
+        source.delete()
+        job = ThresholdRebuildJob.objects.get(athlete=athlete)
+        run_job(job.id)
+        job.refresh_from_db()
+        self.assertEqual(job.status, "ready")
+        self.assertEqual(ThresholdHistory.objects.get(athlete=athlete, field="ftp").value_numeric, 230)
+        athlete.refresh_from_db()
+        self.assertEqual(athlete.ftp, 230)
+
+    def test_pace_deletion_preserves_profile_only_power(self):
+        for decay in (False, True):
+            with self.subTest(decay=decay):
+                self.check_pace_deletion(decay)
+
+    def check_pace_deletion(self, decay):
+        from athletes.models import ThresholdRebuildJob
+        from athletes.threshold_rebuild import run_job
+
+        athlete = User.objects.create_user(
+            email=f"pace-769-{decay}@example.cc",
+            name="Athlete",
+            password="x",
+            critical_run_power=250,
+            threshold_decay_enabled=decay,
+        )
+        source = _make_activity(athlete, sport="run")
+        day = source.start_date.date()
+        ThresholdHistory.objects.create(
+            athlete=athlete,
+            field="threshold_pace",
+            kind="measured",
+            value_pace="4:30",
+            effective_from=day,
+            current_from=day,
+            source_activity=source,
+        )
+        source.delete()
+        job = ThresholdRebuildJob.objects.get(athlete=athlete)
+        self.assertEqual(job.fields, ["threshold_pace"])
+        run_job(job.id)
+        job.refresh_from_db()
+        self.assertEqual(job.status, "ready")
+        athlete.refresh_from_db()
+        self.assertEqual(athlete.critical_run_power, 250)
+
+    def test_delete_rebuilds_later_ratings_even_when_first_measurement_is_unchanged(self):
+        from athletes.models import ThresholdRebuildJob
+        from athletes.threshold_rebuild import run_job
+        from uploads.processing import recompute_tss_for_athlete
+
+        athlete = User.objects.create_user(email="later-769@example.cc", name="Athlete", password="x", ftp=285)
+        start = datetime(2026, 1, 2, 7, tzinfo=UTC)
+        first = _make_activity(athlete, sport="bike", start_date=start - timedelta(days=1))
+        source = _make_activity(athlete, sport="bike", start_date=start)
+        for activity, watts in [(first, 200), (source, 285)]:
+            day = activity.start_date.date()
+            ThresholdHistory.objects.create(
+                athlete=athlete,
+                field="ftp",
+                kind="measured",
+                value_numeric=watts,
+                effective_from=day,
+                current_from=day,
+                source_activity=activity,
+            )
+        later = _make_activity(athlete, sport="bike", start_date=start + timedelta(days=1), moving_time=3600)
+        Record.objects.bulk_create(
+            [Record(activity=later, t=t, ts=later.start_date + timedelta(seconds=t), power=200) for t in range(60)]
+        )
+        recompute_tss_for_athlete(athlete)
+        later.refresh_from_db()
+        self.assertEqual((later.tss, later.intensity), (49, 0.702))
+        client = _bearer_client(athlete)
+        self.assertEqual(client.delete(f"/v1/activities/{source.id}").status_code, 204)
+        job = ThresholdRebuildJob.objects.get(athlete=athlete)
+        self.assertEqual((job.activity_id, job.fields, job.from_date), (None, ["ftp"], start.date()))
+        run_job(job.id)
+        job.refresh_from_db()
+        self.assertEqual(job.status, "ready")
+        later.refresh_from_db()
+        self.assertEqual((later.tss, later.intensity), (100, 1.0))
+        self.assertEqual(client.delete(f"/v1/activities/{later.id}").status_code, 204)
+        self.assertEqual(ThresholdRebuildJob.objects.filter(athlete=athlete).count(), 1)
+
     def test_deleting_first_measurement_uses_next_then_clears_rating(self):
         for sport, field in (("bike", "ftp"), ("run", "critical_run_power")):
             for decay in (False, True):
@@ -577,6 +681,8 @@ class DeletePowerSourceTests(TestCase):
                     self.check_deletion(sport, field, decay)
 
     def check_deletion(self, sport, field, decay):
+        from athletes.models import ThresholdRebuildJob
+        from athletes.threshold_rebuild import run_job
         from uploads.processing import recompute_tss_for_athlete
 
         athlete = User.objects.create_user(
@@ -586,11 +692,24 @@ class DeletePowerSourceTests(TestCase):
             threshold_decay_enabled=decay,
             **{field: 250},
         )
-        start = datetime(2026, 1, 1, 7, tzinfo=UTC)
+        start = datetime.now(UTC) - timedelta(days=5)
         early = _make_activity(athlete, sport=sport, start_date=start, moving_time=3600)
         Record.objects.bulk_create(
             [Record(activity=early, t=t, ts=start + timedelta(seconds=t), power=200) for t in range(60)]
         )
+        later = _make_activity(athlete, sport=sport, start_date=start + timedelta(days=3), moving_time=3600)
+        Record.objects.bulk_create(
+            [Record(activity=later, t=t, ts=later.start_date + timedelta(seconds=t), power=200) for t in range(60)]
+        )
+        if sport == "run":
+            ThresholdHistory.objects.create(
+                athlete=athlete,
+                field="threshold_pace",
+                kind="manual",
+                value_pace="4:30",
+                effective_from=start.date(),
+                current_from=start.date(),
+            )
         parent = _make_activity(athlete, sport="multisport", start_date=start + timedelta(days=1))
         for days, watts in [(1, 300), (2, 250)]:
             when = start + timedelta(days=days)
@@ -606,6 +725,18 @@ class DeletePowerSourceTests(TestCase):
                 current_from=when.date(),
                 source_activity=source,
             )
+        # A rebuild must be able to rediscover the surviving 250 W measurement.
+        Record.objects.bulk_create(
+            [
+                Record(
+                    activity=source,
+                    t=t,
+                    ts=source.start_date + timedelta(seconds=t),
+                    power=263 if sport == "bike" else 250,
+                )
+                for t in range(1200 if sport == "bike" else 3600)
+            ]
+        )
         recompute_tss_for_athlete(athlete)
         early.refresh_from_db()
         self.assertEqual((early.tss, early.intensity), (44, 0.667))
@@ -613,9 +744,19 @@ class DeletePowerSourceTests(TestCase):
         self.assertEqual(client.delete(f"/v1/activities/{parent.id}").status_code, 204)
         early.refresh_from_db()
         self.assertEqual((early.tss, early.intensity), (64, 0.8))
+        jobs = ThresholdRebuildJob.objects.filter(athlete=athlete)
+        job = jobs.get()
+        self.assertEqual(job.fields, [field] if sport == "bike" else ["critical_run_power", "threshold_pace"])
+        run_job(job.id)
+        later.refresh_from_db()
+        self.assertEqual((later.tss, later.intensity), (64, 0.8))
         if decay:
             source.delete()
         else:
             self.assertEqual(client.delete(f"/v1/activities/{source.id}").status_code, 204)
         early.refresh_from_db()
         self.assertEqual((early.tss, early.intensity), (0, None))
+        run_job(jobs.get(status="queued").id)
+        later.refresh_from_db()
+        self.assertEqual((later.tss, later.intensity), (0, None))
+        self.assertEqual(jobs.filter(status="ready").count(), 2)

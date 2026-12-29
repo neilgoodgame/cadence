@@ -881,7 +881,9 @@ def rate_activity(
 
 
 @transaction.atomic
-def rerate_first_measurements(athlete: User, before: dict[str, int | None], *, refresh_pace: bool = True) -> None:
+def rerate_first_measurements(
+    athlete: User, before: dict[str, int | None], *, refresh_pace: bool = True, until: date | None = None
+) -> None:
     """Compare watts, not the source. An upload can promote an older effort or a multisport leg."""
     from athletes import rebuild_lock
     from athletes.threshold_history import refresh_dependent_pace
@@ -902,6 +904,8 @@ def rerate_first_measurements(athlete: User, before: dict[str, int | None], *, r
         )
         if cutoff:
             candidates = candidates.filter(start_date__date__lt=cutoff.current_from)
+        if until is not None:
+            candidates = candidates.filter(start_date__date__lt=until)
         for activity in candidates:
             rerate_activity(activity, athlete)
 

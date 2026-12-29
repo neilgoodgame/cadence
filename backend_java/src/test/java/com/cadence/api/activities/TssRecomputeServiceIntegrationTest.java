@@ -6,6 +6,7 @@ import com.cadence.api.athletes.ThresholdField;
 import com.cadence.api.athletes.ThresholdHistory;
 import com.cadence.api.athletes.ThresholdHistoryKind;
 import com.cadence.api.athletes.ThresholdHistoryRepository;
+import com.cadence.api.athletes.ThresholdRebuildJobRepository;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.support.IntegrationTest;
 import com.cadence.api.users.User;
@@ -107,6 +108,72 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		return early;
 	}
 
+	@Autowired
+	private ThresholdRebuildJobRepository jobs;
+
+	@Test
+	void deletingOnlyMeasurementRestoresManualProfileWithDecay() {
+		User athlete = newAthlete("profile-769@example.cc", 285);
+		athlete.setThresholdDecayEnabled(true);
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.now().minusDays(1);
+		ThresholdHistory manual = new ThresholdHistory();
+		manual.setAthlete(athlete);
+		manual.setField(ThresholdField.FTP);
+		manual.setKind(ThresholdHistoryKind.MANUAL);
+		manual.setValueNumeric(230);
+		manual.setEffectiveFrom(day.minusDays(1));
+		manual.setCurrentFrom(day.minusDays(1));
+		thresholdHistoryRepository.save(manual);
+		Activity source = newRideWithConstantPower(athlete, day.atStartOfDay(ZoneOffset.UTC).toInstant(), 285, 300, 60);
+		activityService.deleteActivity(source.getId());
+		assertThat(thresholdHistoryRepository.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(
+				athlete.getId(), ThresholdField.FTP)).extracting(ThresholdHistory::getValueNumeric).containsExactly(230);
+		assertThat(userRepository.findById(athlete.getId()).orElseThrow().getFtp()).isEqualTo(230);
+	}
+
+	@ParameterizedTest
+	@org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+	void deletingPaceSourcePreservesProfileOnlyRunningPower(boolean decay) {
+		User athlete = newAthlete("pace-769-" + decay + "@example.cc", 250);
+		athlete.setCriticalRunPower(250);
+		athlete.setThresholdDecayEnabled(decay);
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.now().minusDays(1);
+		Activity source = earlyActivity(athlete, Sport.RUN, day);
+		ThresholdHistory pace = new ThresholdHistory();
+		pace.setAthlete(athlete);
+		pace.setField(ThresholdField.THRESHOLD_PACE);
+		pace.setKind(ThresholdHistoryKind.MEASURED);
+		pace.setValuePace("4:30");
+		pace.setSourceActivity(source);
+		pace.setEffectiveFrom(day);
+		pace.setCurrentFrom(day);
+		thresholdHistoryRepository.save(pace);
+		activityService.deleteActivity(source.getId());
+		assertThat(jobs.findAll()).filteredOn(job -> job.getAthlete().getId().equals(athlete.getId()))
+				.singleElement().satisfies(job -> assertThat(job.getFields()).containsExactly("threshold_pace"));
+		assertThat(userRepository.findById(athlete.getId()).orElseThrow().getCriticalRunPower()).isEqualTo(250);
+	}
+
+	private void assertRunningRebuild(User athlete) {
+		assertThat(jobs.findAll()).filteredOn(job -> job.getAthlete().getId().equals(athlete.getId()))
+				.singleElement().satisfies(job -> assertThat(job.getFields()).containsExactly("critical_run_power", "threshold_pace"));
+	}
+
+	@Test
+	void deletingLaterMeasurementRestoresPreviousPower() {
+		User athlete = newAthlete("later-769@example.cc", 285);
+		LocalDate day = LocalDate.now().minusDays(2);
+		newRideWithConstantPower(athlete, day.minusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant(), 200, 200, 60);
+		Activity source = newRideWithConstantPower(athlete, day.atStartOfDay(ZoneOffset.UTC).toInstant(), 285, 300, 60);
+		Activity later = earlyActivity(athlete, Sport.BIKE, day.plusDays(1));
+		tssRecomputeService.recomputeForAthlete(athlete);
+		assertRating(later, 49, 0.702);
+		activityService.deleteActivity(source.getId());
+		assertRating(later, 100, 1.0);
+	}
+
 	@ParameterizedTest
 	@CsvSource({"BIKE,false", "BIKE,true", "RUN,false", "RUN,true"})
 	void deletingFirstMeasurementUsesNextThenClearsRating(Sport sport, boolean decay) {
@@ -116,6 +183,17 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		userRepository.save(athlete);
 		LocalDate day = LocalDate.now().minusDays(5);
 		Activity early = earlyActivity(athlete, sport, day);
+		Activity later = earlyActivity(athlete, sport, day.plusDays(3));
+		if (sport == Sport.RUN) {
+			ThresholdHistory pace = new ThresholdHistory();
+			pace.setAthlete(athlete);
+			pace.setField(ThresholdField.THRESHOLD_PACE);
+			pace.setKind(ThresholdHistoryKind.MANUAL);
+			pace.setValuePace("4:30");
+			pace.setEffectiveFrom(day);
+			pace.setCurrentFrom(day);
+			thresholdHistoryRepository.save(pace);
+		}
 		Activity parent = new Activity();
 		parent.setAthlete(athlete);
 		parent.setSport(Sport.MULTISPORT);
@@ -131,7 +209,21 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 			source.setName("Source");
 			source.setStartDate(day.atStartOfDay(ZoneOffset.UTC).toInstant());
 			source.setParentActivity(watts == 300 ? parent : null);
+			source.setMovingTime(3600);
 			source = activityRepository.save(source);
+			if (watts == 250) {
+				// The inline rebuild must be able to rediscover the surviving measurement.
+				var samples = new java.util.ArrayList<Record>();
+				for (int t = 0; t < (sport == Sport.BIKE ? 1200 : 3600); t++) {
+					Record sample = new Record();
+					sample.setActivity(source);
+					sample.setId(new RecordId(source.getId(), source.getStartDate().plusSeconds(t)));
+					sample.setT(t);
+					sample.setPower(sport == Sport.BIKE ? 263 : 250);
+					samples.add(sample);
+				}
+				recordRepository.saveAll(samples);
+			}
 			ThresholdHistory entry = new ThresholdHistory();
 			entry.setAthlete(athlete);
 			entry.setField(sport == Sport.BIKE ? ThresholdField.FTP : ThresholdField.CRITICAL_RUN_POWER);
@@ -145,9 +237,14 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		tssRecomputeService.recomputeForAthlete(athlete);
 		assertRating(early, 44, 0.667);
 		activityService.deleteActivity(parent.getId());
+		if (sport == Sport.RUN) {
+			assertRunningRebuild(athlete);
+		}
 		assertRating(early, 64, 0.8);
+		assertRating(later, 64, 0.8);
 		activityService.deleteActivity(source.getId());
 		assertRating(early, 0, null);
+		assertRating(later, 0, null);
 	}
 
 	private void assertRating(Activity activity, int tss, Double intensity) {
