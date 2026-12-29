@@ -962,6 +962,52 @@ class GatherPreviewStepsTests(TestCase):
 class IncrementalMatchesRebuildTests(TestCase):
     """Issue #732: the daily job's ledger and a cold rebuild of it must agree."""
 
+    def test_running_history_and_ratings_survive_hr_repair_and_repeated_replay(self):
+        from athletes.threshold_history import is_stale
+        from athletes.zones import reference_for
+        from uploads.processing import recompute_after_duplicate_change, recompute_tss_for_athlete
+
+        athlete = _decay_athlete(threshold_window_days=112, threshold_decay_tau_days=28)
+        field = "critical_run_power"
+        start = datetime.now(UTC).replace(hour=7, minute=0, second=0, microsecond=0) - timedelta(days=330)
+        runs = {}
+        for day, watts in [(0, 200), (10, 330), (265, 270), (285, 268)]:
+            when = start + timedelta(days=day)
+            duration = 60 if day == 0 else 3600
+            run = Activity.objects.create(
+                athlete=athlete, sport="run", name="Run", start_date=when, moving_time=duration
+            )
+            Record.objects.bulk_create(
+                [
+                    Record(activity=run, t=t, ts=when + timedelta(seconds=t), power=watts, heartrate=140)
+                    for t in range(duration)
+                ]
+            )
+            runs[day] = run
+            recompute_for_activity(run)
+        recompute_tss_for_athlete(athlete)
+
+        def snapshot():
+            athlete.refresh_from_db()
+            recent = runs[285]
+            recent.refresh_from_db()
+            rows = ThresholdHistory.objects.filter(athlete=athlete, field=field).order_by("current_from", "id")
+            return (
+                athlete.critical_run_power,
+                reference_for(athlete, "run_power", recent),
+                recent.intensity,
+                recent.tss,
+                is_stale(athlete, field),
+                list(rows.values_list("kind", "effective_from", "current_from", "value_numeric", "source_activity_id")),
+            )
+
+        before = snapshot()
+        runs[0].records.filter(t__lt=10).update(hr_excluded=True)
+        for _ in range(2):
+            recompute_after_duplicate_change(athlete, [field], start.date())
+            self.assertEqual(snapshot(), before)
+        self.assertEqual(before[:5], (272, 280, 0.957, 92, True))
+
     def test_daily_resimulation_equals_a_rebuild_from_the_first_activity(self):
         athlete = _decay_athlete(email="decay-732@example.cc")
         day0 = date(2026, 1, 1)

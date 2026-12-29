@@ -922,6 +922,68 @@ class ThresholdDecayRecomputeServiceIntegrationTest extends IntegrationTest {
 		}
 	}
 
+	@Autowired
+	private ZoneService zones;
+
+	@Test
+	void runningHistoryAndRatingsSurviveHrRepairAndRepeatedReplay() {
+		User athlete = newDecayAthlete("hr-replay-732@example.cc");
+		athlete.setThresholdWindowDays(112);
+		athlete.setThresholdDecayTauDays(28);
+		userRepository.save(athlete);
+		LocalDate start = LocalDate.now().minusDays(330);
+		var runs = new java.util.HashMap<Integer, Activity>();
+		var repair = new java.util.ArrayList<Record>();
+		for (int[] effort : new int[][] {{0,200}, {10,330}, {265,270}, {285,268}}) {
+			Activity run = ratingActivity(athlete, Sport.RUN, start.plusDays(effort[0]));
+			run.setMovingTime(effort[0] == 0 ? 60 : 3600);
+			activityRepository.save(run);
+			var samples = new java.util.ArrayList<Record>();
+			for (int t = 0; t < run.getMovingTime(); t++) {
+				Record sample = new Record();
+				sample.setActivity(run);
+				sample.setId(new RecordId(run.getId(), run.getStartDate().plusSeconds(t)));
+				sample.setT(t);
+				sample.setPower(effort[1]);
+				sample.setHeartrate(140);
+				samples.add(sample);
+			}
+			recordRepository.saveAll(samples);
+			if (effort[0] == 0) {
+				repair.addAll(samples.subList(0, 10));
+			}
+			runs.put(effort[0], run);
+			thresholdHistoryService.recomputeForActivity(run);
+		}
+		tss.recomputeForAthlete(athlete);
+		ThresholdField field = ThresholdField.CRITICAL_RUN_POWER;
+		var before = runLedger(athlete);
+		for (int i = 0; i <= 2; i++) {
+			if (i > 0) {
+				activityService.recomputeAfterDuplicateChange(athlete, Set.of(field), start);
+			}
+			assertThat(runLedger(athlete)).isEqualTo(before);
+			User saved = userRepository.findById(athlete.getId()).orElseThrow();
+			Activity recent = activityRepository.findById(runs.get(285).getId()).orElseThrow();
+			assertThat(saved.getCriticalRunPower()).isEqualTo(272);
+			assertThat(zones.referenceFor(saved, ZoneType.RUN_POWER, recent)).isEqualTo(280.0);
+			assertThat(recent.getIntensity()).isEqualTo(0.957);
+			assertThat(recent.getTss()).isEqualTo(92);
+			assertThat(thresholdHistoryService.isStale(saved, field, LocalDate.now())).isTrue();
+			if (i == 0) {
+				repair.forEach(sample -> sample.setHrExcluded(true));
+				recordRepository.saveAll(repair);
+			}
+		}
+	}
+
+	private List<String> runLedger(User athlete) {
+		return thresholdHistoryRepository.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(
+				athlete.getId(), ThresholdField.CRITICAL_RUN_POWER).stream()
+				.map(r -> r.getKind() + " " + r.getEffectiveFrom() + " " + r.getCurrentFrom() + " " + r.getValueNumeric()
+						+ " " + (r.getSourceActivity() == null ? "" : r.getSourceActivity().getId())).toList();
+	}
+
 	private List<String> ledgerOf(User athlete) {
 		return thresholdHistoryRepository
 				.findByAthleteIdAndFieldOrderByEffectiveFromDescIdDesc(athlete.getId(), ThresholdField.FTP).stream()
