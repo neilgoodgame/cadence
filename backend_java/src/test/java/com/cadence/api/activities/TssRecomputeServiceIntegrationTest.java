@@ -85,14 +85,10 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		return activity;
 	}
 
-	@ParameterizedTest
-	@CsvSource({"BIKE,false", "BIKE,true", "RUN,false", "RUN,true"})
-	void beforeHistoryOnlyMeasurementsCanSupplyPower(Sport sport, boolean decay) {
-		User athlete = newAthlete("history-765-" + sport + "-" + decay + "@example.cc", 300);
-		athlete.setThresholdDecayEnabled(decay);
-		athlete.setCriticalRunPower(300);
-		userRepository.save(athlete);
-		LocalDate day = LocalDate.now().minusDays(5);
+	@Autowired
+	private ActivityService activityService;
+
+	private Activity earlyActivity(User athlete, Sport sport, LocalDate day) {
 		Activity early = new Activity();
 		early.setAthlete(athlete);
 		early.setSport(sport);
@@ -108,6 +104,67 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 			sample.setPower(200);
 			recordRepository.save(sample);
 		}
+		return early;
+	}
+
+	@ParameterizedTest
+	@CsvSource({"BIKE,false", "BIKE,true", "RUN,false", "RUN,true"})
+	void deletingFirstMeasurementUsesNextThenClearsRating(Sport sport, boolean decay) {
+		User athlete = newAthlete("delete-767-" + sport + "-" + decay + "@example.cc", 250);
+		athlete.setCriticalRunPower(250);
+		athlete.setThresholdDecayEnabled(decay);
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.now().minusDays(5);
+		Activity early = earlyActivity(athlete, sport, day);
+		Activity parent = new Activity();
+		parent.setAthlete(athlete);
+		parent.setSport(Sport.MULTISPORT);
+		parent.setName("Race");
+		parent.setStartDate(day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant());
+		parent = activityRepository.save(parent);
+		Activity source = null;
+		for (int watts : java.util.List.of(300, 250)) {
+			day = day.plusDays(1);
+			source = new Activity();
+			source.setAthlete(athlete);
+			source.setSport(sport);
+			source.setName("Source");
+			source.setStartDate(day.atStartOfDay(ZoneOffset.UTC).toInstant());
+			source.setParentActivity(watts == 300 ? parent : null);
+			source = activityRepository.save(source);
+			ThresholdHistory entry = new ThresholdHistory();
+			entry.setAthlete(athlete);
+			entry.setField(sport == Sport.BIKE ? ThresholdField.FTP : ThresholdField.CRITICAL_RUN_POWER);
+			entry.setKind(ThresholdHistoryKind.MEASURED);
+			entry.setSourceActivity(source);
+			entry.setValueNumeric(watts);
+			entry.setEffectiveFrom(day);
+			entry.setCurrentFrom(day);
+			thresholdHistoryRepository.save(entry);
+		}
+		tssRecomputeService.recomputeForAthlete(athlete);
+		assertRating(early, 44, 0.667);
+		activityService.deleteActivity(parent.getId());
+		assertRating(early, 64, 0.8);
+		activityService.deleteActivity(source.getId());
+		assertRating(early, 0, null);
+	}
+
+	private void assertRating(Activity activity, int tss, Double intensity) {
+		Activity rated = activityRepository.findById(activity.getId()).orElseThrow();
+		assertThat(rated.getTss()).isEqualTo(tss);
+		assertThat(rated.getIntensity()).isEqualTo(intensity);
+	}
+
+	@ParameterizedTest
+	@CsvSource({"BIKE,false", "BIKE,true", "RUN,false", "RUN,true"})
+	void beforeHistoryOnlyMeasurementsCanSupplyPower(Sport sport, boolean decay) {
+		User athlete = newAthlete("history-765-" + sport + "-" + decay + "@example.cc", 300);
+		athlete.setThresholdDecayEnabled(decay);
+		athlete.setCriticalRunPower(300);
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.now().minusDays(5);
+		Activity early = earlyActivity(athlete, sport, day);
 		assertThat(tssRecomputeService.recomputeForActivity(early.getId())).isZero();
 		for (int watts : java.util.List.of(250, 300, 350)) {
 			day = day.plusDays(1);
