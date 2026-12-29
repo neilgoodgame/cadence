@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { deleteActivity, getStreams, listTags, tagActivity, untagActivity, updateActivity } from "../../api/activities";
 import { listBikes, listShoes } from "../../api/gear";
 import { createRace, listRaces, updateRace } from "../../api/races";
-import type { Activity, Bike, Shoe } from "../../api/types";
+import { ApiError, type Activity, type Bike, type Shoe } from "../../api/types";
 import { formatDateTime } from "../../lib/format";
 import { sortShoesByManufacturerAndName } from "../../lib/gear";
 import { buildGpx, downloadGpx } from "../../lib/gpxExport";
@@ -233,6 +233,7 @@ export function Header({ activity }: { activity: Activity }) {
   });
 
   const deleteMutation = useMutation({
+    mutationKey: ["deleteActivity", activity.id],
     mutationFn: () => deleteActivity(activity.id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["activities"] });
@@ -578,6 +579,15 @@ export function Header({ activity }: { activity: Activity }) {
           {tagError && (
             <span style={{ flexBasis: "100%", fontSize: 12, color: "#c4332a" }}>{tagError}</span>
           )}
+        </div>
+      )}
+
+      {deleteMutation.isError && (
+        <div role="alert" style={{ color: "#c4332a", fontSize: 13, marginBottom: 10 }}>
+          Couldn’t delete this activity.{" "}
+          {deleteMutation.error instanceof ApiError && deleteMutation.error.message
+            ? deleteMutation.error.message
+            : "Please try again."}
         </div>
       )}
 
