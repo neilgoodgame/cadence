@@ -8,6 +8,7 @@ import com.cadence.api.athletes.ThresholdHistory;
 import com.cadence.api.athletes.ThresholdHistoryKind;
 import com.cadence.api.athletes.ThresholdHistoryRepository;
 import com.cadence.api.athletes.ThresholdHistoryService;
+import com.cadence.api.athletes.ThresholdRebuildJobService;
 import com.cadence.api.common.domain.Sport;
 import com.cadence.api.common.error.NotFoundException;
 import com.cadence.api.common.error.ValidationException;
@@ -52,6 +53,7 @@ public class ActivityService {
 	private final GearMileageService gearMileageService;
 	private final ThresholdHistoryService thresholdHistoryService;
 	private final TssRecomputeService tssRecomputeService;
+	private final ThresholdRebuildJobService rebuildJobs;
 	private final ActivityFieldMap fieldMap = new ActivityFieldMap();
 
 	public ActivityService(ActivityRepository activityRepository, ActivityTagRepository activityTagRepository,
@@ -59,7 +61,9 @@ public class ActivityService {
 			ThresholdHistoryRepository thresholdHistoryRepository, WorkoutMatchPreferenceService matchPreferenceService,
 			ActivityDurabilityRepository durabilityRepository, BikeRepository bikeRepository, ShoeRepository shoeRepository,
 			GearMileageService gearMileageService, ThresholdHistoryService thresholdHistoryService,
-			TssRecomputeService tssRecomputeService) {
+			TssRecomputeService tssRecomputeService,
+			@org.springframework.context.annotation.Lazy ThresholdRebuildJobService rebuildJobs) {
+		this.rebuildJobs = rebuildJobs;
 		this.activityRepository = activityRepository;
 		this.activityTagRepository = activityTagRepository;
 		this.recordRepository = recordRepository;
@@ -401,16 +405,18 @@ public class ActivityService {
 			gearMileageService.applyShoeChange(shoeId, null, activity.getDistanceKm());
 		}
 		User athlete = activity.getAthlete();
-		var before = switch (activity.getSport()) {
-			case BIKE, RUN, MULTISPORT -> thresholdHistoryService.firstMeasurements(athlete);
-			default -> null;
-		};
-		activityRepository.deleteById(id);
-		if (before != null) {
-			// Flush cascades, including multisport legs, before querying threshold history.
-			activityRepository.flush();
-			thresholdHistoryService.rerateFirstMeasurements(athlete, before);
+		var fields = thresholdHistoryRepository.fieldsLostOnDelete(athlete.getId(), id);
+		if (fields.isEmpty()) {
+			activityRepository.deleteById(id);
+			return;
 		}
+		LocalDate start = activity.getStartDate().atZone(ZoneOffset.UTC).toLocalDate();
+		var before = thresholdHistoryService.firstMeasurements(athlete);
+		activityRepository.deleteById(id);
+		// Flush cascades, including multisport legs, before querying threshold history.
+		activityRepository.flush();
+		thresholdHistoryService.rerateBeforeDeletion(athlete, before, start);
+		rebuildJobs.queue(athlete, null, fields, start);
 	}
 
 	@Transactional

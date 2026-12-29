@@ -118,6 +118,11 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 
 	long countByAthleteIdAndFieldIn(String athleteId, Collection<ThresholdField> fields);
 
+	// A scalar projection avoids retaining deleted sources in the persistence context.
+	@Query("select distinct h.field from ThresholdHistory h where h.athlete.id = :athleteId "
+			+ "and (h.sourceActivity.id = :id or h.sourceActivity.parentActivity.id = :id)")
+	java.util.Set<ThresholdField> fieldsLostOnDelete(@Param("athleteId") String athleteId, @Param("id") String id);
+
 	// Every entry this activity is (or was) the source of - the activity page's "currently/
 	// previously defines your FTP" indicator.
 	List<ThresholdHistory> findBySourceActivityId(String activityId);

@@ -177,6 +177,17 @@ public class ThresholdHistoryService {
 	}
 
 	void rerateChangedPower(User athlete, ThresholdField field, Integer before, boolean refreshPace) {
+		rerateChangedPower(athlete, field, before, refreshPace, null);
+	}
+
+	/** The queued rebuild handles pace and all ratings from the deletion date onward. */
+	public void rerateBeforeDeletion(User athlete, FirstMeasurements before, LocalDate start) {
+		Instant until = start.atStartOfDay(ZoneOffset.UTC).toInstant();
+		rerateChangedPower(athlete, ThresholdField.FTP, before.ftp(), false, until);
+		rerateChangedPower(athlete, ThresholdField.CRITICAL_RUN_POWER, before.runPower(), false, until);
+	}
+
+	private void rerateChangedPower(User athlete, ThresholdField field, Integer before, boolean refreshPace, Instant until) {
 		if (Objects.equals(before, firstPower(athlete, field))) {
 			return;
 		}
@@ -185,6 +196,9 @@ public class ThresholdHistoryService {
 		}
 		Instant cutoff = thresholdHistoryRepository.firstCurrentFrom(athlete.getId(), field)
 				.map(day -> day.atStartOfDay(ZoneOffset.UTC).toInstant()).orElse(null);
+		if (until != null && (cutoff == null || until.isBefore(cutoff))) {
+			cutoff = until;
+		}
 		for (Activity earlier : activityRepository.findBeforePowerHistory(athlete.getId(), sportFor(field), cutoff)) {
 			if (tssRecomputeService.rate(earlier, athlete)) {
 				activityRepository.save(earlier);

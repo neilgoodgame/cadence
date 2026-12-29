@@ -107,6 +107,19 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		return early;
 	}
 
+	@Test
+	void deletingLaterMeasurementRestoresPreviousPower() {
+		User athlete = newAthlete("later-769@example.cc", 285);
+		LocalDate day = LocalDate.now().minusDays(2);
+		newRideWithConstantPower(athlete, day.minusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant(), 200, 200, 60);
+		Activity source = newRideWithConstantPower(athlete, day.atStartOfDay(ZoneOffset.UTC).toInstant(), 285, 300, 60);
+		Activity later = earlyActivity(athlete, Sport.BIKE, day.plusDays(1));
+		tssRecomputeService.recomputeForAthlete(athlete);
+		assertRating(later, 49, 0.702);
+		activityService.deleteActivity(source.getId());
+		assertRating(later, 100, 1.0);
+	}
+
 	@ParameterizedTest
 	@CsvSource({"BIKE,false", "BIKE,true", "RUN,false", "RUN,true"})
 	void deletingFirstMeasurementUsesNextThenClearsRating(Sport sport, boolean decay) {
@@ -116,6 +129,7 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		userRepository.save(athlete);
 		LocalDate day = LocalDate.now().minusDays(5);
 		Activity early = earlyActivity(athlete, sport, day);
+		Activity later = earlyActivity(athlete, sport, day.plusDays(3));
 		Activity parent = new Activity();
 		parent.setAthlete(athlete);
 		parent.setSport(Sport.MULTISPORT);
@@ -131,7 +145,21 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 			source.setName("Source");
 			source.setStartDate(day.atStartOfDay(ZoneOffset.UTC).toInstant());
 			source.setParentActivity(watts == 300 ? parent : null);
+			source.setMovingTime(3600);
 			source = activityRepository.save(source);
+			if (watts == 250) {
+				// The inline rebuild must be able to rediscover the surviving measurement.
+				var samples = new java.util.ArrayList<Record>();
+				for (int t = 0; t < (sport == Sport.BIKE ? 1200 : 3600); t++) {
+					Record sample = new Record();
+					sample.setActivity(source);
+					sample.setId(new RecordId(source.getId(), source.getStartDate().plusSeconds(t)));
+					sample.setT(t);
+					sample.setPower(sport == Sport.BIKE ? 263 : 250);
+					samples.add(sample);
+				}
+				recordRepository.saveAll(samples);
+			}
 			ThresholdHistory entry = new ThresholdHistory();
 			entry.setAthlete(athlete);
 			entry.setField(sport == Sport.BIKE ? ThresholdField.FTP : ThresholdField.CRITICAL_RUN_POWER);
@@ -146,8 +174,10 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		assertRating(early, 44, 0.667);
 		activityService.deleteActivity(parent.getId());
 		assertRating(early, 64, 0.8);
+		assertRating(later, 64, 0.8);
 		activityService.deleteActivity(source.getId());
 		assertRating(early, 0, null);
+		assertRating(later, 0, null);
 	}
 
 	private void assertRating(Activity activity, int tss, Double intensity) {
