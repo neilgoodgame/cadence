@@ -118,6 +118,15 @@ public interface ThresholdHistoryRepository extends JpaRepository<ThresholdHisto
 
 	long countByAthleteIdAndFieldIn(String athleteId, Collection<ThresholdField> fields);
 
+	interface LostSource {
+		ThresholdField getField();
+		LocalDate getFirstCurrentFrom();
+	}
+
+	@Query("select h.field as field, min(h.currentFrom) as firstCurrentFrom from ThresholdHistory h "
+			+ "where h.athlete.id = :athleteId and h.sourceActivity is not null group by h.field")
+	List<LostSource> sourcesLostOnDeleteAll(@Param("athleteId") String athleteId);
+
 	// A scalar projection avoids retaining deleted sources in the persistence context.
 	@Query("select distinct h.field from ThresholdHistory h where h.athlete.id = :athleteId "
 			+ "and (h.sourceActivity.id = :id or h.sourceActivity.parentActivity.id = :id)")

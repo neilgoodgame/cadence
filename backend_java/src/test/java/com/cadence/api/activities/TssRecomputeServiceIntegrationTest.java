@@ -171,6 +171,49 @@ class TssRecomputeServiceIntegrationTest extends IntegrationTest {
 		assertThat(thresholdHistoryRepository.countByAthleteId(athlete.getId())).isZero();
 	}
 
+	@ParameterizedTest
+	@org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+	void deleteAllSyncsOnlyActivityBackedThresholds(boolean decay) {
+		User athlete = newAthlete("delete-all-775-" + decay + "@example.cc", decay ? 275 : 285);
+		athlete.setThresholdDecayEnabled(decay);
+		athlete.setCriticalRunPower(310);
+		athlete.setThresholdPace("4:30");
+		userRepository.save(athlete);
+		LocalDate day = LocalDate.of(2026, 1, 1);
+		newRideWithConstantPower(athlete, day.atStartOfDay(ZoneOffset.UTC).toInstant(), 285, 300, 60);
+		if (decay) {
+			ThresholdHistory row = new ThresholdHistory();
+			row.setAthlete(athlete);
+			row.setField(ThresholdField.FTP);
+			row.setKind(ThresholdHistoryKind.DECAYED);
+			row.setValueNumeric(275);
+			row.setEffectiveFrom(day.plusMonths(5));
+			row.setCurrentFrom(row.getEffectiveFrom());
+			thresholdHistoryRepository.save(row);
+		}
+		Activity run = earlyActivity(athlete, Sport.RUN, day);
+		for (boolean manual : new boolean[] {true, false}) {
+			ThresholdHistory pace = new ThresholdHistory();
+			pace.setAthlete(athlete);
+			pace.setField(ThresholdField.THRESHOLD_PACE);
+			pace.setKind(manual ? ThresholdHistoryKind.MANUAL : ThresholdHistoryKind.MEASURED);
+			pace.setSourceActivity(manual ? null : run);
+			pace.setValuePace(manual ? "4:50" : "4:30");
+			pace.setEffectiveFrom(manual ? day.minusMonths(1) : day);
+			pace.setCurrentFrom(pace.getEffectiveFrom());
+			thresholdHistoryRepository.save(pace);
+		}
+
+		activityService.deleteAllActivities(athlete.getId());
+
+		User saved = userRepository.findById(athlete.getId()).orElseThrow();
+		assertThat(saved.getFtp()).isNull();
+		assertThat(saved.getThresholdPace()).isEqualTo("4:50");
+		assertThat(saved.getCriticalRunPower()).isEqualTo(310);
+		assertThat(thresholdHistoryRepository.findByAthleteIdOrderByEffectiveFromAscIdAsc(athlete.getId()))
+				.extracting(ThresholdHistory::getKind).containsExactly(ThresholdHistoryKind.MANUAL);
+	}
+
 	@Test
 	void deletingOnlyMeasurementRestoresManualProfileWithDecay() {
 		User athlete = newAthlete("profile-769@example.cc", 285);

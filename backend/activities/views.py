@@ -13,9 +13,11 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.models import User
 from activities.running_power import sanitize_sample
-from athletes import threshold_suggestions
-from athletes.threshold_history import invalidate_activity_anchors
+from athletes import rebuild_lock, threshold_suggestions
+from athletes.models import ThresholdHistory
+from athletes.threshold_history import invalidate_activity_anchors, sync_profile_from_history
 from core.auth_context import get_effective_athlete_id
 from core.cql import compile_ast_to_q, parse, resolve_order_by
 from core.exceptions import ConflictError, UnprocessableEntityError
@@ -379,9 +381,19 @@ class ActivityListView(APIView):
             response["Retry-After"] = "2"
         return response
 
+    @transaction.atomic
     def delete(self, request: Request) -> Response:
         _, athlete_id = get_effective_athlete_id(request)
         _require_write(request, athlete_id)
+
+        rebuild_lock.acquire(athlete_id)
+        # Snapshot only the fields losing a source before the cascade removes the evidence.
+        lost = dict(
+            ThresholdHistory.objects.filter(athlete_id=athlete_id, source_activity__isnull=False)
+            .values("field")
+            .annotate(first=Min("current_from"))
+            .values_list("field", "first")
+        )
 
         # Aggregated per-gear (not a single rounded sum) so this exactly cancels out the
         # incremental deltas apply_bike_change/apply_shoe_change already applied one activity
@@ -416,6 +428,14 @@ class ActivityListView(APIView):
         # afterwards without tripping duplicate detection.
         Record.objects.filter(activity__athlete_id=athlete_id).delete()
         Activity.objects.filter(athlete_id=athlete_id).delete()
+        if lost:
+            athlete = User.objects.get(pk=athlete_id)
+            for field, first in lost.items():
+                # Decay rows have no source FK. Earlier manual history is independent.
+                ThresholdHistory.objects.filter(
+                    athlete_id=athlete_id, field=field, kind="decayed", current_from__gte=first
+                ).delete()
+                sync_profile_from_history(athlete, field, removed=True)
         # QuerySet.delete bypasses Activity.delete.
         threshold_suggestions.invalidate_after_commit(athlete_id)
         return Response(status=204)
