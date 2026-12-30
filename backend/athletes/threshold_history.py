@@ -449,11 +449,9 @@ def _replay_into(
     `current_value`/`window` (issue #494). `current_value` is the window's best-*by-value*
     candidate, which a correction-only row can never become (see above) - so without this, a
     backdated correction-only row fixing a bogus high reading down would never be used to
-    sanity-check later activities against. `sanity_reference_value` instead tracks whichever of
-    (a) the latest correction-only row encountered so far, by effective_from, or (b) the latest
-    real current_value change, by the activity_date that discovered it, is more recent - exactly
-    the "latest non-decayed row" anchor concept threshold_decay_recompute.py's resimulate_suffix
-    already uses, applied here without disturbing window-max selection at all."""
+    sanity-check later activities against. The newer of the correction and the last change
+    in the winning value sets the reference. Date a manual win by the edit itself and a measured
+    win by the activity that revealed it."""
     # A replay-confirmed winner on its own date dominates earlier candidates and sets the
     # reference. Later promotions, tied efforts and losing manual rows cannot be inferred
     # from the ledger. Resume after that winner and replay every subsequent activity (#744).
@@ -528,6 +526,7 @@ def _replay_into(
     current_value = anchor.implied_value if anchor else None
     sanity_reference_value = current_value
     sanity_reference_date = anchor.date if anchor else None
+    reference_is_correction = False
     if anchor:
         while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= anchor.date:
             next_manual_idx += 1
@@ -555,6 +554,20 @@ def _replay_into(
                 # row already exists (it wasn't deleted), so no entry is written for it below.
                 window.append(Candidate(activity_id=None, date=manual_row.effective_from, implied_value=manual_value))
 
+        cutoff = activity_date - timedelta(days=athlete.threshold_window_days)
+        window = [c for c in window if c.date > cutoff]
+
+        # A winning manual edit is already on the ledger. Apply it before screening
+        # the first effort. Only a newer correction can override it. An expired
+        # measurement may have been promoted after the edit and must give way.
+        if window and window[0].activity_id is None and window[0].implied_value != current_value:
+            manual = window[0]
+            current_value = manual.implied_value
+            if not reference_is_correction or manual.date >= sanity_reference_date:
+                sanity_reference_value = current_value
+                sanity_reference_date = manual.date
+                reference_is_correction = False
+
         # Correction-only rows never enter `window` (see this function's own docstring), but a
         # still-pending one becomes the sanity reference the moment its effective_from arrives -
         # unless a more recent one has already taken over (issue #494). Always consumes the row
@@ -571,9 +584,7 @@ def _replay_into(
             ):
                 sanity_reference_value = correction_value
                 sanity_reference_date = correction_row.effective_from
-
-        cutoff = activity_date - timedelta(days=athlete.threshold_window_days)
-        window = [c for c in window if c.date > cutoff]
+                reference_is_correction = True
 
         qualifies = implied is not None and _passes_sanity(
             athlete, field, activity, implied, sanity_reference_value, accepted_ids, corroboration
@@ -593,6 +604,7 @@ def _replay_into(
             if best is not None and activity_date >= (sanity_reference_date or date.min):
                 sanity_reference_value = new_value
                 sanity_reference_date = activity_date
+                reference_is_correction = False
             # Only a measured winner (a real activity) needs a fresh entry - a manual winner's
             # own row already exists in the ledger untouched (see this function's own
             # docstring), so writing one here would duplicate it.

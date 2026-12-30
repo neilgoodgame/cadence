@@ -452,12 +452,9 @@ public class ThresholdHistoryCalculator {
 	 * separately from {@code currentValue}/{@code window} (issue #494). {@code currentValue} is
 	 * the window's best-*by-value* candidate, which a correction-only row can never become (see
 	 * above) - so without this, a backdated correction-only row fixing a bogus high reading down
-	 * would never be used to sanity-check later activities against. {@code sanityReferenceValue}
-	 * instead tracks whichever of (a) the latest correction-only row encountered so far, by
-	 * effectiveFrom, or (b) the latest real currentValue change, by the activityDate that
-	 * discovered it, is more recent - the same "latest non-decayed row" anchor concept
-	 * ThresholdDecayRecomputeService already uses, applied here without disturbing window-max
-	 * selection at all.
+	 * would never be used to sanity-check later activities against. The newer of the correction
+	 * and the last change in the winning value sets the reference. Date a manual win by
+	 * the edit itself and a measured win by the activity that revealed it.
 	 *
 	 * <p>Used only by the bulk "recompute history from oldest" tool - currentWindowValue is what
 	 * ingest/refresh use day to day. */
@@ -555,6 +552,7 @@ public class ThresholdHistoryCalculator {
 		Double currentValue = anchor == null ? null : anchor.impliedValue();
 		Double sanityReferenceValue = currentValue;
 		LocalDate sanityReferenceDate = anchor == null ? null : anchor.date();
+		boolean referenceIsCorrection = false;
 		if (anchor != null) {
 			window.add(anchor);
 			while (nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(anchor.date())) {
@@ -590,6 +588,21 @@ public class ThresholdHistoryCalculator {
 					}
 				}
 
+				LocalDate cutoff = activityDate.minusDays(athlete.getThresholdWindowDays());
+				window = window.stream().filter(c -> c.date().isAfter(cutoff)).collect(Collectors.toCollection(ArrayList::new));
+
+				// Only a newer correction can override the winning manual edit. An expired
+				// measurement may have been promoted after the edit and must give way.
+				Candidate prior = window.isEmpty() ? null : window.get(0);
+				if (prior != null && prior.activityId() == null && !Objects.equals(currentValue, prior.impliedValue())) {
+					currentValue = prior.impliedValue();
+					if (!referenceIsCorrection || !prior.date().isBefore(sanityReferenceDate)) {
+						sanityReferenceValue = currentValue;
+						sanityReferenceDate = prior.date();
+						referenceIsCorrection = false;
+					}
+				}
+
 				// Correction-only rows never enter `window` (see this method's own Javadoc), but a
 				// still-pending one becomes the sanity reference the moment its effectiveFrom
 				// arrives - unless a more recent one has already taken over (issue #494). Always
@@ -602,11 +615,9 @@ public class ThresholdHistoryCalculator {
 							&& (sanityReferenceDate == null || !correctionRow.getEffectiveFrom().isBefore(sanityReferenceDate))) {
 						sanityReferenceValue = correctionValue;
 						sanityReferenceDate = correctionRow.getEffectiveFrom();
+						referenceIsCorrection = true;
 					}
 				}
-
-				LocalDate cutoff = activityDate.minusDays(athlete.getThresholdWindowDays());
-				window = window.stream().filter(c -> c.date().isAfter(cutoff)).collect(Collectors.toCollection(ArrayList::new));
 
 				ImpliedValueDetail detail = impliedValueDetail(
 						activity, athlete, field, records.getOrDefault(activity.getId(), List.of()));
@@ -631,6 +642,7 @@ public class ThresholdHistoryCalculator {
 					if (best != null && (sanityReferenceDate == null || !activityDate.isBefore(sanityReferenceDate))) {
 						sanityReferenceValue = newValue;
 						sanityReferenceDate = activityDate;
+						referenceIsCorrection = false;
 					}
 					// Only a measured winner (a real activity) needs a fresh entry - a manual
 					// winner's own row already exists in the ledger untouched (see this method's own

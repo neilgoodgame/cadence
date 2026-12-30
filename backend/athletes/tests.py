@@ -1618,6 +1618,55 @@ class ThresholdHistoryAlgorithmTests(TestCase):
         self.assertEqual([e.activity_id for e in entries], [real.id])
         self.assertEqual(entries[0].value, round(0.95 * 250))
 
+    def test_manual_winner_replaces_expired_promoted_ride_as_sanity_reference(self):
+        start = datetime(2026, 1, 1, 7, tzinfo=UTC)
+        first = self._make_power_activity("bike", start, 337)  # 320 W
+        second = self._make_power_activity("bike", start + timedelta(days=10), 316)  # 300 W
+        edit = start.date() + timedelta(days=50)
+        ThresholdHistory.objects.create(
+            athlete=self.athlete, field="ftp", kind="manual", value_numeric=240, effective_from=edit, current_from=edit
+        )
+        # The short rides reveal the 300 W ride, then the older 240 W manual edit.
+        for day in (113, 123):
+            self._make_power_activity("bike", start + timedelta(days=day), 100, duration_seconds=60)
+        # 386 W passes against 300 W but must fail against 240 W.
+        self._make_power_activity("bike", start + timedelta(days=124), 406)
+
+        full = replay_full_history(self.athlete, "ftp")
+        promoted = start.date() + timedelta(days=113)
+        self.assertEqual(
+            [(e.activity_id, e.current_from) for e in full], [(first.id, start.date()), (second.id, promoted)]
+        )
+        self.assertEqual(replay_from(self.athlete, "ftp", promoted), full[1:])
+
+    def test_manual_winner_screens_first_effort_regardless_of_short_ride_order(self):
+        day = date(2026, 1, 1)
+        ThresholdHistory.objects.create(
+            athlete=self.athlete, field="ftp", kind="manual", value_numeric=200, effective_from=day, current_from=day
+        )
+        start = datetime(2026, 1, 3, 7, tzinfo=UTC)
+        spike = self._make_power_activity("bike", start, 500)
+        short = self._make_power_activity("bike", start - timedelta(seconds=1), 200, 60)
+        for offset in (-1, 1):
+            with self.subTest(offset=offset):
+                Activity.objects.filter(pk=short.pk).update(start_date=start + timedelta(seconds=offset))
+                self.assertEqual(replay_full_history(self.athlete, "ftp"), [])
+                self.assertEqual(replay_from(self.athlete, "ftp", start.date()), [])
+
+        # A newer correction still governs even if a short ride reveals the manual winner first.
+        correction = date(2026, 1, 2)
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            kind="manual",
+            value_numeric=400,
+            effective_from=correction,
+            current_from=correction,
+            is_correction_only=True,
+        )
+        Activity.objects.filter(pk=short.pk).update(start_date=start - timedelta(seconds=1))
+        self.assertEqual([e.activity_id for e in replay_full_history(self.athlete, "ftp")], [spike.id])
+
     # --- replay_full_history: correction-only row as sanity reference (issue #494) ---
 
     def test_replay_accepts_a_later_activity_using_a_correction_only_row_as_sanity_reference(self):
