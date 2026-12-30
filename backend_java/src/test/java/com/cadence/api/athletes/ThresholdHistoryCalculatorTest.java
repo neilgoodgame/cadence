@@ -885,6 +885,29 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 	}
 
 	@Test
+	void manualWinnerScreensFirstEffortRegardlessOfShortRideOrder() {
+		athlete = newAthlete("manual-order-784@example.cc", 200);
+		LocalDate day = LocalDate.of(2026, 1, 1);
+		newEntry(athlete, ThresholdField.FTP, null, 200, day, ThresholdHistoryKind.MANUAL);
+		Instant start = Instant.parse("2026-01-03T07:00:00Z");
+		Activity spike = newPowerActivity(athlete, Sport.BIKE, start, 500, 1200);
+		Activity shortRide = newPowerActivity(athlete, Sport.BIKE, start.minusSeconds(1), 200, 60);
+		for (int offset : List.of(-1, 1)) {
+			shortRide.setStartDate(start.plusSeconds(offset));
+			activityRepository.save(shortRide);
+			assertThat(calculator.replayFullHistory(athlete, ThresholdField.FTP)).isEmpty();
+			assertThat(calculator.replayFrom(athlete, ThresholdField.FTP, day.plusDays(2))).isEmpty();
+		}
+
+		// A newer correction still governs even if a short ride reveals the manual winner first.
+		newCorrectionOnlyRow(athlete, ThresholdField.FTP, 400, day.plusDays(1));
+		shortRide.setStartDate(start.minusSeconds(1));
+		activityRepository.save(shortRide);
+		assertThat(calculator.replayFullHistory(athlete, ThresholdField.FTP))
+				.extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId).containsExactly(spike.getId());
+	}
+
+	@Test
 	void replayFromLosingManualValue() {
 		compareReplays("manual", Map.of(21, 249, 37, 268, 40, 290), List.of(new DayValue(22, 184)), List.of(), 40);
 	}
