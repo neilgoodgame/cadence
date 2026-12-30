@@ -552,6 +552,7 @@ public class ThresholdHistoryCalculator {
 		Double currentValue = anchor == null ? null : anchor.impliedValue();
 		Double sanityReferenceValue = currentValue;
 		LocalDate sanityReferenceDate = anchor == null ? null : anchor.date();
+		boolean referenceIsCorrection = false;
 		if (anchor != null) {
 			window.add(anchor);
 			while (nextManualIdx < manualRows.size() && !manualRows.get(nextManualIdx).getEffectiveFrom().isAfter(anchor.date())) {
@@ -590,14 +591,15 @@ public class ThresholdHistoryCalculator {
 				LocalDate cutoff = activityDate.minusDays(athlete.getThresholdWindowDays());
 				window = window.stream().filter(c -> c.date().isAfter(cutoff)).collect(Collectors.toCollection(ArrayList::new));
 
-				// Apply a winning manual edit before screening the first effort. Use the
-				// edit date so a newer correction still wins.
+				// Only a newer correction can override the winning manual edit. An expired
+				// measurement may have been promoted after the edit and must give way.
 				Candidate prior = window.isEmpty() ? null : window.get(0);
 				if (prior != null && prior.activityId() == null && !Objects.equals(currentValue, prior.impliedValue())) {
 					currentValue = prior.impliedValue();
-					if (sanityReferenceDate == null || !prior.date().isBefore(sanityReferenceDate)) {
+					if (!referenceIsCorrection || !prior.date().isBefore(sanityReferenceDate)) {
 						sanityReferenceValue = currentValue;
 						sanityReferenceDate = prior.date();
+						referenceIsCorrection = false;
 					}
 				}
 
@@ -613,6 +615,7 @@ public class ThresholdHistoryCalculator {
 							&& (sanityReferenceDate == null || !correctionRow.getEffectiveFrom().isBefore(sanityReferenceDate))) {
 						sanityReferenceValue = correctionValue;
 						sanityReferenceDate = correctionRow.getEffectiveFrom();
+						referenceIsCorrection = true;
 					}
 				}
 
@@ -639,6 +642,7 @@ public class ThresholdHistoryCalculator {
 					if (best != null && (sanityReferenceDate == null || !activityDate.isBefore(sanityReferenceDate))) {
 						sanityReferenceValue = newValue;
 						sanityReferenceDate = activityDate;
+						referenceIsCorrection = false;
 					}
 					// Only a measured winner (a real activity) needs a fresh entry - a manual
 					// winner's own row already exists in the ledger untouched (see this method's own

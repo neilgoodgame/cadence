@@ -162,7 +162,8 @@ manual row at its own `effective_from` as it's reached:
    early by a lower window-best ride" rule (issue #484), generalized from a
    single as-of snapshot to every point in the replay. When a manual edit
    changes the window winner, it sets the sanity reference before the first
-   ride or run is checked. A newer correction still takes precedence.
+   ride or run is checked. This also applies when the edit takes over from
+   an expired measurement. A newer correction still takes precedence.
 3. Work out this activity's implied value. It qualifies if it was accepted or
    passes the sanity band against the **current replay value**.
 4. If it qualifies, remove every candidate in the window that it beats, then add

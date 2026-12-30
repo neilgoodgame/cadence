@@ -1618,6 +1618,27 @@ class ThresholdHistoryAlgorithmTests(TestCase):
         self.assertEqual([e.activity_id for e in entries], [real.id])
         self.assertEqual(entries[0].value, round(0.95 * 250))
 
+    def test_manual_winner_replaces_expired_promoted_ride_as_sanity_reference(self):
+        start = datetime(2026, 1, 1, 7, tzinfo=UTC)
+        first = self._make_power_activity("bike", start, 337)  # 320 W
+        second = self._make_power_activity("bike", start + timedelta(days=10), 316)  # 300 W
+        edit = start.date() + timedelta(days=50)
+        ThresholdHistory.objects.create(
+            athlete=self.athlete, field="ftp", kind="manual", value_numeric=240, effective_from=edit, current_from=edit
+        )
+        # The short rides reveal the 300 W ride, then the older 240 W manual edit.
+        for day in (113, 123):
+            self._make_power_activity("bike", start + timedelta(days=day), 100, duration_seconds=60)
+        # 386 W passes against 300 W but must fail against 240 W.
+        self._make_power_activity("bike", start + timedelta(days=124), 406)
+
+        full = replay_full_history(self.athlete, "ftp")
+        promoted = start.date() + timedelta(days=113)
+        self.assertEqual(
+            [(e.activity_id, e.current_from) for e in full], [(first.id, start.date()), (second.id, promoted)]
+        )
+        self.assertEqual(replay_from(self.athlete, "ftp", promoted), full[1:])
+
     def test_manual_winner_screens_first_effort_regardless_of_short_ride_order(self):
         day = date(2026, 1, 1)
         ThresholdHistory.objects.create(

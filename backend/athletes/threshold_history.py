@@ -526,6 +526,7 @@ def _replay_into(
     current_value = anchor.implied_value if anchor else None
     sanity_reference_value = current_value
     sanity_reference_date = anchor.date if anchor else None
+    reference_is_correction = False
     if anchor:
         while next_manual_idx < len(manual_rows) and manual_rows[next_manual_idx].effective_from <= anchor.date:
             next_manual_idx += 1
@@ -557,13 +558,15 @@ def _replay_into(
         window = [c for c in window if c.date > cutoff]
 
         # A winning manual edit is already on the ledger. Apply it before screening
-        # the first effort, and use its own date so a newer correction still wins.
+        # the first effort. Only a newer correction can override it. An expired
+        # measurement may have been promoted after the edit and must give way.
         if window and window[0].activity_id is None and window[0].implied_value != current_value:
             manual = window[0]
             current_value = manual.implied_value
-            if sanity_reference_date is None or manual.date >= sanity_reference_date:
+            if not reference_is_correction or manual.date >= sanity_reference_date:
                 sanity_reference_value = current_value
                 sanity_reference_date = manual.date
+                reference_is_correction = False
 
         # Correction-only rows never enter `window` (see this function's own docstring), but a
         # still-pending one becomes the sanity reference the moment its effective_from arrives -
@@ -581,6 +584,7 @@ def _replay_into(
             ):
                 sanity_reference_value = correction_value
                 sanity_reference_date = correction_row.effective_from
+                reference_is_correction = True
 
         qualifies = implied is not None and _passes_sanity(
             athlete, field, activity, implied, sanity_reference_value, accepted_ids, corroboration
@@ -600,6 +604,7 @@ def _replay_into(
             if best is not None and activity_date >= (sanity_reference_date or date.min):
                 sanity_reference_value = new_value
                 sanity_reference_date = activity_date
+                reference_is_correction = False
             # Only a measured winner (a real activity) needs a fresh entry - a manual winner's
             # own row already exists in the ledger untouched (see this function's own
             # docstring), so writing one here would duplicate it.

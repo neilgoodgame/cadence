@@ -885,6 +885,29 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 	}
 
 	@Test
+	void manualWinnerReplacesExpiredPromotedRideAsSanityReference() {
+		athlete = newAthlete("manual-expiry-784@example.cc", 240);
+		LocalDate day = LocalDate.of(2026, 1, 1);
+		Instant start = Instant.parse("2026-01-01T07:00:00Z");
+		Activity first = newPowerActivity(athlete, Sport.BIKE, start, 337, 1200); // 320 W
+		Activity second = newPowerActivity(athlete, Sport.BIKE, start.plusSeconds(10 * 86400L), 316, 1200); // 300 W
+		newEntry(athlete, ThresholdField.FTP, null, 240, day.plusDays(50), ThresholdHistoryKind.MANUAL);
+		// The short rides reveal the 300 W ride, then the older 240 W manual edit.
+		for (int offset : List.of(113, 123)) {
+			newPowerActivity(athlete, Sport.BIKE, start.plusSeconds(offset * 86400L), 100, 60);
+		}
+		// 386 W passes against 300 W but must fail against 240 W.
+		newPowerActivity(athlete, Sport.BIKE, start.plusSeconds(124 * 86400L), 406, 1200);
+
+		var full = calculator.replayFullHistory(athlete, ThresholdField.FTP);
+		LocalDate promoted = day.plusDays(113);
+		assertThat(full).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
+				.containsExactly(first.getId(), second.getId());
+		assertThat(full.get(1).currentFrom()).isEqualTo(promoted);
+		assertThat(calculator.replayFrom(athlete, ThresholdField.FTP, promoted)).isEqualTo(tailFrom(full, promoted));
+	}
+
+	@Test
 	void manualWinnerScreensFirstEffortRegardlessOfShortRideOrder() {
 		athlete = newAthlete("manual-order-784@example.cc", 200);
 		LocalDate day = LocalDate.of(2026, 1, 1);
