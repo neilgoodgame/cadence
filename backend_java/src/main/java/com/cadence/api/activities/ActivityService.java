@@ -410,6 +410,8 @@ public class ActivityService {
 			gearMileageService.applyShoeChange(shoeId, null, activity.getDistanceKm());
 		}
 		User athlete = activity.getAthlete();
+		// A rejected candidate can be cached even when it never set a threshold.
+		invalidateSuggestionsAfterCommit(athlete.getId());
 		var fields = thresholdHistoryRepository.fieldsLostOnDelete(athlete.getId(), id);
 		if (fields.isEmpty()) {
 			activityRepository.deleteById(id);
@@ -451,6 +453,7 @@ public class ActivityService {
 		shoeTotals.forEach((shoeId, total) -> gearMileageService.applyShoeChange(shoeId, null, total));
 		recordRepository.deleteByAthleteId(athleteId);
 		activityRepository.deleteAllByAthleteId(athleteId);
+		invalidateSuggestionsAfterCommit(athleteId);
 	}
 
 	/**
@@ -655,16 +658,19 @@ public class ActivityService {
 			thresholdHistoryService.refreshDependentPace(athlete, ThresholdField.CRITICAL_RUN_POWER);
 		}
 		if (!fields.isEmpty()) {
-			// A reader could repopulate the cache from the old ledger until commit.
-			String athleteId = athlete.getId();
-			TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-				@Override
-				public void afterCommit() {
-					suggestions.invalidate(athleteId);
-				}
-			});
+			invalidateSuggestionsAfterCommit(athlete.getId());
 		}
 		return fromDate == null ? PowerFallback.NONE : powerFallbackBefore(athlete, fields, fromDate);
+	}
+
+	private void invalidateSuggestionsAfterCommit(String athleteId) {
+		// A reader could repopulate the cache with pre-commit data.
+		TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+			@Override
+			public void afterCommit() {
+				suggestions.invalidate(athleteId);
+			}
+		});
 	}
 
 	PowerFallback powerFallbackBefore(User athlete, java.util.Set<ThresholdField> fields, LocalDate fromDate) {

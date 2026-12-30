@@ -3421,6 +3421,26 @@ class ThresholdSuggestionApiTests(TestCase):
             Record.objects.create(activity=activity, t=t, ts=start_date + timedelta(seconds=t), power=power)
         return activity
 
+    def _check_deleted_suggestion(self, *, delete_all):
+        from athletes.threshold_suggestions import list_suggestions
+
+        ride = self._make_power_activity("bike", datetime.now(UTC) - timedelta(days=5), 500)
+        key = f"ftp:rejected:{ride.id}"
+        self.assertIn(key, [item["id"] for item in list_suggestions(self.athlete)])
+
+        path = "/v1/activities" if delete_all else f"/v1/activities/{ride.id}"
+        with self.captureOnCommitCallbacks(execute=True):
+            response = _bearer_client(self.athlete).delete(path)
+            self.assertEqual(response.status_code, 204)
+            self.assertIn(key, [item["id"] for item in list_suggestions(self.athlete)])
+        self.assertNotIn(key, [item["id"] for item in list_suggestions(self.athlete)])
+
+    def test_delete_refreshes_cached_suggestions(self):
+        self._check_deleted_suggestion(delete_all=False)
+
+    def test_delete_all_refreshes_cached_suggestions(self):
+        self._check_deleted_suggestion(delete_all=True)
+
     def test_duplicate_changes_refresh_cached_suggestions(self):
         from activities.views import mark_duplicate, unmark_duplicate
         from athletes.threshold_history import recompute_for_activity

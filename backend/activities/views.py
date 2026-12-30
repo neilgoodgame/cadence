@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from activities.running_power import sanitize_sample
+from athletes import threshold_suggestions
 from athletes.threshold_history import invalidate_activity_anchors
 from core.auth_context import get_effective_athlete_id
 from core.cql import compile_ast_to_q, parse, resolve_order_by
@@ -415,6 +416,8 @@ class ActivityListView(APIView):
         # afterwards without tripping duplicate detection.
         Record.objects.filter(activity__athlete_id=athlete_id).delete()
         Activity.objects.filter(athlete_id=athlete_id).delete()
+        # QuerySet.delete bypasses Activity.delete.
+        threshold_suggestions.invalidate_after_commit(athlete_id)
         return Response(status=204)
 
 

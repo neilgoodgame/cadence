@@ -214,6 +214,10 @@ class Activity(PrefixedIDModel):
     @transaction.atomic
     def delete(self, *args, **kwargs):
         """Compare once around the cascade, including any measurements supplied by legs."""
+        from athletes import threshold_suggestions
+
+        # A rejected candidate can be cached even when it never set a threshold.
+        threshold_suggestions.invalidate_after_commit(self.athlete_id)
         if self.sport not in ("bike", "run", "multisport"):
             return super().delete(*args, **kwargs)
 

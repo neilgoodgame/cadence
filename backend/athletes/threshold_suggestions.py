@@ -46,11 +46,16 @@ def _cache_key(athlete_id: str) -> str:
 
 
 def invalidate(athlete_id: str) -> None:
-    """Called wherever something could change the suggestion list: activity ingest/import, any
+    """Called wherever something could change the suggestion list: activity ingest/import/delete, any
     ThresholdHistory write (manual edit, refresh, rebuild, accept), a change to
     threshold_window_days/threshold_sanity_pct/threshold_warning_days/ftp_calculation_method, a
     race create/update/delete, or a dismiss."""
     cache.delete(_cache_key(athlete_id))
+
+
+def invalidate_after_commit(athlete_id: str) -> None:
+    """Keep readers from repopulating the cache with pre-commit data."""
+    transaction.on_commit(lambda: invalidate(athlete_id))
 
 
 def _format_value(field: str, raw: float) -> int | str:
