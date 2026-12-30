@@ -491,6 +491,14 @@ public class ThresholdHistoryCalculator {
 				}).orElse(null);
 	}
 
+	private static void recordMeasurement(List<ThresholdHistoryEntry> entries, ThresholdField field,
+			Candidate winner, LocalDate on, LocalDate fromDate) {
+		// A dormant effort keeps its original date but becomes current only when revealed.
+		if (winner.activityId() != null && (fromDate == null || !on.isBefore(fromDate))) {
+			entries.add(new ThresholdHistoryEntry(field, winner.impliedValue(), winner.activityId(), winner.date(), on));
+		}
+	}
+
 	private List<ThresholdHistoryEntry> replay(User athlete, ThresholdField field, LocalDate fromDate,
 			BiConsumer<Integer, Integer> onProgress) {
 		int windowDays = athlete.getThresholdWindowDays();
@@ -591,16 +599,18 @@ public class ThresholdHistoryCalculator {
 				LocalDate cutoff = activityDate.minusDays(athlete.getThresholdWindowDays());
 				window = window.stream().filter(c -> c.date().isAfter(cutoff)).collect(Collectors.toCollection(ArrayList::new));
 
-				// Only a newer correction can override the winning manual edit. An expired
-				// measurement may have been promoted after the edit and must give way.
+				// Expiry can reveal a measured or manual winner. Apply it before screening
+				// this effort, just as if a short activity had revealed it first.
 				Candidate prior = window.isEmpty() ? null : window.get(0);
-				if (prior != null && prior.activityId() == null && !Objects.equals(currentValue, prior.impliedValue())) {
+				if (prior != null && !Objects.equals(currentValue, prior.impliedValue())) {
 					currentValue = prior.impliedValue();
-					if (!referenceIsCorrection || !prior.date().isBefore(sanityReferenceDate)) {
+					LocalDate changedOn = prior.activityId() == null ? prior.date() : activityDate;
+					if (!referenceIsCorrection || !changedOn.isBefore(sanityReferenceDate)) {
 						sanityReferenceValue = currentValue;
-						sanityReferenceDate = prior.date();
+						sanityReferenceDate = changedOn;
 						referenceIsCorrection = false;
 					}
+					recordMeasurement(entries, field, prior, activityDate, fromDate);
 				}
 
 				// Correction-only rows never enter `window` (see this method's own Javadoc), but a
@@ -636,23 +646,12 @@ public class ThresholdHistoryCalculator {
 				Double newValue = best == null ? null : best.impliedValue();
 				if (!Objects.equals(newValue, currentValue)) {
 					currentValue = newValue;
-					// A real window-max change always supersedes an older correction as the sanity
-					// reference (not the window emptying to null, which must leave the reference
-					// alone - see this method's own Javadoc) - that's the "latest of the two" rule.
-					if (best != null && (sanityReferenceDate == null || !activityDate.isBefore(sanityReferenceDate))) {
+					// An empty window retains the last sanity reference.
+					if (best != null) {
 						sanityReferenceValue = newValue;
 						sanityReferenceDate = activityDate;
 						referenceIsCorrection = false;
-					}
-					// Only a measured winner (a real activity) needs a fresh entry - a manual
-					// winner's own row already exists in the ledger untouched (see this method's own
-					// Javadoc), so writing one here would duplicate it.
-					if (best != null && best.activityId() != null && (fromDate == null || !activityDate.isBefore(fromDate))) {
-						// currentFrom is *this* iteration's activityDate - the date whose recompute
-						// pass discovered best as the new window winner - not best.date
-						// (effectiveFrom), which can be much earlier when best only wins now because
-						// a better, more recent entry aged out from under it.
-						entries.add(new ThresholdHistoryEntry(field, newValue, best.activityId(), best.date(), activityDate));
+						recordMeasurement(entries, field, best, activityDate, fromDate);
 					}
 				}
 				current++;

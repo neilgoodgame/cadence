@@ -885,6 +885,34 @@ class ThresholdHistoryCalculatorTest extends IntegrationTest {
 	}
 
 	@Test
+	void measuredPromotionScreensFirstEffortInEitherOrder() {
+		athlete = newAthlete("measured-order-786@example.cc", 311);
+		LocalDate day = LocalDate.of(2026, 1, 1);
+		newEntry(athlete, ThresholdField.FTP, null, 311, day, ThresholdHistoryKind.MANUAL);
+		Instant first = Instant.parse("2026-01-01T07:00:00Z");
+		Activity older = newPowerActivity(athlete, Sport.BIKE, first.plusSeconds(61 * 86400L), 229, 1200);
+		Instant start = first.plusSeconds(119 * 86400L);
+		LocalDate promoted = day.plusDays(119);
+		Activity probe = newPowerActivity(athlete, Sport.BIKE, start, 303, 1200); // 288 W
+		Activity shortRide = newPowerActivity(athlete, Sport.BIKE, start.minusSeconds(1), 100, 60);
+		for (int offset : List.of(-1, 1)) {
+			shortRide.setStartDate(start.plusSeconds(offset));
+			activityRepository.save(shortRide);
+			var full = calculator.replayFullHistory(athlete, ThresholdField.FTP);
+			assertThat(full).containsExactly(new ThresholdHistoryCalculator.ThresholdHistoryEntry(
+					ThresholdField.FTP, 218, older.getId(), day.plusDays(61), promoted));
+			assertThat(calculator.replayFrom(athlete, ThresholdField.FTP, promoted)).isEqualTo(full);
+		}
+
+		// A correction on the promotion date governs the probe without erasing the promotion.
+		newCorrectionOnlyRow(athlete, ThresholdField.FTP, 260, promoted);
+		var corrected = calculator.replayFullHistory(athlete, ThresholdField.FTP);
+		assertThat(corrected).extracting(ThresholdHistoryCalculator.ThresholdHistoryEntry::activityId)
+				.containsExactly(older.getId(), probe.getId());
+		assertThat(calculator.replayFrom(athlete, ThresholdField.FTP, promoted)).isEqualTo(corrected);
+	}
+
+	@Test
 	void manualWinnerReplacesExpiredPromotedRideAsSanityReference() {
 		athlete = newAthlete("manual-expiry-784@example.cc", 240);
 		LocalDate day = LocalDate.of(2026, 1, 1);

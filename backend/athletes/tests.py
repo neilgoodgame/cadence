@@ -1618,6 +1618,44 @@ class ThresholdHistoryAlgorithmTests(TestCase):
         self.assertEqual([e.activity_id for e in entries], [real.id])
         self.assertEqual(entries[0].value, round(0.95 * 250))
 
+    def test_measured_promotion_screens_first_effort_in_either_order(self):
+        day = datetime(2026, 1, 1, 7, tzinfo=UTC)
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            kind="manual",
+            value_numeric=311,
+            effective_from=day.date(),
+            current_from=day.date(),
+        )
+        older = self._make_power_activity("bike", day + timedelta(days=61), 229)  # 218 W
+        start = day + timedelta(days=119)
+        probe = self._make_power_activity("bike", start, 303)  # 288 W
+        short = self._make_power_activity("bike", start - timedelta(seconds=1), 100, 60)
+        for offset in (-1, 1):
+            with self.subTest(offset=offset):
+                Activity.objects.filter(pk=short.pk).update(start_date=start + timedelta(seconds=offset))
+                full = replay_full_history(self.athlete, "ftp")
+                self.assertEqual(
+                    [(e.activity_id, e.value, e.effective_from, e.current_from) for e in full],
+                    [(older.id, 218, older.start_date.date(), start.date())],
+                )
+                self.assertEqual(replay_from(self.athlete, "ftp", start.date()), full)
+
+        # A correction on the promotion date governs the probe without erasing the promotion.
+        ThresholdHistory.objects.create(
+            athlete=self.athlete,
+            field="ftp",
+            kind="manual",
+            value_numeric=260,
+            is_correction_only=True,
+            effective_from=start.date(),
+            current_from=start.date(),
+        )
+        corrected = replay_full_history(self.athlete, "ftp")
+        self.assertEqual([e.activity_id for e in corrected], [older.id, probe.id])
+        self.assertEqual(replay_from(self.athlete, "ftp", start.date()), corrected)
+
     def test_manual_winner_replaces_expired_promoted_ride_as_sanity_reference(self):
         start = datetime(2026, 1, 1, 7, tzinfo=UTC)
         first = self._make_power_activity("bike", start, 337)  # 320 W

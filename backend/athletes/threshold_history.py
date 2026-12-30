@@ -536,6 +536,11 @@ def _replay_into(
         ):
             next_correction_idx += 1
 
+    def record_measurement(winner: Candidate, on: date) -> None:
+        # A dormant effort keeps its original date but becomes current only when revealed.
+        if winner.activity_id is not None and (from_date is None or on >= from_date):
+            entries_out.append(ThresholdHistoryEntry(field, winner.implied_value, winner.activity_id, winner.date, on))
+
     values = chain(_replay_values(activities[:split], field), _replay_values(activities[split:], field))
     for i, (activity, implied) in enumerate(values):
         activity_date = activity.start_date.date()
@@ -557,16 +562,17 @@ def _replay_into(
         cutoff = activity_date - timedelta(days=athlete.threshold_window_days)
         window = [c for c in window if c.date > cutoff]
 
-        # A winning manual edit is already on the ledger. Apply it before screening
-        # the first effort. Only a newer correction can override it. An expired
-        # measurement may have been promoted after the edit and must give way.
-        if window and window[0].activity_id is None and window[0].implied_value != current_value:
-            manual = window[0]
-            current_value = manual.implied_value
-            if not reference_is_correction or manual.date >= sanity_reference_date:
+        # Expiry can reveal a measured or manual winner. Apply it before screening
+        # this effort, just as if a short activity had revealed it first.
+        if window and window[0].implied_value != current_value:
+            prior = window[0]
+            current_value = prior.implied_value
+            changed_on = prior.date if prior.activity_id is None else activity_date
+            if not reference_is_correction or changed_on >= sanity_reference_date:
                 sanity_reference_value = current_value
-                sanity_reference_date = manual.date
+                sanity_reference_date = changed_on
                 reference_is_correction = False
+            record_measurement(prior, activity_date)
 
         # Correction-only rows never enter `window` (see this function's own docstring), but a
         # still-pending one becomes the sanity reference the moment its effective_from arrives -
@@ -598,30 +604,12 @@ def _replay_into(
         new_value = best.implied_value if best else None
         if new_value != current_value:
             current_value = new_value
-            # A real window-max change always supersedes an older correction as the sanity
-            # reference (not the window emptying to None, which must leave the reference alone -
-            # see this function's own docstring) - that's the "latest of the two" rule.
-            if best is not None and activity_date >= (sanity_reference_date or date.min):
+            # An empty window retains the last sanity reference.
+            if best is not None:
                 sanity_reference_value = new_value
                 sanity_reference_date = activity_date
                 reference_is_correction = False
-            # Only a measured winner (a real activity) needs a fresh entry - a manual winner's
-            # own row already exists in the ledger untouched (see this function's own
-            # docstring), so writing one here would duplicate it.
-            if best is not None and best.activity_id is not None and (from_date is None or activity_date >= from_date):
-                # current_from is *this* iteration's activity_date - the date whose recompute
-                # pass discovered best as the new window winner - not best.date (effective_from),
-                # which can be much earlier when best only wins now because a better, more
-                # recent entry aged out from under it (see ThresholdHistoryEntry's docstring).
-                entries_out.append(
-                    ThresholdHistoryEntry(
-                        field=field,
-                        value=new_value,
-                        activity_id=best.activity_id,
-                        effective_from=best.date,
-                        current_from=activity_date,
-                    )
-                )
+                record_measurement(best, activity_date)
         if i >= split:
             yield i + 1 - split, total
 
