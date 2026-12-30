@@ -1,8 +1,9 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from django.test import TestCase
 
 from accounts.models import User, UserRelationship
+from athletes.models import ThresholdHistory
 from gear.models import Bike, Shoe, ShoeModel, ShoeModelVersion
 from uploads.models import Upload
 
@@ -254,6 +255,44 @@ class DeleteAllActivitiesTests(TestCase):
         self.athlete = User.objects.create_user(email="athlete@example.cc", password="x", name="Athlete")
         self.other_athlete = User.objects.create_user(email="other@example.cc", password="x", name="Other")
         self.outsider = User.objects.create_user(email="outsider@example.cc", password="x", name="Outsider")
+
+    def _check_thresholds_after_delete_all(self, decay):
+        athlete = self.athlete
+        athlete.threshold_decay_enabled = decay
+        athlete.ftp = 275 if decay else 285
+        athlete.critical_run_power = 310
+        athlete.threshold_pace = "4:30"
+        athlete.save()
+        ride = _make_activity(athlete, sport="bike")
+        run = _make_activity(athlete, sport="run")
+        day = date(2026, 1, 1)
+
+        def entry(field, kind, when, **values):
+            ThresholdHistory.objects.create(
+                athlete=athlete, field=field, kind=kind, effective_from=when, current_from=when, **values
+            )
+
+        entry("ftp", "measured", day, source_activity=ride, value_numeric=285)
+        if decay:
+            entry("ftp", "decayed", date(2026, 6, 1), value_numeric=275)
+        entry("threshold_pace", "manual", date(2025, 12, 1), value_pace="4:50")
+        entry("threshold_pace", "measured", day, source_activity=run, value_pace="4:30")
+
+        response = _bearer_client(athlete).delete("/v1/activities")
+        self.assertEqual(response.status_code, 204)
+        athlete.refresh_from_db()
+        self.assertIsNone(athlete.ftp)
+        self.assertEqual(athlete.threshold_pace, "4:50")
+        self.assertEqual(athlete.critical_run_power, 310)
+        self.assertEqual(
+            list(ThresholdHistory.objects.filter(athlete=athlete).values_list("kind", flat=True)), ["manual"]
+        )
+
+    def test_delete_all_syncs_only_activity_backed_thresholds(self):
+        self._check_thresholds_after_delete_all(False)
+
+    def test_delete_all_syncs_only_activity_backed_thresholds_with_decay(self):
+        self._check_thresholds_after_delete_all(True)
 
     def test_delete_all_removes_only_own_activities(self):
         parent = _make_activity(self.athlete, sport="multisport", name="Brick")

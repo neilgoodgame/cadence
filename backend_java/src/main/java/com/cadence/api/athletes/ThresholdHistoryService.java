@@ -772,6 +772,25 @@ public class ThresholdHistoryService {
 		return entries.size();
 	}
 
+	/** Hold the rebuild lock across the snapshot, bulk delete and profile update. */
+	public List<ThresholdHistoryRepository.LostSource> prepareForDeleteAll(String athleteId) {
+		rebuildLock.acquire(athleteId);
+		return thresholdHistoryRepository.sourcesLostOnDeleteAll(athleteId);
+	}
+
+	public void syncAfterDeleteAll(String athleteId, List<ThresholdHistoryRepository.LostSource> lost) {
+		if (lost.isEmpty()) {
+			return;
+		}
+		User athlete = userRepository.getReferenceById(athleteId);
+		for (var source : lost) {
+			// Decay rows have no source FK. Earlier manual history is independent.
+			thresholdHistoryRepository.deleteByAthleteIdAndFieldAndCurrentFromGreaterThanEqualAndKindIn(
+					athleteId, source.getField(), source.getFirstCurrentFrom(), List.of(ThresholdHistoryKind.DECAYED));
+			syncProfileFromHistory(athlete, source.getField(), true);
+		}
+	}
+
 	/** Only the deletion transaction knows which fields lost a source before the job runs. */
 	public void syncAfterSourceDeletion(User athlete, java.util.Set<ThresholdField> fields) {
 		for (ThresholdField field : fields) {

@@ -438,6 +438,7 @@ public class ActivityService {
 
 	@Transactional
 	public void deleteAllActivities(String athleteId) {
+		var lost = thresholdHistoryService.prepareForDeleteAll(athleteId);
 		Map<String, double[]> bikeTotals = new HashMap<>();
 		for (Object[] row : activityRepository.findBikeGearTotalsByAthleteId(athleteId)) {
 			double[] totals = bikeTotals.computeIfAbsent((String) row[0], k -> new double[3]);
@@ -453,6 +454,7 @@ public class ActivityService {
 		shoeTotals.forEach((shoeId, total) -> gearMileageService.applyShoeChange(shoeId, null, total));
 		recordRepository.deleteByAthleteId(athleteId);
 		activityRepository.deleteAllByAthleteId(athleteId);
+		thresholdHistoryService.syncAfterDeleteAll(athleteId, lost);
 		invalidateSuggestionsAfterCommit(athleteId);
 	}
 

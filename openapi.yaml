@@ -522,11 +522,19 @@ paths:
       operationId: deleteAllActivities
       description: >
         Permanently deletes every one of the athlete's activities and their streams.
+        For thresholds that lose activity history, removes decay entries from the first
+        lost measurement onward and restores the latest applicable remaining value,
+        or clears the field if none remains. Profile-only thresholds are preserved.
         Upload records are kept but unlinked, so the same files can be re-imported
         later without being flagged as duplicates.
       responses:
         "204":
           description: All activities deleted.
+        "409":
+          description: A threshold rebuild is in progress. Retry the deletion after it finishes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /v1/activities/overlaps:
     get:
