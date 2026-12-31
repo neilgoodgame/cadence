@@ -446,7 +446,7 @@ def _replay_into(
     never competed to be current, so it shouldn't start winning the window on replay either.
 
     The sanity-band reference used below (`sanity_reference_value`) is tracked separately from
-    `current_value`/`window` (issue #494). `current_value` is the window's best-*by-value*
+    `winner`/`window` (issue #494). `winner` is the window's best-*by-value*
     candidate, which a correction-only row can never become (see above) - so without this, a
     backdated correction-only row fixing a bogus high reading down would never be used to
     sanity-check later activities against. The newer of the correction and the last change
@@ -523,8 +523,8 @@ def _replay_into(
     next_correction_idx = 0
 
     window = [anchor] if anchor else []
-    current_value = anchor.implied_value if anchor else None
-    sanity_reference_value = current_value
+    winner = anchor
+    sanity_reference_value = anchor.implied_value if anchor else None
     sanity_reference_date = anchor.date if anchor else None
     reference_is_correction = False
     if anchor:
@@ -564,12 +564,11 @@ def _replay_into(
 
         # Expiry can reveal a measured or manual winner. Apply it before screening
         # this effort, just as if a short activity had revealed it first.
-        if window and window[0].implied_value != current_value:
-            prior = window[0]
-            current_value = prior.implied_value
+        prior = window[0] if window else None
+        if prior is not None and prior != winner:
             changed_on = prior.date if prior.activity_id is None else activity_date
             if not reference_is_correction or changed_on >= sanity_reference_date:
-                sanity_reference_value = current_value
+                sanity_reference_value = prior.implied_value
                 sanity_reference_date = changed_on
                 reference_is_correction = False
             record_measurement(prior, activity_date)
@@ -600,16 +599,14 @@ def _replay_into(
             window = [c for c in window if not _is_better(field, implied, c.implied_value)]
             window.append(candidate)
 
-        best = window[0] if window else None
-        new_value = best.implied_value if best else None
-        if new_value != current_value:
-            current_value = new_value
-            # An empty window retains the last sanity reference.
-            if best is not None:
-                sanity_reference_value = new_value
-                sanity_reference_date = activity_date
-                reference_is_correction = False
-                record_measurement(best, activity_date)
+        # Compare sources too. An empty window forgets the winner but keeps the
+        # sanity reference, so a fresh equal effort must still pass the outlier check.
+        winner = window[0] if window else None
+        if winner is not None and winner != prior:
+            sanity_reference_value = winner.implied_value
+            sanity_reference_date = activity_date
+            reference_is_correction = False
+            record_measurement(winner, activity_date)
         if i >= split:
             yield i + 1 - split, total
 
@@ -710,8 +707,8 @@ def _record_candidate(athlete: User, field: str, candidate: Candidate, current_f
 
 
 def _recompute_and_record(athlete: User, field: str, as_of: date | None = None) -> bool:
-    """Runs current_window_value and records it as a new ThresholdHistory entry if it differs
-    from the latest one on file. Returns whether anything actually changed. Shared by
+    """Runs current_window_value and records it as a new ThresholdHistory entry if the value changes
+    or the previous source expires. Returns whether anything actually changed. Shared by
     recompute_for_activity (activity-triggered, as_of that activity's own date) and
     refresh_field (athlete-triggered, as_of today)."""
     effective_as_of = as_of or date.today()
@@ -730,11 +727,12 @@ def _recompute_and_record(athlete: User, field: str, as_of: date | None = None) 
     # another identical dead row instead of just doing nothing.
     if latest is not None and candidate.date < latest.effective_from:
         return False
-    latest_value = None
-    if latest is not None:
+    # A tie renews an expired source, but never duplicates a live one.
+    window_start = effective_as_of - timedelta(days=athlete.threshold_window_days)
+    if latest is not None and latest.effective_from >= window_start:
         latest_value = _mmss_to_seconds(latest.value_pace) if field == "threshold_pace" else latest.value_numeric
-    if latest_value == candidate.implied_value:
-        return False
+        if latest_value == candidate.implied_value:
+            return False
     _record_candidate(athlete, field, candidate, current_from=effective_as_of)
     return True
 
@@ -1157,7 +1155,7 @@ def finish_power_change(athlete: User, field: str, before: dict[str, int | None]
 def refresh_field(athlete: User, field: str, *, before: dict[str, int | None] | None = None) -> bool:
     """Manual on-demand recompute (the dashboard's "this value is stale - refresh now" action) -
     the same cheap current-window computation as the ingest hook, just athlete-triggered rather
-    than tied to a specific new activity. Returns whether the value actually changed. Like the
+    than tied to a specific new activity. Returns whether the ledger changed. Like the
     ingest hook, it doesn't look back before the window for #631 corroborators (see
     current_window_value), so it can't lift an athlete stuck on a stale or junk sanity reference
     unless a recent effort is corroborated inside the window. Rebuilding the history does that.

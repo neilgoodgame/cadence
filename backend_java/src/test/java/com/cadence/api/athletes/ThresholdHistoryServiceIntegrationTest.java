@@ -22,6 +22,8 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /** recordManualValue - a manually-entered threshold (see AthleteService.updateProfile) is
@@ -939,6 +941,72 @@ class ThresholdHistoryServiceIntegrationTest extends IntegrationTest {
 				.sorted(java.util.Comparator.comparing(ThresholdHistory::getCurrentFrom).thenComparing(ThresholdHistory::getEffectiveFrom))
 				.map(r -> r.getValueNumeric() + "@" + r.getEffectiveFrom() + "->" + r.getCurrentFrom())
 				.toList();
+	}
+
+	private User expiredManualFtp(String label, LocalDate today) {
+		User owner = newAthlete("equal-789-" + label + "@example.cc");
+		owner.setFtp(296);
+		userRepository.save(owner);
+		newEntry(owner, ThresholdField.FTP, 296, today.minusDays(168), ThresholdHistoryKind.MANUAL);
+		return owner;
+	}
+
+	@ParameterizedTest
+	@ValueSource(ints = {-1, 0, 1})
+	void equalFtpAfterExpiryInEitherOrder(int offset) {
+		LocalDate today = LocalDate.now();
+		User owner = expiredManualFtp("order-" + offset, today);
+		Instant start = today.atTime(7, 0).toInstant(ZoneOffset.UTC);
+		newPowerActivity(owner, start.minusSeconds(121 * 86400L), 219, 1200);
+		Activity winner = newPowerActivity(owner, start, 312, 1200);
+		if (offset != 0) {
+			newPowerActivity(owner, start.plusSeconds(offset), 100, 60);
+		}
+		var full = calculator.replayFullHistory(owner, ThresholdField.FTP);
+		assertThat(full).containsExactly(new ThresholdHistoryCalculator.ThresholdHistoryEntry(
+				ThresholdField.FTP, 296, winner.getId(), today, today));
+		assertThat(calculator.replayFrom(owner, ThresholdField.FTP, today)).isEqualTo(full);
+	}
+
+	@Test
+	void equalFtpPromotesTiedRideOnlyAfterExpiry() {
+		User owner = newAthlete("equal-789-tie@example.cc");
+		LocalDate today = LocalDate.now();
+		Instant start = today.atTime(7, 0).toInstant(ZoneOffset.UTC);
+		Activity first = newPowerActivity(owner, start.minusSeconds(120 * 86400L), 295, 1200);
+		Activity second = newPowerActivity(owner, start.minusSeconds(70 * 86400L), 295, 1200);
+		newPowerActivity(owner, start, 100, 60);
+		var full = calculator.replayFullHistory(owner, ThresholdField.FTP);
+		assertThat(full).containsExactly(
+				new ThresholdHistoryCalculator.ThresholdHistoryEntry(ThresholdField.FTP, 280, first.getId(),
+						today.minusDays(120), today.minusDays(120)),
+				new ThresholdHistoryCalculator.ThresholdHistoryEntry(ThresholdField.FTP, 280, second.getId(),
+						today.minusDays(70), today));
+		assertThat(calculator.replayFrom(owner, ThresholdField.FTP, today)).containsExactly(full.get(1));
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = {false, true})
+	void equalFtpRenewsExpiredSource(boolean refresh) {
+		LocalDate today = LocalDate.now();
+		User owner = expiredManualFtp("renew-" + refresh, today);
+		Instant start = today.atTime(7, 0).toInstant(ZoneOffset.UTC);
+		newPowerActivity(owner, start.minusSeconds(130 * 86400L), 100, 60);
+		Activity ride = newPowerActivity(owner, start, 312, 1200);
+		assertThat(thresholdHistoryService.isStale(owner, ThresholdField.FTP, today)).isTrue();
+		if (refresh) {
+			assertThat(thresholdHistoryService.refreshField(owner, ThresholdField.FTP)).isTrue();
+		}
+		else {
+			thresholdHistoryService.recomputeForActivity(ride);
+		}
+		assertThat(thresholdHistoryService.isStale(owner, ThresholdField.FTP, today)).isFalse();
+		thresholdHistoryService.recomputeForActivity(ride);
+		assertThat(thresholdHistoryService.refreshField(owner, ThresholdField.FTP)).isFalse();
+		var measured = measuredLedgerSnapshot(owner);
+		assertThat(measured).containsExactly("296@" + today + "->" + today);
+		thresholdHistoryService.rebuildHistory(owner, ThresholdField.FTP, (a, b) -> { });
+		assertThat(measuredLedgerSnapshot(owner)).isEqualTo(measured);
 	}
 
 	private User uploadAthlete(String label) {

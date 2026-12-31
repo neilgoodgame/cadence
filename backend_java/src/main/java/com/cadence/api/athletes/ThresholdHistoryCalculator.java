@@ -449,7 +449,7 @@ public class ThresholdHistoryCalculator {
 	 * current, so it shouldn't start winning the window on replay either.
 	 *
 	 * <p>The sanity-band reference actually used below ({@code sanityReferenceValue}) is tracked
-	 * separately from {@code currentValue}/{@code window} (issue #494). {@code currentValue} is
+	 * separately from {@code winner}/{@code window} (issue #494). {@code winner} is
 	 * the window's best-*by-value* candidate, which a correction-only row can never become (see
 	 * above) - so without this, a backdated correction-only row fixing a bogus high reading down
 	 * would never be used to sanity-check later activities against. The newer of the correction
@@ -557,8 +557,8 @@ public class ThresholdHistoryCalculator {
 
 		List<ThresholdHistoryEntry> entries = new ArrayList<>();
 		List<Candidate> window = new ArrayList<>();
-		Double currentValue = anchor == null ? null : anchor.impliedValue();
-		Double sanityReferenceValue = currentValue;
+		Candidate winner = anchor;
+		Double sanityReferenceValue = anchor == null ? null : anchor.impliedValue();
 		LocalDate sanityReferenceDate = anchor == null ? null : anchor.date();
 		boolean referenceIsCorrection = false;
 		if (anchor != null) {
@@ -602,11 +602,10 @@ public class ThresholdHistoryCalculator {
 				// Expiry can reveal a measured or manual winner. Apply it before screening
 				// this effort, just as if a short activity had revealed it first.
 				Candidate prior = window.isEmpty() ? null : window.get(0);
-				if (prior != null && !Objects.equals(currentValue, prior.impliedValue())) {
-					currentValue = prior.impliedValue();
+				if (prior != null && !prior.equals(winner)) {
 					LocalDate changedOn = prior.activityId() == null ? prior.date() : activityDate;
 					if (!referenceIsCorrection || !changedOn.isBefore(sanityReferenceDate)) {
-						sanityReferenceValue = currentValue;
+						sanityReferenceValue = prior.impliedValue();
 						sanityReferenceDate = changedOn;
 						referenceIsCorrection = false;
 					}
@@ -642,17 +641,14 @@ public class ThresholdHistoryCalculator {
 					window.add(candidate);
 				}
 
-				Candidate best = window.isEmpty() ? null : window.get(0);
-				Double newValue = best == null ? null : best.impliedValue();
-				if (!Objects.equals(newValue, currentValue)) {
-					currentValue = newValue;
-					// An empty window retains the last sanity reference.
-					if (best != null) {
-						sanityReferenceValue = newValue;
-						sanityReferenceDate = activityDate;
-						referenceIsCorrection = false;
-						recordMeasurement(entries, field, best, activityDate, fromDate);
-					}
+				// Compare sources too. An empty window forgets the winner but keeps
+				// the sanity reference for the next effort.
+				winner = window.isEmpty() ? null : window.get(0);
+				if (winner != null && !winner.equals(prior)) {
+					sanityReferenceValue = winner.impliedValue();
+					sanityReferenceDate = activityDate;
+					referenceIsCorrection = false;
+					recordMeasurement(entries, field, winner, activityDate, fromDate);
 				}
 				current++;
 				if (current > split) {

@@ -247,7 +247,7 @@ public class ThresholdHistoryService {
 
 	/** Manual on-demand recompute (the dashboard's "this value is stale - refresh now" action) -
 	 * the same cheap current-window computation as the ingest hook, just athlete-triggered rather
-	 * than tied to a specific new activity. Returns whether the value actually changed. Like the
+	 * than tied to a specific new activity. Returns whether the ledger changed. Like the
 	 * ingest hook, it doesn't look back before the window for #631 corroborators (see
 	 * ThresholdHistoryCalculator.currentWindowValue), so it can't lift an athlete stuck on a stale
 	 * or junk sanity reference unless a recent effort is corroborated inside the window.
@@ -593,10 +593,13 @@ public class ThresholdHistoryService {
 		if (latest != null && candidate.date().isBefore(latest.getEffectiveFrom())) {
 			return false;
 		}
-		Double latestValue = latest == null ? null
-				: field == ThresholdField.THRESHOLD_PACE ? mmssToSeconds(latest.getValuePace()) : latest.getValueNumeric().doubleValue();
-		if (Objects.equals(latestValue, candidate.impliedValue())) {
-			return false;
+		// A tie renews an expired source, but never duplicates a live one.
+		if (latest != null && !latest.getEffectiveFrom().isBefore(effectiveAsOf.minusDays(athlete.getThresholdWindowDays()))) {
+			Double latestValue = field == ThresholdField.THRESHOLD_PACE
+					? mmssToSeconds(latest.getValuePace()) : latest.getValueNumeric().doubleValue();
+			if (Objects.equals(latestValue, candidate.impliedValue())) {
+				return false;
+			}
 		}
 		recordCandidate(athlete, field, candidate, effectiveAsOf);
 		return true;
