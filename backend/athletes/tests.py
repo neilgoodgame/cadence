@@ -3918,6 +3918,70 @@ class SanityCorroborationReplayTests(TestCase):
         )
         return activity
 
+    def _expired_manual_ftp(self, today):
+        self._set(ftp=296)
+        day = today - timedelta(days=168)
+        ThresholdHistory.objects.create(
+            athlete=self.athlete, field="ftp", kind="manual", effective_from=day, current_from=day, value_numeric=296
+        )
+
+    def test_equal_ftp_after_expiry_in_either_order(self):
+        today = date.today()
+        self._expired_manual_ftp(today)
+        self._ride("bike", today - timedelta(days=121), 219)
+        winner = self._ride("bike", today, 312)
+
+        def check_replay():
+            full = replay_full_history(self.athlete, "ftp")
+            self.assertEqual([(e.activity_id, e.value) for e in full], [(winner.id, 296)])
+            self.assertEqual(replay_from(self.athlete, "ftp", today), full)
+
+        check_replay()
+        short = self._ride("bike", today, 100, 60)
+        for offset in (-1, 1):
+            with self.subTest(offset=offset):
+                short.start_date = winner.start_date + timedelta(seconds=offset)
+                short.save(update_fields=["start_date"])
+                check_replay()
+
+    def test_equal_ftp_promotes_tied_ride_only_after_expiry(self):
+        today = date.today()
+        first = self._ride("bike", today - timedelta(days=120), 295)
+        second = self._ride("bike", today - timedelta(days=70), 295)
+        self._ride("bike", today, 100, 60)
+        full = replay_full_history(self.athlete, "ftp")
+        self.assertEqual(
+            [(e.activity_id, e.current_from) for e in full], [(first.id, first.start_date.date()), (second.id, today)]
+        )
+        self.assertEqual(full[1].effective_from, second.start_date.date())
+        self.assertEqual(replay_from(self.athlete, "ftp", today), full[1:])
+
+    def _check_equal_ftp_renewal(self, refresh):
+        today = date.today()
+        self._expired_manual_ftp(today)
+        self._ride("bike", today - timedelta(days=130), 100, 60)
+        ride = self._ride("bike", today, 312)
+        self.assertTrue(is_stale(self.athlete, "ftp"))
+        if refresh:
+            self.assertTrue(refresh_field(self.athlete, "ftp"))
+        else:
+            threshold_history.recompute_for_activity(ride)
+        self.assertFalse(is_stale(self.athlete, "ftp"))
+        threshold_history.recompute_for_activity(ride)
+        self.assertFalse(refresh_field(self.athlete, "ftp"))
+        rows = ThresholdHistory.objects.filter(athlete=self.athlete, field="ftp", kind="measured")
+        expected = [(ride.id, 296, today, today)]
+        fields = ("source_activity_id", "value_numeric", "effective_from", "current_from")
+        self.assertEqual(list(rows.values_list(*fields)), expected)
+        list(rebuild_history_stream(self.athlete, "ftp"))
+        self.assertEqual(list(rows.values_list(*fields)), expected)
+
+    def test_equal_ftp_upload_replaces_expired_source(self):
+        self._check_equal_ftp_renewal(False)
+
+    def test_equal_ftp_refresh_replaces_expired_source(self):
+        self._check_equal_ftp_renewal(True)
+
     def _upload(self, day, power):
         ride = self._ride("bike", date(2026, 1, day), power)
         threshold_history.recompute_for_activity(ride)

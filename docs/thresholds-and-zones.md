@@ -136,7 +136,9 @@ The result is written as a new history row only if all of these hold:
   candidate older than the current entry could never become current, and
   writing it anyway produced a "dead" row that was re-inserted on every
   re-trigger.
-- Its value differs from the latest row's value.
+- Its value differs from the latest row's value, or the previous source has
+  expired. An equal effort can make a stale threshold current again. Repeating
+  the upload or refreshing again leaves the new row in place.
 
 When a row is written, the athlete's cached profile field (`ftp`, etc.) is
 updated to match.
@@ -167,7 +169,9 @@ manual row at its own `effective_from` as it's reached:
 4. If it qualifies, remove every candidate in the window that it beats, then add
    it. The window is a monotonic list (the standard sliding-window-maximum
    technique), so the front is always the best.
-5. If the front's value differs from the previous value, record an entry with:
+5. Record a measured winner when its source changes, even if its value stays
+   the same. A tie leaves the first effort in place until it expires. If the
+   window empties, the next qualifying effort becomes a new source. Record:
    - `effective_from` = the date of the winning activity
    - `current_from` = **this** activity's date, which is when the replay
      discovered the new winner
