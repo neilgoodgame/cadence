@@ -153,17 +153,15 @@ correction on every rebuild). It then replays **every** activity of that
 sport, oldest first, merging in every still-current (not correction-only)
 manual row at its own `effective_from` as it's reached:
 
-1. Drop candidates older than `activity_date − threshold_window_days` from the
-   window - a manual candidate ages out the same way as any other.
-2. Before this activity is considered, merge in any manual row whose
-   `effective_from` has arrived: it unconditionally enters the window (no
-   sanity check, same as an accepted candidate) and removes anything it beats,
-   same as step 3 below. This is section 3.3's "manual value not replaced
-   early by a lower window-best ride" rule (issue #484), generalized from a
-   single as-of snapshot to every point in the replay. When a manual edit
-   changes the window winner, it sets the sanity reference before the first
-   ride or run is checked. This also applies when the edit takes over from
-   an expired measurement. A newer correction still takes precedence.
+1. Merge manual entries through the activity date into the window. They
+   bypass the sanity check and remove weaker candidates. Drop candidates
+   dated on or before `activity_date − threshold_window_days`.
+2. Apply any change of winner before checking the new effort. A manual
+   winner uses its edit date. If an older measured effort takes over when
+   the previous winner expires, record it as described in step 5. For example,
+   when a 311 W manual FTP expires and a 218 W ride takes over, check the
+   next effort against 218 W. A 288 W effort then exceeds the 30% band
+   regardless of whether a short ride came first.
 3. Work out this activity's implied value. It qualifies if it was accepted or
    passes the sanity band against the **current replay value**.
 4. If it qualifies, remove every candidate in the window that it beats, then add
@@ -185,13 +183,11 @@ preserve a profile value that has no history. If a rebuild or source deletion
 removes the last current entry, the profile field is cleared. Source deletions
 update the affected profile fields before the background rebuild starts.
 
-A correction-only row is preserved too, but is deliberately **not** merged
-into the replay's window - it never competed to be current, so it shouldn't
-start winning on replay either. (The window-max replay doesn't yet use a
-correction-only row as the sanity-band reference during its own span, the
-way section 3.3's proposal for this feature originally envisioned - a
-correction changing which *later* activities qualify. That refinement is
-still open.)
+Correction-only rows never compete for the window. They can change the sanity
+reference. A correction effective on the day a measured effort takes over
+applies before the new effort is checked. An older correction gives way to
+the newly current measurement. If the window empties, replay keeps the last
+sanity reference.
 
 ### 3.3 Values entered by hand
 
